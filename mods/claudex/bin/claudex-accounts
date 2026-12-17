@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""claudex-accounts: list the Claude Code and Codex accounts (config folders) of this machine, as JSON.
+
+Part of Claudex (a Herdr mod): the settings popup lets the user pick an account per project and per role; the pick
+is applied as CLAUDE_CONFIG_DIR (claude) or CODEX_HOME (codex). CONTRACT.md ("Accounts") is the source of truth.
+
+    claudex-accounts        prints {"claude": [...], "codex": [...]} and always exits 0
+
+Each account: {"dir": "/abs/dir", "label": "...", "email": "..." | null, "default": true | false}; the default
+(~/.claude, ~/.codex) comes first, the others sorted by dir.
+
+Discovery:
+    claude  ~/.claude (always, default); $HOME/.claude[-_.]* folders holding .credentials.json or .claude.json;
+            config.json "accounts": {"claude": [...]} folders that exist
+    codex   ~/.codex (always, default); $HOME/.codex[-_.]* folders holding auth.json or config.toml;
+            config.json "accounts": {"codex": [...]} folders that exist
+Email:
+    claude  oauthAccount.emailAddress of .claude.json (default: ~/.claude.json, then ~/.claude/.claude.json;
+            others: <dir>/.claude.json)
+    codex   the email claim of the id_token payload in <dir>/auth.json (tokens are never printed nor stored)
+Label: the email, else the folder name without its leading dot, else "default"; equal labels become
+"label (folder)".
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+PATTERN = {"claude": re.compile(r"^\.claude[-_.].+"), "codex": re.compile(r"^\.codex[-_.].+")}
+MARKERS = {"claude": (".credentials.json", ".claude.json"), "codex": ("auth.json", "config.toml")}
+
+
+def _read_json(path: Path) -> dict:
+    """A JSON object from path, {} when missing, unreadable or not an object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _real(path: str | Path) -> str:
+    """The absolute, symlink-free form of a path (~ expanded)."""
+    return os.path.realpath(os.path.expanduser(str(path)))
+
+
+def _str(value: object) -> str | None:
+    """value when it is a non-empty string, else None."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def claude_email(folder: str, home: str) -> str | None:
+    """The Claude account's email, read from its .claude.json (never the credentials)."""
+    if _real(folder) == _real(Path(home) / ".claude"):
+        candidates = [Path(home) / ".claude.json", Path(folder) / ".claude.json"]
+    else:
+        candidates = [Path(folder) / ".claude.json"]
+    for path in candidates:
+        account = _read_json(path).get("oauthAccount")
+        email = _str(account.get("emailAddress")) if isinstance(account, dict) else None
+        if email:
+            return email
+    return None
+
+
+def codex_email(folder: str) -> str | None:
+    """The Codex account's email: the email claim of auth.json's id_token payload (any problem: None)."""
+    try:
+        tokens = _read_json(Path(folder) / "auth.json").get("tokens")
+        token = tokens.get("id_token") if isinstance(tokens, dict) else None
+        if not isinstance(token, str) or token.count(".") < 2:
+            return None
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if not isinstance(claims, dict):
+            return None
+        profile = claims.get("https://api.openai.com/profile")
+        return _str(claims.get("email")) or (_str(profile.get("email")) if isinstance(profile, dict) else None)
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return None
+
+
+def label_for(folder: str, email: str | None, default: bool) -> str:
+    """The label of an account: email, else the folder name without its leading dot, else "default"."""
+    if email:
+        return email
+    return "default" if default else (os.path.basename(folder.rstrip("/")).lstrip(".") or "default")
+
+
+def _extra(cfg: dict, engine: str) -> list[str]:
+    """The folders config.json lists under accounts.<engine>."""
+    accounts = cfg.get("accounts")
+    extra = accounts.get(engine) if isinstance(accounts, dict) else None
+    return [x for x in extra if _str(x)] if isinstance(extra, list) else []
+
+
+def _accounts(engine: str, home: str, cfg: dict) -> list[dict]:
+    """Discovery shared by both engines (rules in the module docstring)."""
+    home_path = Path(home)
+    default_dir = home_path / f".{engine}"
+    default_real = _real(default_dir)
+    found: list[str] = []
+    try:
+        entries = sorted(home_path.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if PATTERN[engine].match(entry.name) and entry.is_dir() \
+                    and any((entry / m).exists() for m in MARKERS[engine]):
+                found.append(str(entry))
+        except OSError:
+            continue
+    for extra in _extra(cfg, engine):
+        if os.path.isdir(os.path.expanduser(extra)):
+            found.append(extra)
+    email_of = (lambda d: claude_email(d, home)) if engine == "claude" else codex_email  # noqa: E731
+    out = [{"dir": default_real, "label": "", "email": email_of(str(default_dir)), "default": True}]
+    seen = {default_real}
+    for folder in sorted({_real(f) for f in found}):
+        if folder in seen:
+            continue
+        seen.add(folder)
+        out.append({"dir": folder, "label": "", "email": email_of(folder), "default": False})
+    for acc in out:
+        acc["label"] = label_for(acc["dir"] if not acc["default"] else str(default_dir), acc["email"], acc["default"])
+    counts: dict[str, int] = {}
+    for acc in out:
+        counts[acc["label"]] = counts.get(acc["label"], 0) + 1
+    for acc in out:
+        if counts[acc["label"]] > 1:
+            acc["label"] = f"{acc['label']} ({os.path.basename(acc['dir'].rstrip('/')).lstrip('.')})"
+    return out
+
+
+def claude_accounts(home: str, cfg: dict) -> list[dict]:
+    """The Claude Code accounts: ~/.claude first, then the other config folders."""
+    return _accounts("claude", home, cfg)
+
+
+def codex_accounts(home: str, cfg: dict) -> list[dict]:
+    """The Codex accounts: ~/.codex first, then the other homes."""
+    return _accounts("codex", home, cfg)
+
+
+def main() -> int:
+    """Print the accounts as JSON; never fails."""
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print("usage: claudex-accounts\n" + __doc__)
+        return 0
+    if sys.argv[1:]:
+        print("usage: claudex-accounts", file=sys.stderr)
+        return 2
+    out: dict[str, list] = {"claude": [], "codex": []}
+    try:
+        home = str(Path.home())
+        app_home = os.environ.get("HERDR_APP_HOME") or str(Path(home) / ".config" / "herdr-app")
+        cfg = _read_json(Path(app_home) / "data" / "claudex" / "config.json")
+    except (OSError, RuntimeError, KeyError):
+        home, cfg = os.path.expanduser("~"), {}
+    for engine, find in (("claude", claude_accounts), ("codex", codex_accounts)):
+        try:
+            out[engine] = find(home, cfg)
+        except Exception:  # pylint: disable=broad-except  # a listing never stops the settings popup
+            out[engine] = []
+    print(json.dumps(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

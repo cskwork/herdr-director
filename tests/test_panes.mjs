@@ -1,0 +1,660 @@
+// node --test tests/test_panes.mjs — real mod callbacks with a fake clock and no Herdr or hc process.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+  .replace(/^import .*$/gm, "").replace("export default class", "class");
+const engine = { key: "claude", shell: false }, shell = { key: "shell", shell: true };
+const editor = { key: "nvim", shell: false };
+const space = { space: "s", folder: "/project" };
+
+function host() {
+  const timers = [], tasks = [], calls = [], keys = [], reads = [], writes = [], published = [];
+  const storage = {}, shared = {}, files = {};
+  const tab = { id: "tab", active: true };
+  const h = {
+    now: 10000, calls, keys, reads, writes, shared, files, storage, published, timers,
+    spaces: [{ id: "s", active: true, folder: space.folder, tabs: [tab] }],
+    panes: [{ pane: "bar", tab: "tab", mod: "claudex" }], terms: [],
+    focus: { pane: "bar", tab: "tab" },
+    async drain() { while (tasks.length) await tasks.shift(); },
+    tick(ms, index = 0) { timers.filter((t) => t.ms === ms && !t.done)[index].fn(cx); },
+    sample(count = 1) {
+      for (let i = 0; i < count; i++) { h.now += 500; h.tick(500); }
+    },
+    add(slot, program = engine, argv = [slot]) {
+      const pane = { pane: slot, terminal: "t-" + slot, tab: "tab", program };
+      const term = { address: pane.terminal, created_ms: h.now, state: "live", status: "idle", argv };
+      h.panes.push(pane);
+      h.terms.push(term);
+      return { pane, term };
+    },
+    async main() {
+      const { pane, term } = h.add("lead");
+      storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" } });
+      const view = h.init(space);
+      await h.drain();
+      assert.equal(view.leadOf(view.inTab()), pane);
+      return { view, pane, term };
+    },
+  };
+  function register(ms, fn) {
+    const t = { ms, fn, cancel() { this.done = true; }, is_done() { return this.done; } };
+    timers.push(t);
+    return t;
+  }
+  const cx = h.cx = {
+    timer: {
+      every: register,
+      after(ms, fn) {
+        const timer = register(ms, (cx) => { timer.cancel(); fn(cx); });
+        return timer;
+      },
+    }, notify() {},
+    spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
+    async sleep(ms) { h.now += ms; },
+  };
+  const { Claudex, FEED_ARGV } = vm.runInNewContext(source + "\n({ Claudex, FEED_ARGV })", {
+    View: class {}, checking: () => h.checking ?? false, props: () => h.props,
+    spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => h.focus,
+    window: () => ({ visible: true }), Date: { now: () => h.now },
+    home: () => "/home/test", appHome: () => "/app",
+    shared: (k) => shared[k], setShared(k, v) { published.push([k, v]); shared[k] = v; },
+    localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
+    run(name, args) { calls.push([name, args]); h.run?.(name, args); },
+    async hc(args) { keys.push(args); return h.hc?.(args) ?? { code: 0 }; },
+    async exec(cmd, args) {
+      if (cmd === "env") return { code: 0, stdout: "/project/.git\n" };
+      if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], "", []]) };
+      if (cmd === "mktemp") return { code: 0, stdout: "/tmp/claudex." + String(writes.length).padStart(10, "0") };
+      if (cmd === "hc" && args[0] === "get") {
+        const term = h.terms.find((t) => t.address === args[1] && t.state === "live");
+        if (!term) return { code: 1 };
+        return { code: 0, stdout: JSON.stringify({ ...term, status: null, pid: 42, foreground: { pid: 42, argv: ["bash", "-i"] } }) };
+      }
+      return h.exec?.(cmd, args) ?? { code: 0, stdout: "{}" };
+    },
+    async readTextFile(path) { reads.push(path); return h.read?.(path) ?? files[path] ?? null; },
+    async writeTextFile(path, text, expected) {
+      writes.push([path, text, expected]);
+      if ((files[path] ?? null) !== expected || h.conflict) throw Error("changed");
+      files[path] = text;
+    },
+  });
+  h.feedArgv = FEED_ARGV;
+  h.init = (props) => {
+    h.props = props;
+    const view = new Claudex();
+    view.init(props, cx);
+    return view;
+  };
+  return h;
+}
+
+function terminalOnly() {
+  const h = host();
+  h.panes = [{ tab: "tab", pane: "user", terminal: "t1" }];
+  h.focus = { tab: "tab", pane: "user" };
+  return h;
+}
+
+test("the launcher retries until its tab appears while focus stays on the terminal", () => {
+  const h = terminalOnly(), launcher = h.init({});
+  h.tick(250);
+  assert.ok(!launcher.lost);
+  assert.deepEqual(h.calls, []);
+  h.spaces[0].tabs.push({ id: "new" });
+  h.panes.push({ tab: "new", pane: "launcher", mod: "claudex" });
+  h.tick(250);
+  assert.deepEqual(h.calls.map(([cmd, a]) => [cmd, a.id ?? a.space]), [["tab.new", "s"], ["tab.close", "new"]]);
+  assert.ok(h.timers.every((t) => t.done));
+});
+
+test("a missing launcher gives up after three seconds without acting on another tab", () => {
+  const h = terminalOnly(), launcher = h.init({});
+  for (let elapsed = 0; elapsed < 3000; elapsed += 250) {
+    assert.ok(!launcher.lost);
+    h.now += 250;
+    h.tick(250);
+  }
+  assert.equal(launcher.lost, true);
+  assert.ok(h.timers.every((t) => t.done));
+  assert.deepEqual(h.calls, []);
+});
+
+test("checking shows the launcher fallback without scheduling a launch", () => {
+  const h = terminalOnly();
+  h.checking = true;
+  assert.equal(h.init({}).lost, true);
+  assert.equal(h.timers.length, 0);
+});
+
+test("a later focus change cannot disambiguate two newly visible launchers", () => {
+  const h = terminalOnly(), launcher = h.init({});
+  h.spaces[0].tabs.push({ id: "one" }, { id: "two" });
+  h.panes.push({ tab: "one", pane: "a", mod: "claudex" }, { tab: "two", pane: "b", mod: "claudex" });
+  h.focus = { tab: "one", pane: "a" };
+  h.tick(250);
+  assert.equal(launcher.lost, true);
+  assert.ok(h.timers.every((t) => t.done));
+  assert.deepEqual(h.calls, []);
+});
+
+test("a sole launcher opens its space even when focus stays on a terminal or is absent", () => {
+  for (const focus of [{ tab: "old", pane: "user" }, { tab: "tab", pane: null }, null]) {
+    const h = host();
+    h.spaces[0].tabs.push({ id: "old" });
+    h.panes.push({ tab: "old", pane: "user", terminal: "t1" });
+    h.focus = focus;
+    h.init({});
+    h.tick(250);
+    assert.deepEqual(h.calls.map(([cmd, a]) => [cmd, a.id ?? a.space]), [["tab.new", "s"], ["tab.close", "tab"]]);
+  }
+});
+
+test("only initial focus can disambiguate launchers and the other launcher is never reused", () => {
+  for (const focus of [{ tab: "other", pane: "second" }, { tab: "old", pane: "user" }, null]) {
+    const h = host();
+    h.spaces[0].tabs.push({ id: "other" }, { id: "old" });
+    h.panes.push({ tab: "other", pane: "second", mod: "claudex" }, { tab: "old", pane: "user", terminal: "t1" });
+    h.focus = focus;
+    const launcher = h.init({});
+    h.focus = { tab: "tab", pane: "bar" };
+    h.tick(250);
+    if (focus?.tab === "other") {
+      assert.deepEqual(h.calls.map(([cmd, a]) => [cmd, a.id ?? a.space]), [["tab.new", "s"], ["tab.close", "other"]]);
+    } else {
+      assert.equal(launcher.lost, true);
+      assert.deepEqual(h.calls, []);
+    }
+  }
+});
+
+test("a known bar is not a launcher even when it is alone and focused", () => {
+  const h = host();
+  h.init(space);
+  h.spaces[0].tabs.push({ id: "new" });
+  h.panes.push({ tab: "new", pane: "launcher", mod: "claudex" });
+  h.init({});
+  h.tick(250);
+  assert.deepEqual(h.calls.map(([cmd, a]) => [cmd, a.id]), [["tab.select", "tab"], ["tab.close", "new"]]);
+});
+
+test("a split tab cannot become a launcher by losing a pane after init", () => {
+  const h = host();
+  h.add("user", shell);
+  const launcher = h.init({});
+  h.panes.pop();
+  h.tick(250);
+  assert.equal(launcher.lost, true);
+  assert.deepEqual(h.calls, []);
+});
+
+test("the launcher tolerates later focus changes but never closes a replaced, renamed or split pane", () => {
+  for (const change of ["focus", "replace", "rename", "split", "duringSelect", "none"]) {
+    const h = host();
+    h.spaces[0].tabs.push({ id: "old" });
+    h.panes.push({ tab: "old", pane: "oldBar", mod: "claudex" }, { tab: "old", pane: "user", terminal: "t1" });
+    h.init({});
+    if (change === "focus") h.focus = { tab: "old", pane: "oldBar" };
+    if (change === "replace") h.panes[0].pane = "other";
+    if (change === "rename") h.panes[0].name = "Claudex files";
+    if (change === "split") h.add("user", shell);
+    if (change === "duringSelect") h.run = () => h.add("extra", shell);
+    h.tick(250);
+    const expected = [];
+    if (["focus", "none", "duringSelect"].includes(change)) expected.push(["tab.select", "old"]);
+    if (["focus", "none"].includes(change)) expected.push(["tab.close", "tab"]);
+    assert.deepEqual(h.calls.map(([cmd, a]) => [cmd, a.id]), expected, change);
+  }
+});
+
+test("remote launcher and restored copies reject identical local paths before any I/O", async () => {
+  for (const part of ["launcher", "main", "files", "editor", "head", "settings"]) {
+    const h = host();
+    h.spaces[0].machine = "other";
+    h.spaces.push({ id: "local", folder: space.folder, tabs: [] });
+    const v = h.init(part === "launcher" ? {} : { ...space, part });
+    if (part === "launcher") h.tick(250);
+    await h.drain();
+    assert.match(v.unavailable, /local space/);
+    assert.equal(h.calls.length + h.reads.length + h.writes.length + h.keys.length, 0);
+  }
+  const h = host();
+  h.spaces.push({ id: "other/s", machine: "other", folder: space.folder, tabs: [{ id: "other/tab" }] });
+  h.panes.push({ tab: "other/tab", mod: "claudex", pane: "other/bar" });
+  assert.match(h.init(space).unavailable, /local space/);
+});
+
+test("split markers disambiguate concurrent splits, survive reload and never adopt a user's extra terminal", async () => {
+  const h = host(), v = h.init(space);
+  await h.drain();
+  v.ensure(false, h.cx);
+  const step = () => h.tick(150, 2);
+  step();
+  const extra = h.add("extra", editor);
+  extra.pane.name = "Claudex";
+  step();
+  assert.equal(v.leadOf(v.inTab()), undefined);
+  const lead = h.add("real", engine, h.calls.at(-1)[1].argv);
+  step();
+  step();
+  const feed = h.add("feed", shell, h.calls.at(-1)[1].argv);
+  step();
+  assert.equal(v.leadOf(v.inTab()), lead.pane);
+  assert.equal(v.feedOf(v.inTab()), feed.pane);
+  assert.equal(h.calls.at(-1)[1].pane, feed.pane.pane);
+  await v.close(h.cx);
+  const restored = h.init(space);
+  await h.drain();
+  assert.equal(restored.leadOf(restored.inTab()), lead.pane);
+  h.panes.splice(h.panes.indexOf(lead.pane), 1);
+  assert.equal(restored.leadOf(restored.inTab()), undefined);
+  restored.ensure(false, h.cx);
+  h.timers.filter((t) => t.ms === 150).at(-1).fn(h.cx);
+  assert.equal(h.calls.at(-1)[0], "pane.split");
+  assert.equal(h.calls.at(-1)[1].pane, feed.pane.pane);
+  assert.equal(h.keys.length, 0);
+});
+
+const oldLead = (cmd = "env -u CLAUDE_CONFIG_DIR claude --settings 'claudex-statusline'") =>
+  ["bash", "-c", `cd '/project' || exit 1; ${cmd}; exec "\${SHELL:-bash}" -i`];
+
+test("Layout adopts one legacy lead and feed, then validates only their saved identities across reloads", async () => {
+  const h = host();
+  const lead = h.add("p105", engine, oldLead()), feed = h.add("p106", shell, h.feedArgv);
+  h.add("user", shell, ["bash"]);
+  const v = h.init(space);
+  await h.drain();
+  v.ensure(true, h.cx);
+  h.timers.filter((t) => t.ms === 150).at(-1).fn(h.cx);
+  assert.ok(!h.calls.some(([cmd, args]) => cmd === "pane.split" && args.argv));
+  assert.deepEqual(JSON.parse(h.storage["claudex.panes"]), {
+    lead: { tab: "tab", pane: "p105", terminal: "t-p105", created: h.now, marker: null },
+    feed: { tab: "tab", pane: "p106", terminal: "t-p106", created: h.now, marker: null },
+  });
+  await v.close(h.cx);
+  lead.term.argv = ["bash"];
+  feed.term.argv = [];
+  const restored = h.init(space);
+  await h.drain();
+  assert.equal(restored.leadOf(restored.inTab()), lead.pane);
+  assert.equal(restored.feedOf(restored.inTab()), feed.pane);
+  lead.term.created_ms++;
+  feed.pane.terminal = "t-user";
+  assert.equal(restored.leadOf(restored.inTab()), undefined);
+  assert.equal(restored.feedOf(restored.inTab()), undefined);
+  assert.equal(h.keys.length, 0);
+});
+
+test("ambiguous legacy panes are named and block both repair and Layout until unique", async () => {
+  for (const slot of ["lead", "feed"]) {
+    const h = host(), argv = slot === "lead" ? oldLead() : h.feedArgv;
+    const first = h.add("p1", shell, argv), second = h.add("p2", shell, argv);
+    if (slot === "feed") {
+      second.term.argv = ["bash"];
+      second.pane.name = "Claudex · task";
+    }
+    const v = h.init(space);
+    await h.drain();
+    for (const force of [false, true]) {
+      v.ensure(force, h.cx);
+      assert.equal(v.owned[slot], undefined);
+      assert.match(v.notice, new RegExp(`Unverified.*Ambiguous ${slot}.*p1.*p2`));
+      assert.ok(!v.building);
+    }
+    h.panes.pop();
+    assert.equal(v.ownedPane(v.inTab(), slot), first.pane);
+    assert.equal(v.notice, null);
+  }
+});
+
+test("legacy discovery ignores other tabs, mod panes, remote terminals and shell commands mentioning engines", async () => {
+  const h = host();
+  h.add("user", shell, ["bash", "-i"]);
+  h.add("echo", shell, oldLead("echo claude"));
+  h.add("partial", shell, ["bash", "-c", "cd '/project' || exit 1; codex"]);
+  h.add("mod", engine, oldLead()).pane.mod = "other";
+  h.add("remote", engine, oldLead()).term.machine = "other";
+  h.add("other-lead", engine, oldLead()).pane.tab = "other";
+  h.add("other-feed", shell, h.feedArgv).pane.tab = "other";
+  const v = h.init(space);
+  await h.drain();
+  assert.equal(v.leadOf(v.inTab()), undefined);
+  assert.equal(v.feedOf(v.inTab()), undefined);
+  assert.equal(h.storage["claudex.panes"], undefined);
+  const lead = h.add("codex", shell, oldLead("env CODEX_HOME='/path with spaces' npx @openai/codex --no-daemon"));
+  const feed = h.add("named", shell, ["bash"]);
+  feed.pane.name = "Claudex";
+  assert.equal(v.leadOf(v.inTab()), lead.pane);
+  assert.equal(v.feedOf(v.inTab()), feed.pane);
+});
+
+test("legacy discovery never replaces an owned slot, even if its original pane is missing", async () => {
+  const h = host(), { view, pane } = await h.main();
+  const saved = view.owned.lead;
+  h.add("lookalike", engine, oldLead());
+  const feed = h.add("legacy-feed", shell, h.feedArgv);
+  assert.equal(view.feedOf(view.inTab()), feed.pane);
+  assert.equal(view.leadOf(view.inTab()), pane);
+  h.panes.splice(h.panes.indexOf(pane), 1);
+  assert.equal(view.leadOf(view.inTab()), undefined);
+  assert.equal(view.owned.lead, saved);
+});
+
+test("the generated legacy command also identifies a configured wrapper in a quoted folder", async () => {
+  const h = host();
+  h.files["/app/data/claudex/config.json"] = '{"claude":"my-wrapper"}';
+  const v = h.init({ ...space, folder: "/project's worktree" });
+  const other = h.add("early", engine, oldLead());
+  assert.equal(v.leadOf(v.inTab()), undefined);
+  await h.drain();
+  h.add("unrelated", shell, oldLead("my-wrapper --help"));
+  const status = '{"statusLine":{"type":"command","command":"claudex-statusline","padding":0,"refreshInterval":10}}';
+  const prompt = v.prompts.claude.replaceAll("'", "'\\''");
+  const cmd = `env -u CLAUDE_CONFIG_DIR my-wrapper --settings '${status}' --append-system-prompt '${prompt}'`;
+  const argv = oldLead(cmd);
+  argv[2] = argv[2].replace("/project", "/project'\\''s worktree");
+  assert.ok(v.legacyLead(v.leadArgv()));
+  const lead = h.add("original", engine, argv);
+  h.tick(150);
+  assert.match(v.notice, /Ambiguous lead.*early.*original/);
+  h.panes.splice(h.panes.indexOf(other.pane), 1);
+  assert.equal(v.leadOf(v.inTab()), lead.pane);
+  assert.ok(!v.building);
+});
+
+test("a missing terminal snapshot cannot turn two possible leads into one", async () => {
+  const h = host();
+  h.add("a", engine, oldLead());
+  h.add("b", engine, oldLead());
+  const delayed = h.terms.pop(), v = h.init(space);
+  await h.drain();
+  v.ensure(true, h.cx);
+  assert.ok(!v.building && !v.owned.lead);
+  h.terms.push(delayed);
+  assert.equal(v.leadOf(v.inTab()), undefined);
+  assert.match(v.notice, /Ambiguous lead/);
+});
+
+test("Start requires the same live owned shell at send time", async () => {
+  const h = host(), { view, pane, term } = await h.main();
+  pane.program = editor;
+  view.startLead(h.cx);
+  pane.program = shell;
+  view.startLead(h.cx);
+  pane.program = editor;
+  await h.drain();
+  assert.equal(h.keys.length, 0);
+  pane.program = shell;
+  term.program = editor;
+  view.startLead(h.cx);
+  await h.drain();
+  assert.equal(h.keys.length, 0);
+  term.program = shell;
+  view.startLead(h.cx);
+  await h.drain();
+  assert.equal(h.keys.length, 1);
+  for (const change of [{ state: "dead" }, { machine: "remote" }, { created_ms: 999 }, { argv: ["bash"] }]) {
+    const original = { ...term };
+    Object.assign(term, change);
+    assert.equal(view.leadOf(view.inTab()), undefined);
+    Object.assign(term, original);
+  }
+});
+
+test("restart needs 1.5 s of consecutive idle/done observations of the same turn", async () => {
+  const h = host(), { view, pane, term } = await h.main();
+  assert.ok(view.restartLead(h.cx, "test"));
+  for (const status of ["blocked", "working", null, "unknown"]) {
+    term.status = "idle";
+    h.sample(3);
+    term.status = status;
+    h.sample(4);
+  }
+  term.status = "done";
+  h.sample(3);
+  h.terms = [];
+  h.sample();
+  h.terms.push(term);
+  h.sample(3);
+  term.turn = 5;
+  h.sample(3);
+  await h.drain();
+  assert.equal(h.keys.length, 0);
+  h.hc = () => { pane.program = shell; };
+  h.sample();
+  await h.drain();
+  assert.deepEqual(h.keys.map((a) => a[0]), ["keys", "send"]);
+});
+
+test("revalidate after settings, session lookup and interrupt, including transient blocked states", async () => {
+  for (const stage of ["settings", "session", "interrupt", "replacement"]) {
+    const h = host(), { view, pane, term } = await h.main();
+    if (stage === "settings") view.loadSettings = async () => { term.status = "working"; };
+    if (stage === "session") view.leadSession = async () => {
+      term.status = "blocked";
+      h.sample();
+      term.status = "idle";
+    };
+    if (stage === "replacement") view.leadSession = async () => { pane.terminal = "different"; };
+    if (stage === "interrupt") h.hc = () => { pane.program = editor; };
+    view.restartLead(h.cx, "test");
+    h.sample(4);
+    await h.drain();
+    assert.deepEqual(h.keys.map((a) => a[0]), stage === "interrupt" ? ["keys"] : []);
+    if (stage === "settings" || stage === "session") assert.ok(view.restartPending);
+  }
+});
+
+const path = "/app/data/claudex/restart.json";
+test("file listener acknowledges only accepted requests, retries conflicts and reloads saved settings", async () => {
+  const h = host(), { view, pane } = await h.main();
+  for (const req of [{ terminal: "wrong", at: h.now }, { terminal: pane.terminal, at: h.now - 600000 }]) {
+    h.files[path] = JSON.stringify(req);
+    h.tick(1000);
+    await h.drain();
+  }
+  h.files[path] = JSON.stringify({ terminal: pane.terminal, at: h.now });
+  pane.program = editor;
+  h.tick(1000);
+  await h.drain();
+  assert.equal(h.writes.length, 0);
+  pane.program = engine;
+  h.conflict = true;
+  h.tick(1000);
+  await h.drain();
+  const pending = view.restartPending;
+  assert.ok(pending);
+  h.conflict = false;
+  h.tick(1000);
+  await h.drain();
+  assert.equal(view.restartPending, pending);
+  assert.ok(JSON.parse(h.files[path]).done);
+  h.files["/app/data/claudex/config.json"] = '{"claude":"new-wrapper"}';
+  h.hc = () => { pane.program = shell; };
+  h.sample(4);
+  await h.drain();
+  const sent = h.keys.at(-1)[2];
+  assert.doesNotMatch(sent, /new-wrapper/);
+  assert.match(h.files[sent.match(/source (\/tmp\/claudex\.\w+\/lead)/)[1]], /new-wrapper/);
+});
+
+test("a request read across a terminal change is left untouched", async () => {
+  const h = host(), { view, pane } = await h.main();
+  h.files[path] = JSON.stringify({ terminal: pane.terminal, at: h.now });
+  h.read = () => { pane.terminal = "other"; };
+  h.tick(1000);
+  await h.drain();
+  assert.equal(h.writes.length, 0);
+  assert.ok(!view.restartPending);
+});
+
+test("retain the newest request for this terminal while another restart is active", async () => {
+  const h = host(), { view, pane } = await h.main();
+  view.restartLead(h.cx, "first");
+  h.sample(4);
+  h.shared["claudex.restart"] = { space: "s", at: h.now };
+  h.tick(200);
+  assert.equal(view.restartAt, h.now);
+  h.files[path] = JSON.stringify({ terminal: pane.terminal, at: ++h.now });
+  h.tick(1000);
+  h.hc = () => { pane.program = shell; };
+  await h.drain();
+  assert.ok(JSON.parse(h.files[path]).done);
+  assert.equal(view.restartPending.why, "Restart requested");
+  pane.program = engine;
+  h.sample(4);
+  await h.drain();
+  assert.deepEqual(h.keys.map((a) => a[0]), ["keys", "send", "keys", "send"]);
+});
+
+test("do not auto-launch next to an unverified legacy session or while waiting for a terminal snapshot", async () => {
+  const h = host();
+  h.panes.push({ tab: "tab", pane: "head", mod: "claudex", name: "Claudex lead info" });
+  h.add("original");
+  const v = h.init(space);
+  await h.drain();
+  h.tick(150);
+  assert.ok(!v.building);
+  assert.match(v.notice, /Layout/);
+  const local = host(), { view } = await local.main();
+  local.terms = [];
+  view.ensure(false, local.cx);
+  assert.ok(!view.building);
+});
+
+test("status and profile are private per space, legacy records are cleared and late polls cannot republish", async () => {
+  const h = host();
+  h.shared["claudex.status.s"] = h.shared["claudex.status.deleted"] = { session_id: "old" };
+  h.shared["claudex.shown"] = { stale: "t5" };
+  h.files["/app/shared.json"] = JSON.stringify(h.shared);
+  const { view, pane } = await h.main();
+  for (const k of ["claudex.status.s", "claudex.status.deleted", "claudex.shown"]) assert.equal(h.shared[k], null);
+  const secret = { session_id: "secret", account: { label: "private@example.org", dir: "/secret" }, place: { cwd: "/repo" } };
+  h.exec = (_, args) => ({ code: 0, stdout: JSON.stringify(args[1] === "--profile" ? secret : { [pane.terminal]: secret }) });
+  view.poll(h.cx);
+  await h.drain();
+  const header = h.init({ ...space, part: "head" });
+  await h.drain();
+  assert.equal(header.statusOf(pane.terminal).session_id, "secret");
+  assert.equal(view.live.batch.profile.account.label, secret.account.label);
+  h.spaces.push({ id: "another", folder: "/project", tabs: [] });
+  h.props = { space: "another", folder: "/project" };
+  const sibling = h.init({ ...h.props, part: "head" });
+  await h.drain();
+  assert.equal(sibling.statusOf(pane.terminal), null);
+  h.props = space;
+  view.poll(h.cx);
+  await view.close(h.cx);
+  await h.drain();
+  assert.equal(header.statusOf(pane.terminal), null);
+  assert.ok(h.published.every(([k, v]) => v === null || (k === "claudex.rev" && Number.isInteger(v))));
+});
+
+test("only terminal.show's own focus jump is undone, feed data is removed on detach, loss or close", async () => {
+  const h = host(), { view } = await h.main();
+  const { pane } = h.add("feed", shell);
+  view.owned.feed = { marker: "feed", tab: "tab" };
+  h.panes.push({ tab: "tab", pane: "head", mod: "claudex", name: "Claudex dev info" });
+  const dev = { address: "t3", state: "live", labels: { "claudex.role": "dev", "claudex.project": space.folder } };
+  h.terms.push(dev, { ...dev, address: "other/t3" }, { ...dev, address: "t4", machine: "other" });
+  assert.equal(view.devs(h.terms).length, 1);
+  h.focus.pane = "lead";
+  h.run = (cmd, args) => { if (cmd === "terminal.show" || cmd === "pane.focus") h.focus.pane = args.pane; };
+  view.pick = dev.address;
+  const sync = () => view.syncFeed(h.cx);
+  sync(); sync(); sync();
+  assert.equal(h.focus.pane, "lead");
+  assert.equal(view.shownDev(), dev.address);
+  h.focus.pane = pane.pane;
+  h.terms.push({ ...dev, address: "t5" });
+  sync();
+  assert.equal(h.focus.pane, pane.pane);
+  assert.equal(h.timers.filter((t) => t.ms === 100).length, 0);
+  view.pick = null;
+  sync();
+  assert.equal(view.shownDev(), null);
+  view.pick = dev.address;
+  sync();
+  assert.equal(view.shownDev(), dev.address);
+  h.panes.splice(h.panes.indexOf(pane), 1);
+  sync();
+  assert.equal(view.live.shown, undefined);
+  h.panes.push(pane);
+  sync(); sync(); sync();
+  assert.equal(view.shownDev(), dev.address);
+  await view.close(h.cx);
+  await h.drain();
+  assert.equal(view.shownDev(), null);
+  assert.ok(h.published.every(([k]) => k === "claudex.rev"));
+});
+
+test("switching tabs during preflight resets the delay and a replaced terminal never inherits the queue", async () => {
+  const h = host(), { view, pane } = await h.main();
+  const tab = h.spaces[0].tabs[0];
+  const load = view.loadSettings;
+  view.loadSettings = async () => { tab.active = false; };
+  view.restartLead(h.cx, "test");
+  h.sample(4);
+  await h.drain();
+  assert.ok(view.restartPending);
+  view.loadSettings = load;
+  tab.active = true;
+  h.sample(3);
+  await h.drain();
+  assert.equal(h.keys.length, 0);
+  pane.terminal = "t-new";
+  h.sample(5);
+  await h.drain();
+  assert.equal(view.restartPending, null);
+  assert.equal(h.keys.length, 0);
+});
+
+test("Settings requests are only recorded after acceptance and a remote switch invalidates a launcher", async () => {
+  const h = host(), { view, pane } = await h.main();
+  pane.program = editor;
+  h.shared["claudex.restart"] = { space: "s", at: ++h.now };
+  h.tick(200);
+  assert.equal(view.restartAt, undefined);
+  pane.program = engine;
+  h.tick(200);
+  assert.equal(view.restartAt, h.now);
+  const remote = host(), launcher = remote.init({});
+  remote.spaces[0].machine = "other";
+  remote.tick(250);
+  assert.match(launcher.unavailable, /local space/);
+  assert.equal(remote.calls.length, 0);
+});
+
+test("the end of a layout build does not take focus back from a clicked terminal", async () => {
+  const h = host(), view = h.init(space);
+  await h.drain();
+  h.run = (cmd, args) => {
+    if (cmd === "pane.split") {
+      const pane = "p" + h.panes.length;
+      if (args.mod) h.panes.push({ pane, mod: args.mod, tab: "tab" });
+      else h.add(pane, shell, args.argv);
+      h.focus.pane = pane;
+    }
+    if (cmd === "pane.rename") h.panes.find((p) => p.pane === args.pane).name = args.name;
+    if (cmd === "pane.focus") h.focus.pane = args.pane;
+  };
+  view.ensure(false, h.cx);
+  const build = h.timers.filter((t) => t.ms === 150).at(-1);
+  let clicked;
+  for (let i = 0; i < 100 && !build.done; i++) {
+    h.now += 150;
+    build.fn(h.cx);
+    await h.drain();
+    if (!clicked && view.building?.phase === "Sizing panes") {
+      clicked = view.feedOf(view.inTab()).pane;
+      h.focus.pane = clicked;
+    }
+  }
+  assert.ok(build.done && clicked);
+  assert.equal(h.focus.pane, clicked);
+  assert.ok(h.storage["claudex.layout"]);
+});

@@ -1,0 +1,483 @@
+// node --test tests/lead_launch.test.mjs. Only fake engines, tools and hc in temporary projects.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+
+const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+  .replace(/^import {.*$/gm, "").replace("export default class", "class") + "\nreturn { Claudex, live };";
+
+function fixture(t) {
+  const home = mkdtempSync(tmpdir() + "/lead-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = home + "/main repo", folder = home + "/other's tree/sub", account = home + "/.work dir";
+  const app = home + "/app's home", data = app + "/data/claudex", mod = app + "/mods/claudex", bin = mod + "/bin";
+  const state = data + "/state.json", config = data + "/config.json", log = home + "/log";
+  for (const dir of [root, account, bin, data + "/lead", mod + "/lead"]) mkdirSync(dir, { recursive: true });
+  const env = { HOME: home, SHELL: "/bin/true", PATH: home + ":/usr/bin:/bin", CODEX_HOME: "inherited",
+    CLAUDE_CONFIG_DIR: "inherited", GIT_CONFIG_NOSYSTEM: "1", LOG: log };
+  // Keep even the one-use launch scripts inside this fixture's private home.
+  const sandbox = (s) => s.replaceAll("/tmp/claudex.", home + "/claudex.");
+  const exec = (command, args) => {
+    assert.notEqual(command, "hc");
+    const result = spawnSync(command, args.map(sandbox), { env, cwd: home, encoding: "utf8" });
+    if (result.error) throw result.error;
+    return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+  };
+  const ok = (command, ...args) => {
+    const r = exec(command, args);
+    assert.equal(r.code, 0, r.stderr);
+    return r.stdout;
+  };
+  ok("git", "init", "-q", root);
+  ok("git", "-C", root, "-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "base", "--allow-empty");
+  ok("git", "-C", root, "worktree", "add", "-q", "--detach", folder.slice(0, -4));
+  mkdirSync(folder);
+  for (const engine of ["codex", "claude"]) {
+    writeFileSync(mod + "/lead/" + engine + "-lead-prompt.md", "Start {{PROJECT}} {{LEAD_MD}}");
+    writeFileSync(home + "/" + engine, `#!/usr/bin/python3
+import json, os, sys, subprocess
+tools = [subprocess.check_output([name], text=True).strip() for name in
+         ["claudex-dev", "claudex-ticket", "claudex-restart-lead"]]
+with open(os.environ["LOG"], "a") as log:
+    print(json.dumps(dict(args=sys.argv[1:], cwd=os.getcwd(), tools=tools, env=dict(os.environ))), file=log)
+sys.exit(int("resume" in sys.argv or "--resume" in sys.argv))
+`, { mode: 0o700 });
+  }
+  writeFileSync(mod + "/lead/LEAD.md", "playbook");
+  for (const name of ["dev", "ticket", "statusline", "restart-lead"])
+    writeFileSync(bin + "/claudex-" + name, 'print("' + name + '")');
+  writeFileSync(bin + "/claudex-accounts", `import json
+print(json.dumps({"codex": [{"dir": ${JSON.stringify(account)}, "label": "work"}]}))
+`);
+  writeFileSync(bin + "/claudex-status", `import json, sys
+print(json.dumps({"args":sys.argv[1:], "t":{"engine":"codex","session_id":"test-session","account":{"dir":${JSON.stringify(account)}}}}))
+`);
+  const pane = { tab: "tab", pane: "p", terminal: "t", program: { shell: true } }, sent = [], pub = {};
+  const term = { address: "t", state: "live", status: null, created_ms: 1, argv: ["lead-marker"],
+    pid: 42, foreground: { pid: 42, argv: ["/bin/bash", "-i"] } };
+  const probe = { calls: [], dirs: [], get: () => ({ ...term }) };
+  let now = 10000;
+  const hc = async (args) => {
+    sent.push(args);
+    if (args[0] === "keys") {
+      pane.program = { shell: true };
+      term.status = null;
+      probe.afterKeys?.(term);
+    } else {
+      assert.match(args[2], /^bash -c '/);
+      const dir = sandbox(args[2].match(/\/tmp\/claudex\.\w+/)[0]);
+      if (pane.failSend) return { code: 1 };
+      if (pane.dropSend) return { code: 0 };
+      ok("/bin/sh", "-c", args[2]);
+      assert.equal(existsSync(dir), false);
+    }
+    return { code: 0 };
+  };
+  const read = (file) => existsSync(file) ? readFileSync(file, "utf8") : null;
+  const stubs = { View: class {}, hc, home: () => home, appHome: () => app, readTextFile: async (file) => read(file),
+    async exec(cmd, args, options) {
+      if (cmd === "hc") {
+        probe.calls.push({ args, options, now, dirs: probe.dirs.length });
+        return { code: 0, stdout: JSON.stringify(probe.get(probe.calls.length)) };
+      }
+      const r = exec(cmd, args);
+      if (cmd === "mktemp") {
+        probe.dirs.push(r.stdout.trim());
+        r.stdout = r.stdout.replace(home + "/", "/tmp/");
+      }
+      return r;
+    },
+    writeTextFile: async (file, text, expected) => {
+      file = sandbox(file);
+      if (read(file) !== expected) throw new Error("stale");
+      writeFileSync(file, sandbox(text));
+    },
+    shared: (key) => pub[key], setShared: (key, val) => { pub[key] = val; }, Date: { now: () => now },
+    panes: () => [pane], terminals: () => [term], run() {} };
+  const { Claudex, live } = Function(...Object.keys(stubs), source)(...Object.values(stubs));
+  const view = (part = "main") => {
+    const data = { bar: { tab: "tab" } };
+    if (part === "main") live.set("s", data);
+    return Object.assign(new Claudex(), { part, ready: true, folder: () => folder, live: data, spaceId: "s",
+      owned: { lead: { tab: "tab", pane: "p", terminal: "t", created: 1, marker: "lead-marker" } },
+      inTab: () => [pane], onScreen: () => true, space: () => ({ id: "s" }), config: {}, stateFile: {} });
+  };
+  const cx = { spawn(fn) { this.task = fn(cx); }, notify() {}, get now() { return now; },
+    async sleep(ms) { now += ms; probe.onSleep?.(now, term); } };
+  const restart = async (v) => {
+    term.status = "idle";
+    assert.ok(v.restartLead(cx, "test"));
+    for (let i = 0; i < 4; i++) { now += 500; v.checkRestart(cx); }
+    await cx.task;
+  };
+  const save = (roles) => writeFileSync(state, JSON.stringify({ projects: { [root]: roles } }));
+  const records = () => read(log)?.trim().split("\n").map((line) => JSON.parse(line)) || [];
+  return { root, folder, mod, app, data, config, state, account, env, pane, pub, sent, view, cx, ok, save, records, restart, probe };
+}
+
+test("worktree, quoted env, safe Codex on first launch, Start, resume and fallback", async (t) => {
+  const f = fixture(t), v = f.view();
+  f.save({ lead: { engine: "codex", account: f.account, mode: "safe", model: "new", effort: "high" } });
+  const command = `"env" -u "CODEX_HOME" "CODEX_HOME=/old dir" API_KEY='secret value' "codex" --yolo --dangerously-bypass-approvals-and-sandbox --no-daemon -m old --model=old -c model_reasoning_effort=low --config=keep=1 -a never --sandbox=danger-full-access -c='approval_policy="never"'`;
+  writeFileSync(f.config, JSON.stringify({ codex: "wrong", projects: { [f.root]: { codex: command } } }));
+  assert.ok(await v.loadSettings(), v.settingsError);
+  await v.loadPrompts();
+  assert.equal(v.project, f.root);
+  const dev = { address: "dev", labels: { "claudex.role": "dev", "claudex.project": f.root }, state: "live" };
+  assert.deepEqual(v.devs([dev]), [dev]);
+  assert.match(v.leadSummary(v.roles().lead), /^Codex · account work · Default approvals · model new$/);
+  f.ok(...v.leadArgv());
+  v.startLead(f.cx);
+  await f.cx.task;
+  f.pane.program = { key: "codex" };
+  await f.restart(v);
+  assert.deepEqual(f.sent.map((a) => a[0]), ["send", "keys", "send"]);
+  assert.doesNotMatch(JSON.stringify(f.sent), /secret|API_KEY|test-session/);
+  const launches = f.records();
+  assert.equal(launches.length, 4, v.notice);
+  launches.forEach(({ args, cwd, tools, env }, index) => {
+    assert.equal(cwd, f.folder);
+    assert.equal(env.CODEX_HOME, f.account);
+    assert.equal(env.API_KEY, "secret value");
+    assert.equal(env.HERDR_APP_HOME, f.app);
+    assert.ok(env.PATH.includes(f.mod + "/bin:"));
+    assert.deepEqual(tools, ["dev", "ticket", "restart-lead"]);
+    assert.deepEqual(args, ["--no-daemon", "--config=keep=1", "-c", 'tui.alternate_screen="never"', "-m", "new", "-c",
+      'model_reasoning_effort="high"', ...(index === 2 ? ["resume", "test-session"] : [`Start ${f.folder} ${f.mod}/lead/LEAD.md`])]);
+  });
+  v.folder = () => f.folder + "/gone";
+  assert.throws(() => f.ok(...v.leadArgv()), /gone/);
+  assert.equal(f.records().length, 4);
+  assert.throws(() => f.ok(...v.leadArgv("resume", false)), /gone/);
+  assert.equal(f.records().length, 4);
+});
+
+test("environment beats config, Claude settings and safe mode on all paths, default account", async (t) => {
+  const f = fixture(t), v = f.view();
+  f.save({ lead: { model: "opus", effort: "max", mode: "safe" } });
+  writeFileSync(f.config, JSON.stringify({ claude: "wrong", projects: { [f.root]: { claude: "wrong" } } }));
+  f.env.CLAUDEX_CLAUDE = `'CLAUDE_CONFIG_DIR=/stale account' env --unset=CLAUDE_CONFIG_DIR claude --model=old -m=old --effort low --effort=high --dangerously-skip-permissions --permission-mode bypassPermissions --permission-mode=bypassPermissions --settings='{"keep":true,"permissions":{"defaultMode":"bypassPermissions"}}'`;
+  assert.ok(await v.loadSettings(), v.settingsError);
+  f.ok(...v.leadArgv());
+  await v.launchLead(v.owned.lead, "test-session", f.cx);
+  const launches = f.records();
+  assert.equal(launches.length, 3);
+  for (const { args, env } of launches) {
+    assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
+    assert.doesNotMatch(JSON.stringify(args), /bypass|dangerously|old|low|high/);
+    assert.deepEqual(args.slice(2, 6), ["--model", "opus", "--effort", "max"]);
+    assert.equal(args[0], "--settings");
+    const settings = JSON.parse(args[1]);
+    assert.ok(settings.keep);
+    assert.equal(f.ok("bash", "-c", settings.statusLine.command).trim(), "statusline");
+  }
+  f.env.CLAUDEX_CODEX = "codex --yolo --dangerously-bypass-approvals-and-sandbox";
+  f.save({ lead: { engine: "codex" } });
+  assert.ok(await v.loadSettings());
+  assert.deepEqual(v.leadBase.argv.slice(0, 3),
+    ["codex", "--dangerously-bypass-approvals-and-sandbox", "--no-daemon"]);
+});
+
+test("recognized launchers preserve unrelated options, opaque commands own mode", (t) => {
+  const v = fixture(t).view();
+  const lead = { engine: "codex", mode: "safe" };
+  for (const cmd of ["mise codex", "mise x node -- codex", "bunx --bun @openai/codex@latest", "npx -y codex@1"]) {
+    const prefix = cmd.split(" ");
+    assert.deepEqual(v.leadEngineFlags(lead, [...prefix, "--yolo", "--no-alt-screen", "-anever", "-sdanger-full-access"]),
+      [...prefix, "--no-alt-screen", "--no-daemon"]);
+  }
+  assert.deepEqual(v.leadEngineFlags(lead, ["wrapper", "codex", "--yolo"]), ["wrapper", "codex", "--yolo"]);
+  const claude = { engine: "claude", mode: "safe" };
+  const launcher = ["mise", "exec", "node", "--", "npx", "--yes", "@anthropic-ai/claude-code"];
+  assert.deepEqual(v.leadEngineFlags(claude, [...launcher, "--permission-mode=bypassPermissions", "--settings=data.json"]),
+    [...launcher, "--settings", "data.json"]);
+});
+
+test("missing settings are optional, malformed and unreadable settings stop auto-start and restart", async (t) => {
+  const f = fixture(t), v = f.view();
+  assert.ok(await v.loadSettings());
+  f.pane.program = { key: "claude" };
+  for (const file of [f.state, f.config]) {
+    for (const text of ["{", "null", "[]", '{"projects":[]}', null]) {
+      if (text === null) { rmSync(file); mkdirSync(file); } else writeFileSync(file, text);
+      assert.equal(await v.loadSettings(), false);
+      assert.match(v.settingsError, /\.json/);
+      f.ok(...v.leadArgv());
+      await f.restart(v);
+      assert.deepEqual(f.sent, []);
+      assert.deepEqual(f.records(), []);
+    }
+    rmSync(file, { recursive: true });
+  }
+  f.save({ lead: { mode: "typo" } });
+  assert.equal(await v.loadSettings(), false);
+  f.save({ lead: { mode: "safe" } });
+  assert.ok(await v.loadSettings());
+  assert.equal(v.settingsError, null);
+});
+
+test("merge only edited fields, preserve unknowns, reject concurrent conflicts and same-engine Swap preserves permissions", async (t) => {
+  const f = fixture(t), v = f.view("settings");
+  const lead = { engine: "codex", account: "A", mode: "safe" };
+  const dev = { engine: "codex", account: "B", lead_as_dev: false, multi_account: { enabled: true, ack_at: "now" } };
+  f.save({ lead, dev });
+  assert.ok(await v.loadSettings());
+  v.draftBase = v.roles();
+  const edit = v.roles();
+  edit.dev.model = "new";
+  f.save({ lead: { ...lead, account: "C" }, dev, custom: 1 });
+  await v.saveRoles(edit);
+  const project = () => JSON.parse(readFileSync(f.state)).projects[f.root];
+  assert.deepEqual(project(), { lead: { ...lead, account: "C" }, dev: { ...dev, model: "new" }, custom: 1 });
+  edit.lead.account = "D";
+  await assert.rejects(v.saveRoles(edit), /lead.account/);
+  assert.equal(project().lead.account, "C");
+  const main = f.view();
+  assert.ok(await main.loadSettings());
+  const original = main.roles();
+  await main.saveRoles({ lead: original.dev, dev: original.lead }, original);
+  assert.equal(project().lead.account, "B");
+  assert.equal(project().dev.account, "C");
+  assert.equal(project().dev.lead_as_dev, false);
+  assert.deepEqual(project().dev.multi_account, dev.multi_account);
+  assert.equal(project().lead.multi_account, undefined);
+});
+
+test("partial role defaults, missing accounts, bundled tool errors and legacy prompt fallback", async (t) => {
+  const f = fixture(t), v = f.view();
+  writeFileSync(f.config, JSON.stringify({ roles: { lead: "codex" } }));
+  f.save({ dev: { account: "/missing" } });
+  rmSync(f.mod + "/lead", { recursive: true });
+  writeFileSync(f.data + "/lead/codex-lead-prompt.md", "old {{LEAD_MD}}");
+  await v.loadPrompts();
+  assert.equal(v.prompts.codex, "old " + f.data + "/lead/LEAD.md");
+  assert.ok(await v.loadSettings());
+  v.poll(f.cx, []);
+  await f.cx.task;
+  assert.equal(f.pub["claudex.status.s"], undefined);
+  assert.deepEqual(v.live.batch.profile.args, ["--profile", "codex"]);
+  rmSync(f.mod + "/bin/claudex-status");
+  assert.ok(await v.loadSettings());
+  assert.match(v.toolError, /claudex-status/);
+  v.poll(f.cx, []);
+  await f.cx.task;
+  assert.ok(v.statusMissing);
+});
+
+test("choosing an engine twice is a no-op, switching one role leaves the other intact", (t) => {
+  const v = fixture(t).view("settings");
+  const lead = { engine: "claude", account: "A", model: "sonnet", mode: "safe", effort: "max" };
+  const dev = { engine: "codex", account: "B", model: "custom" };
+  v.draft = { lead: { ...lead }, dev: { ...dev } };
+  v.chooseEngine(v.draft.lead, "claude");
+  assert.deepEqual(v.draft, { lead, dev });
+  v.chooseEngine(v.draft.lead, "codex");
+  assert.deepEqual(v.draft, { lead: { engine: "codex", account: "", model: "", mode: "safe", effort: "" }, dev });
+  v.chooseEngine(v.draft.dev, "codex");
+  assert.deepEqual(v.draft.dev, dev);
+});
+
+test("stale final write, concurrent engine change and out-of-order loads cannot restore earlier choices", async (t) => {
+  const f = fixture(t), v = f.view("settings");
+  assert.ok(await v.loadSettings());
+  v.draftBase = v.roles();
+  const edit = v.roles();
+  edit.lead.account = f.account;
+  f.save({ lead: { engine: "codex" } });
+  await assert.rejects(v.saveRoles(edit), /lead.account/);
+  f.save({ lead: { engine: "claude" } });
+  const read = v.readSettings.bind(v);
+  v.readSettings = async () => {
+    const snapshot = await read();
+    f.save({ lead: { mode: "safe" } });
+    return snapshot;
+  };
+  await assert.rejects(v.saveRoles(edit), /stale/);
+  const main = f.view(), slow = await main.readSettings();
+  let resolve;
+  const delayed = new Promise((done) => { resolve = done; });
+  main.readSettings = () => delayed;
+  const earlier = main.loadSettings();
+  delete main.readSettings;
+  writeFileSync(f.state, "broken");
+  assert.equal(await main.loadSettings(), false);
+  resolve(slow);
+  assert.equal(await earlier, false);
+  assert.match(main.settingsError, /state.json/);
+  f.ok(...main.leadArgv());
+  assert.deepEqual(f.records(), []);
+});
+
+test("rules match the main checkout from a subdirectory and safe options stay in place", async (t) => {
+  const f = fixture(t), v = f.view();
+  mkdirSync(f.root + "/sub");
+  v.folder = () => f.root + "/sub";
+  f.save({ lead: { engine: "codex", mode: "safe", effort: "high", model: "custom" } });
+  writeFileSync(f.config, JSON.stringify({ codex: "wrong", rules: [
+    { prefix: f.root.split("/main repo")[0], codex: "wrong" },
+    { prefix: "~/main repo/", codex: 'codex -m=old -cmodel_reasoning_effort=low --config=model=old --sandbox read-only --ask-for-approval=on-request --config=sandbox_mode=danger-full-access --no-alt-screen' }
+  ] }));
+  assert.ok(await v.loadSettings());
+  assert.deepEqual(v.leadBase.argv, ["codex", "--sandbox", "read-only", "--ask-for-approval=on-request", "--no-alt-screen",
+    "--no-daemon", "-m", "custom", "-c", 'model_reasoning_effort="high"']);
+});
+
+test("failed sends remove the private script, invalid commands never reach hc", async (t) => {
+  const f = fixture(t), v = f.view();
+  f.env.CLAUDEX_CLAUDE = "SECRET=private claude";
+  assert.ok(await v.loadSettings());
+  f.pane.failSend = true;
+  await v.launchLead(v.owned.lead, null, f.cx);
+  const input = f.sent[0][2];
+  assert.doesNotMatch(input, /private/);
+  assert.equal(existsSync(f.probe.dirs[0]), false);
+  assert.match(v.notice, /Could not send/);
+  for (const command of ["env -C /elsewhere claude", "env --split-string='claude --dangerously-skip-permissions'", "claude '"]) {
+    f.env.CLAUDEX_CLAUDE = command;
+    v.startLead(f.cx);
+    await f.cx.task;
+    assert.ok(v.settingsError);
+    assert.equal(f.sent.length, 1);
+  }
+});
+
+test("direct mise claude remains a program until it exits back to bash -i", async (t) => {
+  const f = fixture(t), v = f.view(), { probe, pane, cx } = f;
+  pane.program = { key: "claude" };
+  pane.app = "claude-code"; // Can outlast the agent.
+  let start;
+  probe.afterKeys = (term) => {
+    start = cx.now;
+    pane.program = term.program = { key: "program", shell: false };
+    term.foreground = { pid: 43, argv: ["mise", "claude"] };
+  };
+  probe.onSleep = (now, term) => {
+    if (now - start < 1125) return;
+    pane.program = term.program = { key: "shell", shell: true };
+    term.foreground = { pid: 42, argv: ["bash", "-i"] };
+  };
+  await f.restart(v);
+  assert.deepEqual(probe.calls.map((c) => c.now - start), [1125, 1200, 1200]);
+  assert.deepEqual(f.sent.map((a) => a[0]), ["keys", "send"]);
+  assert.equal(f.records().length, 1);
+});
+
+test("stale shell flags during a slow nested bash -c exit cannot trigger an early restart", async (t) => {
+  const f = fixture(t), v = f.view(), { probe, pane, cx } = f;
+  pane.program = { key: "claude" };
+  const get = probe.get;
+  probe.afterKeys = (term) => { term.program = { shell: true }; };
+  probe.get = () => cx.now - probe.calls[0].now < 3675
+    ? { ...get(), argv: ["bash", "-i"], foreground: { pid: 43, argv: ["bash", "-c", "source lead"] } }
+    : get();
+  await f.restart(v);
+  assert.deepEqual(probe.calls.slice(-3).map((c) => c.now - probe.calls[0].now), [3675, 3750, 3750]);
+  assert.deepEqual(f.sent.map((a) => a[0]), ["keys", "send"]);
+  assert.equal(f.records().length, 1);
+  assert.equal(v.notice, null);
+});
+
+test("restart never sends to a foreground bash -c wrapper after agent status disappears", async (t) => {
+  const f = fixture(t), v = f.view(), { probe } = f;
+  f.pane.program = { key: "claude" };
+  const get = probe.get;
+  probe.get = () => ({ ...get(), foreground: { pid: 43, argv: ["bash", "-c", "source lead"] } });
+  await f.restart(v);
+  assert.equal(get().status, null);
+  assert.deepEqual(f.sent, [["keys", "t", "ctrl+c", "ctrl+c"]]);
+  assert.deepEqual(probe.dirs, []);
+  assert.match(v.notice, /shell.*Start lead/);
+  assert.ok(f.cx.now - probe.calls[0].now >= 10000 && f.cx.now - probe.calls[0].now < 10075);
+});
+
+test("same-PID exec needs two consecutive interactive samples and a fresh check before the only send", async (t) => {
+  const f = fixture(t), v = f.view(), { probe } = f;
+  f.pane.program = { key: "claude" };
+  const get = probe.get;
+  probe.get = (n) => n === 1 || n === 3
+    ? { ...get(), foreground: { pid: 42, argv: ["bash", "-c", "exec bash -i", "-i"] } }
+    : get();
+  await f.restart(v);
+  assert.deepEqual(probe.calls.map((c) => c.dirs), [0, 0, 0, 0, 0, 1]);
+  assert.equal(probe.calls[4].now - probe.calls[3].now, 75);
+  for (const { args, options } of probe.calls) {
+    assert.deepEqual(args, ["get", "t", "--json"]);
+    assert.ok(options.timeout > 0 && options.timeout <= 1000);
+  }
+  assert.deepEqual(f.sent.map((a) => a[0]), ["keys", "send"]);
+  assert.equal(f.records().length, 1);
+  assert.equal(v.notice, null);
+});
+
+test("restart cancels and cleans up if the foreground changes during script preparation", async (t) => {
+  const f = fixture(t), v = f.view(), { probe } = f;
+  f.pane.program = { key: "claude" };
+  const get = probe.get;
+  probe.get = (n) => n < 3 ? get() : { ...get(), foreground: null };
+  await f.restart(v);
+  assert.deepEqual(f.sent.map((a) => a[0]), ["keys"]);
+  assert.match(v.notice, /Start lead/);
+  assert.equal(probe.dirs.length, 1);
+  assert.equal(existsSync(probe.dirs[0]), false);
+});
+
+test("Start lead fails closed on missing, stale or non-interactive foreground data", async (t) => {
+  const f = fixture(t), v = f.view(), { probe } = f;
+  const term = probe.get();
+  for (const change of [
+    { status: "idle" }, { status: { state: "working" } }, { status: undefined },
+    { foreground: null }, { foreground: { pid: 42 } }, { foreground: { pid: 43, argv: ["bash", "-i"] } },
+    { foreground: { pid: 42, argv: ["bash", "-c", "source lead"] } },
+    { foreground: { pid: 42, argv: ["bash", "-lc", "-i"] } },
+    { foreground: { pid: 42, argv: ["bash", "-ic", "source lead"] } },
+    { foreground: { pid: 42, argv: ["bash", "wrapper.sh", "-i"] } },
+    { foreground: { pid: 42, argv: ["bash", "-i", "wrapper.sh"] } },
+    { foreground: { pid: 42, argv: ["python", "-i"] } },
+    { pid: 0, foreground: { pid: 0, argv: ["bash", "-i"] } }, { created_ms: 2 },
+    { state: "finished" }, { address: "another" }, { machine: "remote" }, null,
+  ]) {
+    v.notice = null;
+    probe.get = () => {
+      if (!change) throw Error("timeout");
+      return { ...term, ...change };
+    };
+    v.startLead(f.cx);
+    await f.cx.task;
+    assert.deepEqual(f.sent, []);
+    assert.match(v.notice, /Start lead/);
+    assert.equal(existsSync(probe.dirs.at(-1)), false);
+  }
+});
+
+test("Start lead allows a slow configured shell to consume the launch after four seconds", async (t) => {
+  const f = fixture(t), v = f.view(), { probe } = f;
+  f.env.SHELL = "/bin/zsh";
+  const term = probe.get();
+  probe.get = () => ({ ...term, foreground: { pid: 42, argv: ["zsh", "-i"] } });
+  f.pane.dropSend = true;
+  probe.onSleep = (now) => {
+    if (now - probe.calls[0].now >= 4000) f.ok("/bin/sh", "-c", f.sent[0][2]);
+  };
+  v.startLead(f.cx);
+  await f.cx.task;
+  assert.deepEqual(f.sent.map((a) => a[0]), ["send"]);
+  assert.equal(f.records().length, 1);
+  assert.ok(!v.notice);
+  assert.equal(existsSync(probe.dirs[0]), false);
+});
+
+test("an unconsumed launch expires with a notice and is never sent twice", async (t) => {
+  const f = fixture(t), v = f.view();
+  f.pane.program = { key: "claude" };
+  f.pane.dropSend = true;
+  await f.restart(v);
+  for (let i = 0; i < 10; i++) v.checkRestart(f.cx);
+  assert.deepEqual(f.sent.map((a) => a[0]), ["keys", "send"]);
+  assert.equal(f.cx.now - f.probe.calls.at(-1).now, 5000);
+  assert.match(v.notice, /did not start.*Start lead/);
+  assert.equal(f.probe.dirs.length, 1);
+  assert.equal(existsSync(f.probe.dirs[0]), false);
+  assert.deepEqual(f.records(), []);
+});

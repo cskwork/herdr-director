@@ -1,0 +1,1237 @@
+#!/usr/bin/env python3
+"""claudex-status: live status of Claudex terminals (lead and devs), for the mod's headers.
+
+    claudex-status <terminal>...      prints {"<terminal>": Status, ...} (see CONTRACT.md, "Status")
+
+Never fails: an unknown terminal or an unreadable file gives `null` fields, never an error, and the exit code is 0.
+Read-only on every file it looks at, except its own cache (`$XDG_CACHE_HOME/claudex/status-cache.json`).
+
+Sources
+- The terminal: `hc get <t> --json` (cwd, created_ms, labels, status.state, pid) and its process tree (/proc or ps).
+- Engine: label `claudex.engine`, else the agent hc detected (`status.app`), else the argv of the terminal's processes.
+- Claude Code:
+  * the snapshot `claudex-statusline` saves (`$XDG_CACHE_HOME/claudex/claude/<terminal>.json`: the statusline JSON
+    Claude Code pipes to it): model, cost, context_window, rate_limits, effort, session_id, transcript_path;
+  * else the session file Claude Code keeps per process (`<config>/sessions/<pid>.json`: sessionId, cwd) to find the
+    transcript (`<config>/projects/<cwd with non-alphanumerics as '-'>/<sessionId>.jsonl`);
+  * the transcript, parsed incrementally (offset cached): last assistant usage (context), token totals, model,
+    per-turn `effort`, last permission mode (a `permission-mode` entry, or the `permissionMode` of a prompt entry:
+    default, acceptEdits, plan, auto, bypassPermissions, dontAsk…), last skill (Skill tool_use, or a /slash command
+    that is not a built-in, like ccstatusline's skills hook).
+- Codex CLI: the session's rollout (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`) whose `session_meta.cwd` is the
+  terminal's cwd. Match the explicit resume ID when available, otherwise require a unique rollout written
+  since launch. Read from the end: last `turn_context` (model, effort,
+  approval_policy, sandbox_policy) and last `event_msg/token_count` (token totals, last request usage, context window,
+  rate limits). `approval_policy` is a string (untrusted, on-failure, on-request, never) or an object
+  (`{"granular": {...}}` → "granular"); `sandbox_policy` is `{"type": ...}` (read-only, workspace-write,
+  danger-full-access). Without a turn_context yet: the launch flags (yolo flag, -a/--ask-for-approval, -s/--sandbox,
+  --full-auto).
+- Account: the engine's config dir of the process (CLAUDE_CONFIG_DIR / CODEX_HOME in its environment,
+  else ~/.claude / ~/.codex when readable, unknown without process information), resolved. Label = the account's email (Claude: `oauthAccount.emailAddress` of
+  `~/.claude.json` then `~/.claude/.claude.json` for the default dir, `<dir>/.claude.json` otherwise; Codex: the
+  `email` claim of `auth.json` `tokens.id_token`, never printed nor cached), else the dir name without its dot, else
+  "default". Cached by (file, mtime, size): `~/.claude.json` is big and rewritten often.
+
+Context used
+- Claude: input + cache_read + cache_creation tokens of the last main-thread request (what the model saw; output
+  tokens enter the next request). Same formula as Claude Code's `context_window.current_usage` and ccstatusline.
+- Codex: `last_token_usage.input_tokens` (cached tokens are a part of it, OpenAI style): the prompt of the last
+  request, i.e. the conversation in the window. Codex's own "% left" also subtracts a fixed baseline; we do not.
+
+Context window of a Claude model, first that applies: the snapshot's `context_window.context_window_size` (Claude
+Code's own value: always right); a size written in the model id / name (`[1m]`, `(1M context)`, as ccstatusline
+parses it); the MODEL_WINDOWS table (models whose standard window is not 200k: Opus 5.x reports 1,000,000, measured
+from Claude Code 2.1.349's statusline JSON on 2026-12-17; the `opus` alias points to it today); else 200k (the
+standard window of older models, whose 1M variant is named `[1m]`). If more tokens than that are in use, the session
+can only be on a 1M window, so 1M.
+
+Tokens (session totals, same meaning for both engines): input = every prompt token including cached ones,
+cached = the cached part (Claude: cache read + cache write), output, total = input + output.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+
+log = logging.getLogger("claudex-status")
+
+CACHE_VERSION = 1
+CACHE_MAX_FILES = 64
+TAIL_CHUNK = 256 * 1024
+SNAPSHOT_SLACK_S = 10  # a snapshot older than the terminal (minus this) belongs to an earlier terminal
+PROC_SLACK_S = 2  # a snapshot older than the running Claude process (minus this) belongs to an earlier session
+ROLLOUT_SLACK_S = 120  # a Codex session that started up to this before hc saw the terminal is still its own
+STANDARD_WINDOW = 200_000
+LONG_WINDOW = 1_000_000
+# Claude models whose standard window is not 200k (see the module docstring). Pattern on the model id or alias.
+MODEL_WINDOWS = ((re.compile(r"claude-opus-(?:[5-9]|\d{2})(?:\b|-)|^opus$", re.I), 1_000_000),)
+ENGINE_BY_APP = {"claude-code": "claude", "claude": "claude", "codex": "codex"}
+CLAUDE_YOLO_FLAGS = ("--dangerously-skip-permissions",)
+CODEX_YOLO_FLAGS = ("--dangerously-bypass-approvals-and-sandbox", "--yolo")
+# Claude Code built-in slash commands: not skills (ccstatusline counts every /command; we do not).
+CLAUDE_BUILTINS = frozenset("""
+add-dir agents artifacts bashes bug chrome clear color compact config context copy cost doctor effort exit export
+extra-usage fast feedback goal help hooks ide init install-github-app keybindings login logout mcp memory migrate
+model output-style permissions plan plugin plugins pr-comments privacy-settings quit release-notes remote-control
+rename resume review rewind sandbox security-review skills stats status statusline terminal-setup theme todos
+upgrade usage vim
+""".split())
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORT_RE = re.compile(r"Set effort level to ([A-Za-z0-9-]+)|Set model to[\s\S]*? with ([A-Za-z0-9-]+) effort")
+COMMAND_RE = re.compile(r"<command-name>/?([A-Za-z0-9_:.-]+)</command-name>")
+WINDOW_DELIMITED_RE = re.compile(r"[(\[]\s*(\d+(?:[.,_]\d+)?)\s*([km])\s*[)\]]", re.I)
+WINDOW_CONTEXT_RE = re.compile(r"\b(\d+(?:[.,_]\d+)?)\s*([km])\s*(?:token\s*)?context\b", re.I)
+CLAUDE_MODEL_RE = re.compile(r"claude-(?:(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?|(\d+)(?:-(\d{1,2}))?-(opus|sonnet|haiku))", re.I)
+
+
+# ---------------------------------------------------------------- small helpers
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def cache_root() -> Path:
+    """`$XDG_CACHE_HOME/claudex` (default ~/.cache/claudex)."""
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "claudex"
+
+
+def _read_json(path: Path | str) -> dict:
+    """A JSON object from path, {} when missing, unreadable or not an object."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _num(value: object) -> float | None:
+    """A finite number from an int / float / numeric string, else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value == value and abs(value) != float("inf") else None
+    if isinstance(value, str):
+        try:
+            return _num(float(value.strip()))
+        except ValueError:
+            return None
+    return None
+
+
+def _int(value: object) -> int | None:
+    n = _num(value)
+    return int(n) if n is not None else None
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _effort(value: object) -> str | None:
+    """A normalised effort level ('high'), or None."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip().lower()
+    return v if v in EFFORTS or re.fullmatch(r"[a-z0-9-]{2,20}", v) else None
+
+
+def _iso_ts(value: object) -> float | None:
+    """Epoch seconds from an ISO-8601 timestamp ('2026-12-17T08:22:35.223Z'), else None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _flag_value(argv: list[str], flag: str) -> str | None:
+    """The value of `--flag v` or `--flag=v` in argv."""
+    for i, arg in enumerate(argv):
+        if arg == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith(flag + "="):
+            return arg[len(flag) + 1:]
+    return None
+
+
+def empty_status() -> dict:
+    """A Status with every field unknown."""
+    return {
+        "engine": None, "session_id": None, "model": None, "model_label": None, "effort": None, "mode": None,
+        "permission_mode": None, "approval": None, "sandbox": None, "account": None,
+        "context": None, "tokens": None, "cost_usd": None, "limits": None, "skill": None, "state": None,
+        "place": None, "updated_at": _now(),
+    }
+
+
+def place_of(cwd: object) -> dict | None:
+    """Where a session works: its folder and, in a git checkout, the repository, branch and whether it is a linked
+    worktree. Read from the .git files (no git process: this runs every few seconds)."""
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    place = {"cwd": cwd, "root": None, "repo": None, "repo_name": None, "branch": None, "worktree": False}
+    here = Path(cwd)
+    for top in (here, *here.parents):
+        dotgit = top / ".git"
+        try:
+            if dotgit.is_dir():
+                gitdir, common = dotgit, dotgit
+            elif dotgit.is_file():
+                text = dotgit.read_text(errors="replace").strip()
+                if not text.startswith("gitdir:"):
+                    return place
+                gitdir = (top / text[len("gitdir:"):].strip()).resolve()
+                common_file = gitdir / "commondir"
+                common = (gitdir / common_file.read_text().strip()).resolve() if common_file.is_file() else gitdir
+                place["worktree"] = common != gitdir
+            else:
+                continue
+            repo = common.parent if common.name == ".git" else top
+            head = (gitdir / "HEAD").read_text(errors="replace").strip()
+        except OSError:
+            return place
+        place.update(root=str(top), repo=str(repo), repo_name=repo.name,
+                     branch=head.removeprefix("ref: refs/heads/") if head.startswith("ref: ") else head[:7] or None)
+        return place
+    return place
+
+
+# ---------------------------------------------------------------- terminal and processes
+
+
+def hc_get(addr: str) -> dict | None:
+    """`hc get <addr> --json`, or None when the terminal is unknown or hc fails."""
+    try:
+        res = subprocess.run(["hc", "get", addr, "--json"], capture_output=True, text=True, timeout=3, check=False)
+        data = json.loads(res.stdout) if res.stdout.strip() else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(data, dict) or "error" in data:
+        return None
+    return data
+
+
+HAS_PROC = Path("/proc/self/stat").is_file()
+
+
+def _ps(*args: str) -> str:
+    try:
+        res = subprocess.run(["ps", *args], env={**os.environ, "LC_ALL": "C"}, capture_output=True,
+                             text=True, errors="replace", timeout=2, check=False)
+        return res.stdout if res.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+@lru_cache(maxsize=1)
+def _ps_table() -> dict[int, tuple[int, float, str]]:
+    """One snapshot per invocation. Limit both the tree and subsequent environment reads to our own processes."""
+    rows = {}
+    for line in _ps("-ww", "-U", str(os.getuid()), "-o", "pid=,ppid=,lstart=,command=").splitlines():
+        try:
+            pid, parent, weekday, month, day, clock, year, command = line.split(None, 7)
+            started = time.mktime(time.strptime(f"{weekday} {month} {day} {clock} {year}", "%a %b %d %H:%M:%S %Y"))
+            rows[int(pid)] = (int(parent), started, command)
+        except (ValueError, OverflowError):
+            continue
+    return rows
+
+
+def _ps_env(pid: int, key: str) -> str | None:
+    row = _ps_table().get(pid)
+    if not row:
+        return None
+    # BSD ps appends the environment after argv. Never take a command-line assignment for a live variable.
+    for line in _ps("eww", "-p", str(pid)).splitlines():
+        fields = line.split(None, 4)
+        if len(fields) != 5 or fields[0] != str(pid) or not fields[4].startswith(row[2] + " "):
+            continue
+        env = fields[4][len(row[2]) + 1:]
+        values = re.findall(r"(?:^| )" + key + r"=(.*?)(?= [A-Za-z_][A-Za-z_0-9]*=|$)", env)
+        if len(values) == 1:
+            return values[0]
+        if not values and re.search(r"(?:^| )HOME=/", env):
+            return ""
+    return None
+
+
+def _proc_argv(pid: int) -> list[str]:
+    if not HAS_PROC:
+        row = _ps_table().get(pid)
+        return row[2].split() if row else []
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+
+
+def _proc_ppid(pid: int) -> int | None:
+    """Parent pid from /proc or the ps snapshot, None when unknown."""
+    if not HAS_PROC:
+        row = _ps_table().get(pid)
+        return row[0] if row else None
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        return int(stat[stat.rindex(")") + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _proc_children() -> dict[int, list[int]]:
+    """{ppid: [pid, ...]} from /proc or the ps snapshot."""
+    children: dict[int, list[int]] = {}
+    if not HAS_PROC:
+        for pid, (parent, _, _) in _ps_table().items():
+            children.setdefault(parent, []).append(pid)
+        return children
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return children
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{name}/stat").read_text(encoding="utf-8", errors="replace")
+            ppid = int(stat[stat.rindex(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(ppid, []).append(int(name))
+    return children
+
+
+def process_tree(pid: object) -> list[tuple[int, list[str]]]:
+    """[(pid, argv), ...] of pid and its descendants, breadth first."""
+    root = _int(pid)
+    if not root:
+        return []
+    children = _proc_children()
+    out, todo, seen = [], [root], set()
+    while todo and len(out) < 200:
+        p = todo.pop(0)
+        if p in seen:
+            continue
+        seen.add(p)
+        out.append((p, _proc_argv(p)))
+        todo.extend(children.get(p, []))
+    return out
+
+
+def _is_cmd(argv: list[str], name: str) -> bool:
+    """argv runs the `name` executable, directly or through a JS runtime (`node .../name.js`)."""
+    if not argv:
+        return False
+    if Path(argv[0]).name == name:
+        return True
+    return Path(argv[0]).name in ("node", "bun", "deno") and len(argv) > 1 and Path(argv[1]).name in (name, f"{name}.js")
+
+
+def engine_proc(procs: list[tuple[int, list[str]]], engine: str) -> tuple[int, list[str]] | None:
+    """The outermost process of the tree that runs the engine CLI (not a wrapper such as `mise claude`)."""
+    for pid, argv in procs:
+        if _is_cmd(argv, engine):
+            return pid, argv
+    return None
+
+
+def _proc_env(pid: int, key: str) -> str | None:
+    """None when unreadable, empty when known unset."""
+    if not HAS_PROC:
+        return _ps_env(pid, key)
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    prefix = key.encode() + b"="
+    for item in raw.split(b"\0"):
+        if item.startswith(prefix):
+            return item[len(prefix):].decode("utf-8", "replace")
+    return "" if raw else None
+
+
+def detect_engine(info: dict, procs: list[tuple[int, list[str]]]) -> str | None:
+    """claude / codex from the label, hc's agent detection, then the processes' argv."""
+    label = _dict(info.get("labels")).get("claudex.engine")
+    if label in ("claude", "codex"):
+        return label
+    app = _dict(info.get("status")).get("app")
+    if isinstance(app, str) and app in ENGINE_BY_APP:
+        return ENGINE_BY_APP[app]
+    argvs = [_dict(info.get("foreground")).get("argv") or [], info.get("argv") or []]
+    argvs += [argv for _, argv in procs]
+    for argv in argvs:
+        if not isinstance(argv, list):
+            continue
+        words = [Path(str(a)).name for a in argv[:3]]
+        if "claude" in words:
+            return "claude"
+        if "codex" in words:
+            return "codex"
+    return None
+
+
+# ---------------------------------------------------------------- cache
+
+
+class Cache:
+    """Parsed state of transcripts / rollouts, keyed by path, invalidated by inode and size."""
+
+    def __init__(self) -> None:
+        self.path = cache_root() / "status-cache.json"
+        data = _read_json(self.path)
+        self.files: dict = data.get("files") if data.get("v") == CACHE_VERSION and isinstance(data.get("files"), dict) else {}
+        self.dirty = False
+
+    def get(self, key: str) -> dict:
+        entry = self.files.get(key)
+        return entry if isinstance(entry, dict) else {}
+
+    def put(self, key: str, entry: dict) -> None:
+        entry["used"] = time.time()
+        self.files[key] = entry
+        self.dirty = True
+
+    def save(self) -> None:
+        if not self.dirty:
+            return
+        files = dict(sorted(self.files.items(), key=lambda kv: _dict(kv[1]).get("used") or 0)[-CACHE_MAX_FILES:])
+        try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False)
+            try:
+                with tmp:
+                    json.dump({"v": CACHE_VERSION, "files": files}, tmp)
+                os.replace(tmp.name, self.path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        except OSError as exc:
+            log.debug("cache not saved: %s", exc)
+
+
+# ---------------------------------------------------------------- Claude Code
+
+
+SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh"}
+
+
+def _launches(argv: list[str], engine: str) -> bool:
+    """argv is a pass-through wrapper of the engine (`mise codex ...`, `mise exec -- claude`), never a shell: a
+    shell can export or prefix variables its child gets and it does not have itself."""
+    if not argv or Path(argv[0]).name in SHELLS:
+        return False
+    return any("=" not in a and Path(a).name in (engine, f"{engine}.js") for a in argv[1:])
+
+
+def _env_source(pid: int, engine: str, key: str, procs: list[tuple[int, list[str]]]) -> int | None:
+    """The process whose environment the engine runs with: the engine itself when readable, else (Codex makes its
+    process non-dumpable, so /proc/<pid>/environ is denied) its nearest ancestor in the terminal's own tree whose
+    environment is readable, through wrappers of the engine only. None when there is none."""
+    argv_of = dict(procs)
+    p, seen = pid, set()
+    while p and p not in seen:
+        seen.add(p)
+        if p != pid and not (p in argv_of and _launches(argv_of[p], engine)):
+            return None
+        if _proc_env(p, key) is not None:
+            return p
+        p = _proc_ppid(p)
+    return None
+
+
+def _account_dir(pid: int | None, engine: str, procs: list[tuple[int, list[str]]] | None = None) -> Path | None:
+    if not pid:
+        return None
+    key = "CLAUDE_CONFIG_DIR" if engine == "claude" else "CODEX_HOME"
+    src = _env_source(pid, engine, key, procs or [])
+    if not src:
+        return None
+    value = _proc_env(src, key)
+    if value is None:
+        return None
+    if not value:
+        home = _proc_env(src, "HOME")
+        return Path(home) / f".{engine}" if home and os.path.isabs(home) else None
+    return Path(value) if os.path.isabs(value) else None
+
+
+def claude_settings(config: Path, cwd: str | None) -> dict:
+    """Merged settings, lowest first: user, project, project local (top-level keys only)."""
+    merged: dict = {}
+    paths = [config / "settings.json"]
+    if cwd:
+        paths += [Path(cwd) / ".claude" / "settings.json", Path(cwd) / ".claude" / "settings.local.json"]
+    for path in paths:
+        merged.update(_read_json(path))
+    return merged
+
+
+def claude_project_dir(config: Path, cwd: str) -> Path:
+    """Where Claude Code keeps the transcripts of a cwd."""
+    return config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
+def claude_transcript_for(config: Path, session_id: str, cwd: str | None) -> str | None:
+    """The transcript path of a session id."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id or ""):
+        return None
+    if cwd:
+        path = claude_project_dir(config, cwd) / f"{session_id}.jsonl"
+        if path.is_file():
+            return str(path)
+    try:
+        return next((str(p) for p in (config / "projects").glob(f"*/{session_id}.jsonl")), None)
+    except OSError:
+        return None
+
+
+def _usage_tokens(usage: dict) -> dict:
+    return {
+        "input": _int(usage.get("input_tokens")) or 0,
+        "output": _int(usage.get("output_tokens")) or 0,
+        "read": _int(usage.get("cache_read_input_tokens")) or 0,
+        "creation": _int(usage.get("cache_creation_input_tokens")) or 0,
+    }
+
+
+def _skill_of_entry(entry: dict) -> str | None:
+    """A skill invoked by this transcript entry (Skill tool_use, or a /command that is not a built-in)."""
+    msg = _dict(entry.get("message"))
+    content = msg.get("content")
+    found = None
+    if entry.get("type") == "assistant" and isinstance(content, list):
+        for block in content:
+            block = _dict(block)
+            if block.get("type") == "tool_use" and block.get("name") == "Skill":
+                name = _dict(block.get("input")).get("skill")
+                if isinstance(name, str) and name.strip():
+                    found = name.strip()
+    elif entry.get("type") == "user":
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            texts = [_dict(b).get("text") for b in content]
+        else:
+            texts = []
+        for text in texts:
+            if isinstance(text, str):
+                for name in COMMAND_RE.findall(text):
+                    if name not in CLAUDE_BUILTINS:
+                        found = name
+    return found
+
+
+def _transcript_effort(entry: dict) -> str | None:
+    """Effort set by /effort or /model in a local-command output line (ccstatusline's rule)."""
+    content = _dict(entry.get("message")).get("content")
+    if isinstance(content, str) and "local-command-stdout" in content:
+        match = EFFORT_RE.search(content)
+        if match:
+            return _effort(match.group(1) or match.group(2))
+    return None
+
+
+def parse_transcript(path: str, cache: Cache) -> dict:
+    """Incremental summary of a Claude transcript (continues from the cached offset when the file only grew)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = f"claude:{path}"
+    state = cache.get(key)
+    if state.get("inode") != st.st_ino or (_int(state.get("offset")) or 0) > st.st_size:
+        state = {"inode": st.st_ino, "offset": 0, "committed": {"input": 0, "output": 0, "read": 0, "creation": 0}}
+    offset = _int(state.get("offset")) or 0
+    if offset == st.st_size:
+        return state
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read()
+    except OSError:
+        return state
+    end = data.rfind(b"\n")
+    if end < 0:
+        return state
+    committed = state.get("committed") or {"input": 0, "output": 0, "read": 0, "creation": 0}
+    for line in data[:end].split(b"\n"):
+        if not (b'"assistant"' in line or b'"user"' in line or b"permission-mode" in line):
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("type")
+        if kind == "permission-mode":
+            if isinstance(entry.get("permissionMode"), str):
+                state["permission_mode"] = entry["permissionMode"]
+            continue
+        if kind not in ("assistant", "user"):
+            continue
+        if kind == "user" and isinstance(entry.get("permissionMode"), str) and entry["permissionMode"]:
+            state["permission_mode"] = entry["permissionMode"]
+        skill = _skill_of_entry(entry)
+        if skill:
+            state["skill"] = skill
+        if kind == "user":
+            eff = _transcript_effort(entry)
+            if eff:
+                state["effort"] = eff
+            continue
+        if entry.get("isSidechain"):
+            continue
+        msg = _dict(entry.get("message"))
+        if isinstance(msg.get("model"), str) and msg["model"] and not msg["model"].startswith("<"):
+            state["model"] = msg["model"]
+        eff = _effort(entry.get("effort"))
+        if eff:
+            state["effort"] = eff
+        usage = msg.get("usage")
+        if isinstance(usage, dict):
+            mid = msg.get("id") or entry.get("uuid")
+            # One API message is written once per content block with the same usage: count each id once.
+            if mid != state.get("last_id") and state.get("last_usage"):
+                for k, v in state["last_usage"].items():
+                    committed[k] = committed.get(k, 0) + v
+            state["last_id"] = mid
+            state["last_usage"] = _usage_tokens(usage)
+        if entry.get("timestamp"):
+            state["last_ts"] = entry["timestamp"]
+    state["committed"] = committed
+    state["offset"] = offset + end + 1
+    cache.put(key, state)
+    return state
+
+
+def claude_window(model_id: str | None, label: str | None, used: int | None, size: object = None) -> int:
+    """The context window (see the module docstring)."""
+    window = _int(size)
+    if not window or window <= 0:
+        window = None
+        ident = " ".join(x for x in (model_id, label) if isinstance(x, str))
+        match = WINDOW_DELIMITED_RE.search(ident) or WINDOW_CONTEXT_RE.search(ident)
+        if match:
+            value = float(match.group(1).replace(",", "").replace("_", ""))
+            window = int(value * (1_000_000 if match.group(2).lower() == "m" else 1000))
+        if not window and isinstance(model_id, str):
+            window = next((w for pattern, w in MODEL_WINDOWS if pattern.search(model_id.split("[")[0].strip())), None)
+        window = window or STANDARD_WINDOW
+    if used and used > window and window < LONG_WINDOW:
+        window = LONG_WINDOW
+    return window
+
+
+def claude_label(model_id: str | None) -> str | None:
+    """'claude-opus-5-5' → 'Opus 5.5', 'claude-3-5-sonnet-…' → 'Sonnet 3.5', alias 'opus' → 'Opus'."""
+    if not isinstance(model_id, str) or not model_id:
+        return None
+    match = CLAUDE_MODEL_RE.search(model_id)
+    if match:
+        if match.group(1):
+            family, major, minor = match.group(1), match.group(2), match.group(3)
+        else:
+            family, major, minor = match.group(6), match.group(4), match.group(5)
+        label = f"{family.capitalize()} {major}" + (f".{minor}" if minor else "")
+        return label + (" (1M)" if "[1m]" in model_id.lower() else "")
+    base = model_id.split("[")[0].strip()
+    return base.capitalize() if re.fullmatch(r"[a-z]+", base) else model_id
+
+
+def _proc_start(pid: int | None) -> float | None:
+    """Start time of a process (epoch seconds) from /proc or ps, None when unknown."""
+    if not pid:
+        return None
+    if not HAS_PROC:
+        row = _ps_table().get(pid)
+        return row[1] if row else None
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        ticks = int(stat[stat.rindex(")") + 2:].split()[19])  # field 22 (starttime), after "pid (comm) "
+        btime = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                     if line.startswith("btime "))
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, StopIteration, IndexError):
+        return None
+
+
+def claude_snapshot(addr: str, created_ms: object, pid: int | None = None) -> dict:
+    """The statusline snapshot of this terminal, if it belongs to the Claude process running in it now.
+
+    The lead's terminal is a shell that outlives its Claude sessions (a restart, another account): a snapshot older
+    than the running Claude process is an earlier session's and is ignored."""
+    snap = _read_json(cache_root() / "claude" / f"{addr}.json")
+    if not snap:
+        return {}
+    created = _num(created_ms)
+    saved = _num(snap.get("saved_at"))
+    if created and saved is not None and saved < created / 1000 - SNAPSHOT_SLACK_S:
+        return {}
+    started = _proc_start(pid)
+    if started and (saved is None or saved < started - PROC_SLACK_S):
+        return {}
+    return snap
+
+
+def claude_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cache: Cache) -> dict:
+    """Status of a Claude Code terminal."""
+    st = empty_status()
+    st["engine"] = "claude"
+    found = engine_proc(procs, "claude")
+    pid, argv = found if found else (None, [])
+    config = _account_dir(pid, "claude", procs)
+    cwd = info.get("cwd") if isinstance(info.get("cwd"), str) else None
+    snap = claude_snapshot(addr, info.get("created_ms"), pid)
+
+    session_id = snap.get("session_id") if isinstance(snap.get("session_id"), str) else None
+    transcript = snap.get("transcript_path") if isinstance(snap.get("transcript_path"), str) else None
+    if config and pid and not session_id:
+        sess = _read_json(config / "sessions" / f"{pid}.json")
+        if isinstance(sess.get("sessionId"), str):
+            session_id = sess["sessionId"]
+            cwd = sess.get("cwd") if isinstance(sess.get("cwd"), str) else cwd
+    if config and session_id and not transcript:
+        transcript = claude_transcript_for(config, session_id, cwd)
+    st["session_id"] = session_id
+    tr = parse_transcript(transcript, cache) if transcript else {}
+    settings = claude_settings(config, cwd) if config else {}
+
+    model = _dict(snap.get("model"))
+    model_id = model.get("id") if isinstance(model.get("id"), str) else (snap["model"] if isinstance(snap.get("model"), str) else None)
+    model_id = model_id or tr.get("model") or _flag_value(argv, "--model") or (
+        settings.get("model") if isinstance(settings.get("model"), str) else None)
+    st["model"] = model_id
+    st["model_label"] = model.get("display_name") if isinstance(model.get("display_name"), str) else claude_label(model_id)
+
+    # Effort: statusline JSON, transcript (per-turn effort / last /effort), --effort, settings (ccstatusline's order).
+    snap_effort = _dict(snap.get("effort"))
+    st["effort"] = (_effort(snap_effort.get("level")) or _effort(tr.get("effort")) or _effort(_flag_value(argv, "--effort"))
+                    or _effort(settings.get("effortLevel")))
+
+    # Mode: the last permission-mode the transcript recorded, else the statusline JSON, else the launch flags.
+    perm = tr.get("permission_mode") or snap.get("permission_mode") or _dict(snap.get("permissions")).get("mode")
+    if not perm:
+        perm = _flag_value(argv, "--permission-mode")
+        if any(f in argv for f in CLAUDE_YOLO_FLAGS):
+            perm = perm or "bypassPermissions"
+    if not perm:
+        perm = _dict(settings.get("permissions")).get("defaultMode")
+    st["mode"] = "yolo" if perm == "bypassPermissions" else "safe"
+    st["permission_mode"] = perm if isinstance(perm, str) and perm else None
+    st["account"] = account_of("claude", config, cache) if config else None
+
+    # Context: the statusline's context_window, else the last assistant usage of the transcript.
+    cw = _dict(snap.get("context_window"))
+    used = None
+    current = cw.get("current_usage")
+    if isinstance(current, dict):
+        u = _usage_tokens(current)
+        used = u["input"] + u["read"] + u["creation"]
+    elif _int(current) is not None:
+        used = _int(current)
+    last = tr.get("last_usage")
+    if used is None and isinstance(last, dict):
+        used = (last.get("input") or 0) + (last.get("read") or 0) + (last.get("creation") or 0)
+    if used is None and cw and not last and not _int(cw.get("total_input_tokens")):
+        used = 0  # a session that has not sent anything yet: an empty window, not an unknown one
+    window = claude_window(model_id, st["model_label"], used, cw.get("context_window_size"))
+    percent = _num(cw.get("used_percentage"))
+    if percent is None and used is not None:
+        percent = used / window * 100
+    if used is not None or percent is not None:
+        if used is None:
+            used = int(percent / 100 * window)
+        st["context"] = {"used": used, "window": window, "percent": round(percent, 1)}
+
+    if tr.get("committed") is not None and (tr.get("last_usage") or any(tr["committed"].values())):
+        tot = dict(tr["committed"])
+        for k, v in _dict(tr.get("last_usage")).items():
+            tot[k] = tot.get(k, 0) + v
+        cached = tot.get("read", 0) + tot.get("creation", 0)
+        inp = tot.get("input", 0) + cached
+        st["tokens"] = {"input": inp, "output": tot.get("output", 0), "cached": cached, "total": inp + tot.get("output", 0)}
+
+    cost = _dict(snap.get("cost")).get("total_cost_usd")
+    st["cost_usd"] = round(_num(cost), 4) if _num(cost) is not None else None
+
+    limits = []
+    rl = _dict(snap.get("rate_limits"))
+    for key, label in (("five_hour", "5h"), ("seven_day", "week"), ("seven_day_opus", "week opus"),
+                       ("seven_day_sonnet", "week sonnet")):
+        bucket = _dict(rl.get(key))
+        pct = _num(bucket.get("used_percentage"))
+        if pct is not None:
+            limits.append({"label": label, "percent": round(pct, 1), "resets_at": _int(bucket.get("resets_at"))})
+    st["limits"] = limits or None
+    st["skill"] = tr.get("skill")
+    return st
+
+
+# ---------------------------------------------------------------- accounts
+
+
+def _claude_email(path: Path) -> str | None:
+    email = _dict(_read_json(path).get("oauthAccount")).get("emailAddress")
+    return email.strip() if isinstance(email, str) and email.strip() else None
+
+
+def _codex_email(path: Path) -> str | None:
+    """The email claim of auth.json's id_token payload (the token itself is never kept)."""
+    token = _dict(_read_json(path).get("tokens")).get("id_token")
+    if not isinstance(token, str) or token.count(".") < 2:
+        return None
+    try:
+        part = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (ValueError, TypeError):
+        return None
+    claims = _dict(claims)
+    email = claims.get("email") or _dict(claims.get("https://api.openai.com/profile")).get("email")
+    return email.strip() if isinstance(email, str) and email.strip() else None
+
+
+def _cached_email(path: Path, read, cache: Cache | None) -> str | None:
+    """read(path), cached by (path, mtime, size); None when the file is missing."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = f"acct:{path}"
+    entry = cache.get(key) if cache else {}
+    if entry.get("mtime") == st.st_mtime and entry.get("size") == st.st_size:
+        return entry.get("email") if isinstance(entry.get("email"), str) else None
+    email = read(path)
+    if cache:
+        cache.put(key, {"mtime": st.st_mtime, "size": st.st_size, "email": email})
+    return email
+
+
+def account_of(engine: str, directory: Path, cache: Cache | None) -> dict:
+    """{dir, label, default} of the engine's config dir (see the module docstring)."""
+    home = Path.home()
+    default_dir = home / (".claude" if engine == "claude" else ".codex")
+    real = os.path.realpath(directory)
+    is_default = real == os.path.realpath(default_dir)
+    if engine == "claude":
+        files = [home / ".claude.json", default_dir / ".claude.json"] if is_default else [Path(real) / ".claude.json"]
+        reader = _claude_email
+    else:
+        files, reader = [Path(real) / "auth.json"], _codex_email
+    email = next((e for e in (_cached_email(f, reader, cache) for f in files) if e), None)
+    name = Path(real).name.lstrip(".")
+    label = email or ("default" if is_default or not name else name)
+    return {"dir": real, "label": label, "default": is_default}
+
+
+# ---------------------------------------------------------------- Codex
+
+
+def _rollout_meta(path: str, mtime: float, cache: Cache) -> dict:
+    """{cwd, start, id} from the rollout's first line (cached: the first line never changes)."""
+    key = f"meta:{path}"
+    meta = cache.get(key)
+    if meta.get("cwd") is not None:
+        return meta
+    try:
+        with open(path, "rb") as fh:
+            first = fh.readline(4 * 1024 * 1024)
+        entry = json.loads(first)
+    except (OSError, ValueError):
+        return {}
+    payload = _dict(_dict(entry).get("payload"))
+    if _dict(entry).get("type") != "session_meta":
+        return {}
+    meta = {
+        "cwd": payload.get("cwd") if isinstance(payload.get("cwd"), str) else "",
+        "start": _iso_ts(payload.get("timestamp")) or _iso_ts(entry.get("timestamp")) or mtime,
+        "id": payload.get("id") or payload.get("session_id"),
+    }
+    cache.put(key, meta)
+    return meta
+
+
+def find_rollout(home: Path, cwd: str, created_ms: object, cache: Cache,
+                 session_id: str | None = None) -> tuple[str, dict] | None:
+    """The rollout of the Codex session running in this terminal (see the module docstring)."""
+    created = (_num(created_ms) or 0) / 1000
+    root = home / "sessions"
+    want = os.path.realpath(cwd)
+    hit = None
+    try:
+        years = [e for e in os.scandir(root) if e.is_dir()]
+    except OSError:
+        return None
+    for year in years:
+        for month in (e for e in os.scandir(year.path) if e.is_dir()):
+            for day in (e for e in os.scandir(month.path) if e.is_dir()):
+                for f in os.scandir(day.path):
+                    if not (f.name.startswith("rollout-") and f.name.endswith(".jsonl")):
+                        continue
+                    try:
+                        mtime = f.stat().st_mtime
+                    except OSError:
+                        continue
+                    if mtime < created - ROLLOUT_SLACK_S and not (session_id and f.name.endswith(session_id + ".jsonl")):
+                        continue
+                    meta = _rollout_meta(f.path, mtime, cache)
+                    if not meta.get("cwd") or os.path.realpath(meta["cwd"]) != want:
+                        continue
+                    if session_id and meta.get("id") != session_id:
+                        continue
+                    if hit:
+                        return None  # more than one plausible session, never guess from recency
+                    hit = f.path, meta
+    return hit
+
+
+def _codex_session(info: dict, argvs: list) -> str | None:
+    """Prefer a live resume argument to launch metadata from a longer-lived terminal."""
+    for argv in argvs:
+        if not isinstance(argv, list) or "resume" not in argv:
+            continue
+        pos = argv.index("resume")
+        if pos and pos + 1 < len(argv) and any(Path(str(a)).name in ("codex", "codex.js") for a in argv[:pos]):
+            value = argv[pos + 1]
+            if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", value):
+                return value
+    for source in (_dict(info.get("status")), info):
+        value = source.get("session_id")
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def read_rollout_tail(path: str) -> dict:
+    """Last turn_context, last token_count info and last rate_limits of a rollout, read backwards."""
+    found: dict = {}
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return found
+    with fh:
+        fh.seek(0, os.SEEK_END)
+        pos = fh.tell()
+        carry = b""
+        while pos > 0 and not ("turn_context" in found and "info" in found and "rate_limits" in found):
+            step = min(TAIL_CHUNK, pos)
+            pos -= step
+            fh.seek(pos)
+            block = fh.read(step) + carry
+            lines = block.split(b"\n")
+            carry = lines.pop(0) if pos > 0 else b""
+            for line in reversed(lines):
+                _scan_rollout_line(line, found)
+        if carry:
+            _scan_rollout_line(carry, found)
+    return found
+
+
+def _scan_rollout_line(line: bytes, found: dict) -> None:
+    if b"turn_context" not in line and b"token_count" not in line:
+        return
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return
+    if not isinstance(entry, dict):
+        return
+    payload = _dict(entry.get("payload"))
+    if entry.get("type") == "turn_context" and "turn_context" not in found:
+        found["turn_context"] = payload
+    elif entry.get("type") == "event_msg" and payload.get("type") == "token_count":
+        if "info" not in found and isinstance(payload.get("info"), dict):
+            found["info"] = payload["info"]
+        if "rate_limits" not in found and _codex_limits(_dict(payload.get("rate_limits"))):
+            found["rate_limits"] = payload["rate_limits"]
+
+
+def limit_label(minutes: object) -> str:
+    """'5h', 'week', 'day', '90m' from a window length in minutes."""
+    m = _int(minutes)
+    if not m:
+        return "?"
+    if m == 10080:
+        return "week"
+    if m == 1440:
+        return "day"
+    if m % 1440 == 0:
+        return f"{m // 1440}d"
+    if m % 60 == 0:
+        return f"{m // 60}h"
+    return f"{m}m"
+
+
+def codex_label(model_id: str | None) -> str | None:
+    """'gpt-6.3-astra' → 'GPT-6.3 Astra'."""
+    if not isinstance(model_id, str) or not model_id:
+        return None
+    parts = model_id.split("-")
+    if parts[0].lower() == "gpt" and len(parts) > 1:
+        return " ".join([f"GPT-{parts[1]}"] + [p.capitalize() for p in parts[2:]])
+    return model_id
+
+
+def _policy_name(value: object) -> str | None:
+    """'never' from a policy string, 'granular' from {"granular": {...}}, else None."""
+    if isinstance(value, dict) and len(value) == 1:
+        value = next(iter(value))
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def codex_flags_policy(argvs: list, yolo_flag: bool) -> tuple[str | None, str | None]:
+    """(approval, sandbox) from Codex launch flags, when no turn_context says it yet."""
+    if yolo_flag:
+        return "never", "danger-full-access"
+    approval = sandbox = None
+    for argv in argvs:
+        if not isinstance(argv, list):
+            continue
+        argv = [str(a) for a in argv]
+        if not any(_is_cmd(argv[i:], "codex") for i in range(min(len(argv), 3))):
+            continue  # a shell or wrapper's own flags are not Codex's
+        if "--full-auto" in argv:
+            approval, sandbox = approval or "on-request", sandbox or "workspace-write"
+        approval = approval or _flag_value(argv, "--ask-for-approval") or _flag_value(argv, "-a")
+        sandbox = sandbox or _flag_value(argv, "--sandbox") or _flag_value(argv, "-s")
+        for arg in argv:
+            m = re.match(r"(approval_policy|sandbox_mode)\s*=\s*\"?([A-Za-z-]+)", arg)
+            if m and m.group(1) == "approval_policy":
+                approval = approval or m.group(2)
+            elif m:
+                sandbox = sandbox or m.group(2)
+    return approval, sandbox
+
+
+def codex_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cache: Cache) -> dict:
+    """Status of a Codex terminal."""
+    st = empty_status()
+    st["engine"] = "codex"
+    found = engine_proc(procs, "codex")
+    pid, argv = found if found else (None, [])
+    argvs = [argv, _dict(info.get("foreground")).get("argv") or [], info.get("argv") or []]
+    yolo_flag = any(f in a for a in argvs if isinstance(a, list) for f in CODEX_YOLO_FLAGS)
+    cwd = info.get("cwd") if isinstance(info.get("cwd"), str) else None
+    home = _account_dir(pid, "codex", procs)
+    started = max(_num(info.get("created_ms")) or 0, (_proc_start(pid) or 0) * 1000)
+    hit = find_rollout(home, cwd, started, cache, _codex_session(info, argvs)) if home and cwd else None
+    tail = read_rollout_tail(hit[0]) if hit else {}
+    if hit:
+        st["session_id"] = hit[1].get("id")
+    tc = _dict(tail.get("turn_context"))
+    st["model"] = tc.get("model") if isinstance(tc.get("model"), str) else _flag_value(argv, "-m") or _flag_value(argv, "--model")
+    st["model_label"] = codex_label(st["model"])
+    st["effort"] = _effort(tc.get("effort"))
+    if not st["effort"]:
+        for a in argvs:
+            for arg in a if isinstance(a, list) else []:
+                m = re.search(r"model_reasoning_effort\s*=\s*\"?([A-Za-z]+)", str(arg))
+                if m:
+                    st["effort"] = _effort(m.group(1))
+    if tc:
+        sandbox = _dict(tc.get("sandbox_policy")).get("type") if isinstance(tc.get("sandbox_policy"), dict) else tc.get("sandbox_policy")
+        st["mode"] = "yolo" if (tc.get("approval_policy") == "never" and sandbox == "danger-full-access") else "safe"
+        st["approval"] = _policy_name(tc.get("approval_policy"))
+        st["sandbox"] = _policy_name(sandbox)
+    elif yolo_flag:
+        st["mode"] = "yolo"
+    elif found:
+        st["mode"] = "safe"
+    if not tc:
+        st["approval"], st["sandbox"] = codex_flags_policy(argvs, yolo_flag)
+    st["account"] = account_of("codex", home, cache) if home else None
+
+    inf = _dict(tail.get("info"))
+    last = _dict(inf.get("last_token_usage"))
+    window = _int(inf.get("model_context_window"))
+    used = _int(last.get("input_tokens"))
+    if used is not None:
+        st["context"] = {"used": used, "window": window,
+                         "percent": round(used / window * 100, 1) if window else None}
+    total = _dict(inf.get("total_token_usage"))
+    if total:
+        inp = _int(total.get("input_tokens")) or 0
+        out = _int(total.get("output_tokens")) or 0
+        st["tokens"] = {"input": inp, "output": out, "cached": _int(total.get("cached_input_tokens")) or 0,
+                        "total": _int(total.get("total_tokens")) or inp + out}
+    st["limits"] = _codex_limits(_dict(tail.get("rate_limits")))
+    return st
+
+
+def _codex_limits(rl: dict) -> list[dict] | None:
+    limits = []
+    for key in ("primary", "secondary"):
+        bucket = _dict(rl.get(key))
+        pct = _num(bucket.get("used_percent"))
+        if pct is not None:
+            limits.append({"label": limit_label(bucket.get("window_minutes")), "percent": round(pct, 1),
+                           "resets_at": _int(bucket.get("resets_at"))})
+    return limits or None
+
+
+# ---------------------------------------------------------------- main
+
+
+def status_of(addr: str, cache: Cache) -> dict:
+    """The Status of one terminal; any failure leaves the fields it could not fill as null."""
+    info = hc_get(addr)
+    if not info:
+        return empty_status()
+    state = _dict(info.get("status")).get("state") or info.get("state")
+    try:
+        procs = process_tree(info.get("pid") or _dict(info.get("foreground")).get("pid"))
+        engine = detect_engine(info, procs)
+        if engine == "claude":
+            st = claude_status(addr, info, procs, cache)
+        elif engine == "codex":
+            st = codex_status(addr, info, procs, cache)
+        else:
+            st = empty_status()
+    except Exception as exc:  # noqa: BLE001 - never fail: a header must still render
+        log.debug("status of %s failed: %s", addr, exc, exc_info=True)
+        st = empty_status()
+        st["engine"] = locals().get("engine")
+    st["state"] = state if isinstance(state, str) else None
+    try:
+        st["place"] = place_of(_dict(info.get("foreground")).get("cwd") or info.get("cwd"))
+    except Exception as exc:  # noqa: BLE001
+        log.debug("place of %s failed: %s", addr, exc)
+    st["updated_at"] = _now()
+    return st
+
+
+# ---------------------------------------------------------------- profile (no session needed)
+
+
+def _fresh(limits: list[dict], now: float) -> list[dict]:
+    """A window whose reset time has passed is empty again: 0 % used, reset unknown."""
+    return [{**l, "percent": 0.0, "resets_at": None} if l.get("resets_at") and l["resets_at"] <= now else l
+            for l in limits]
+
+
+def _newest_codex_limits(home: Path, cache: Cache | None = None) -> list[dict] | None:
+    """A resumed session can be updated in any date folder. Cache both hits and empty files."""
+    files = []
+    for path in (home / "sessions").glob("*/*/*/rollout-*.jsonl"):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        files.append((stat.st_mtime_ns, path, stat.st_ino, stat.st_size))
+    for mtime, path, inode, size in sorted(files, reverse=True):
+        key = f"limits:{path}"
+        stamp = [mtime, inode, size]
+        entry = cache.get(key) if cache else {}
+        if entry.get("stamp") == stamp:
+            limits = entry.get("limits")
+        else:
+            limits = _codex_limits(_dict(read_rollout_tail(str(path)).get("rate_limits")))
+            if cache:
+                cache.put(key, {"stamp": stamp, "limits": limits})
+        if limits:
+            return limits
+    return None
+
+
+def _newest_claude_limits(config: Path) -> list[dict] | None:
+    """rate_limits of the newest claudex-statusline snapshot whose transcript lives in this config folder."""
+    try:
+        snaps = sorted((cache_root() / "claude").glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    real = Path(os.path.realpath(config))
+    for f in snaps:
+        snap = _read_json(f)
+        tr = snap.get("transcript_path")
+        if not isinstance(tr, str):
+            continue
+        try:
+            Path(os.path.realpath(os.path.expanduser(tr))).relative_to(real)
+        except ValueError:
+            continue
+        rl = _dict(snap.get("rate_limits"))
+        limits = []
+        for key, label in (("five_hour", "5h"), ("seven_day", "week")):
+            bucket = _dict(rl.get(key))
+            pct = _num(bucket.get("used_percentage"))
+            if pct is not None:
+                limits.append({"label": label, "percent": round(pct, 1), "resets_at": _int(bucket.get("resets_at"))})
+        if limits:
+            return limits
+    return None
+
+
+def profile_of(engine: str, account: str, cache: Cache | None) -> dict:
+    """What a role would run on before any session exists: its account and the account's last known usage limits."""
+    if engine not in ("claude", "codex"):
+        return {"engine": None, "account": None, "limits": None}
+    directory = Path(os.path.expanduser(account)) if account else Path.home() / (".claude" if engine == "claude" else ".codex")
+    limits = _newest_claude_limits(directory) if engine == "claude" else _newest_codex_limits(directory, cache)
+    return {"engine": engine, "account": account_of(engine, directory, cache),
+            "limits": _fresh(limits, _now()) if limits else None}
+
+
+def main(argv: list[str]) -> int:
+    usage = "usage: claudex-status TERMINAL... | --profile ENGINE [--account DIR]"
+    if argv in (["-h"], ["--help"]):
+        print(usage)
+        return 0
+    if argv[:1] == ["--profile"]:
+        valid = (len(argv) in (2, 4) and not argv[1].startswith("-")
+                 and (len(argv) == 2 or (argv[2] == "--account" and not argv[3].startswith("-"))))
+    else:
+        valid = bool(argv) and not any(arg.startswith("-") for arg in argv)
+    if not valid:
+        print(usage, file=sys.stderr)
+        return 2
+    logging.basicConfig(level=logging.DEBUG if os.environ.get("CLAUDEX_DEBUG") else logging.WARNING,
+                        format="claudex-status: %(message)s")
+    _ps_table.cache_clear()
+    out: dict = {}
+    try:
+        cache = Cache()
+    except Exception:  # noqa: BLE001
+        cache = None
+    if argv[:1] == ["--profile"]:
+        # claudex-status --profile <engine> [--account DIR]: {"engine", "account", "limits"} (see CONTRACT.md)
+        account = argv[argv.index("--account") + 1] if "--account" in argv[:-1] else ""
+        try:
+            out = profile_of(argv[1] if len(argv) > 1 else "", account, cache)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("profile failed: %s", exc)
+            out = {"engine": None, "account": None, "limits": None}
+    else:
+        for addr in argv:
+            try:
+                out[addr] = status_of(addr, cache) if cache else empty_status()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("status of %s failed: %s", addr, exc)
+                out[addr] = empty_status()
+    try:
+        if cache:
+            cache.save()
+    except Exception:  # noqa: BLE001
+        pass
+    sys.stdout.write(json.dumps(out) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception:  # noqa: BLE001 - last resort: still print valid JSON
+        sys.stdout.write("{}\n")
+        sys.exit(0)

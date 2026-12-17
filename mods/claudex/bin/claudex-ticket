@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""Manage the project's tickets from any worktree (see CONTRACT.md)."""
+from __future__ import annotations
+
+import argparse
+import errno
+import fcntl
+import json
+import logging
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+log = logging.getLogger("claudex-ticket")
+
+ASSIGNEES = ("lead", "dev", "user")
+STATUSES = ("todo", "doing", "review", "done")
+TRACKED = ("assignee", "status", "dev", "priority")
+# Delivery order of the user's notifications, most urgent first.
+KINDS = ("now", "pause", "close", "resume", "reopen", "new")
+OUTCOMES = ("interrupted", "not-working", "not-running", "unverified", "failed")
+DONE_SHOWN = 100  # done tickets the view's board carries, most recently updated first
+LEARNED_HEAD = "# What Claudex learned\n\n"
+
+
+class Refused(ValueError):
+    """A request the current state does not allow (exit 4)."""
+
+
+def project_root(cwd: Path) -> Path:
+    """The main working tree, also from a linked worktree, a submodule or a separate Git directory.
+
+    A bare repository has no main working tree: its tickets live beside it, as before. Outside Git, cwd.
+    """
+    def git(*args: str) -> list[str] | None:
+        res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+        return res.stdout.splitlines() if res.returncode == 0 and res.stdout.strip() else None
+
+    dirs = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    if not dirs or len(dirs) != 2:
+        return cwd
+    git_dir, common = dirs
+    if git_dir == common:  # the main working tree itself (or a bare repository)
+        top = git("rev-parse", "--show-toplevel")
+        return Path(top[0]) if top else Path(common).parent
+    if Path(common).name == ".git":
+        return Path(common).parent
+    # A submodule or a separate Git directory: its main working tree is core.worktree, else Git's first entry.
+    configured = git("--git-dir", common, "config", "--get", "core.worktree")
+    if configured:
+        return (Path(common) / configured[0]).resolve()
+    listed = (git("worktree", "list", "--porcelain") or [""])
+    if listed[0].startswith("worktree ") and listed[0][9:] != common and "bare" not in listed[1:3]:
+        return Path(listed[0][9:])
+    return Path(common).parent
+
+
+class Folder:
+    """A directory opened once: reads, locks and replacements never follow a link inside it."""
+
+    def __init__(self, fd: int):
+        self.fd = fd
+
+    @classmethod
+    def metadata(cls, root: Path, create: bool) -> Folder | None:
+        """The project's .claudex directory (None when it does not exist). A linked one is refused."""
+        rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if create:
+                try:
+                    os.mkdir(".claudex", 0o777, dir_fd=rfd)
+                except FileExistsError:
+                    pass
+            try:
+                return cls(os.open(".claudex", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rfd))
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise ValueError(f"{root}/.claudex is a link or not a directory: refusing to use it") from exc
+                raise
+        finally:
+            os.close(rfd)
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+    def lock(self, exclusive: bool = True) -> None:
+        """Released when the folder is closed."""
+        fcntl.flock(self.fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+
+    def read(self, name: str) -> str | None:
+        """A regular file's text, or None if missing. Links, FIFOs and devices are refused."""
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(f"{name} is a link: refusing to read it") from exc
+            raise
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise ValueError(f"{name} is not a regular file")
+            return f.read().decode("utf-8")
+
+    def write(self, name: str, text: str) -> None:
+        """Replace the whole file so readers always see a complete snapshot."""
+        tmp = f".{name}.{secrets.token_hex(6)}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=self.fd)
+            except FileNotFoundError:
+                pass
+
+
+def parse_tickets(text: str | None, where: str) -> dict:
+    """Only a missing file starts a new sequence of IDs."""
+    if text is None:
+        return {"version": 1, "next": 1, "tickets": []}
+    data = json.loads(text)
+    if (not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("tickets"), list)
+            or type(data.get("next")) is not int or data["next"] < 1
+            or not all(isinstance(t, dict) for t in data["tickets"])):
+        raise ValueError(f"invalid or unsupported ticket file: {where}")
+    return data
+
+
+def check_ids(data: dict, where: str) -> None:
+    """Before any write: IDs are unique and next is above every allocated number."""
+    numbers = []
+    for ticket in data["tickets"]:
+        match = re.fullmatch(r"T-(\d+)", str(ticket.get("id")))
+        if not match:
+            raise ValueError(f"invalid ticket ID {ticket.get('id')!r} in {where}")
+        numbers.append(int(match[1]))
+    if len(set(numbers)) != len(numbers):
+        raise ValueError(f"duplicate ticket IDs in {where}: fix the file by hand")
+    if numbers and data["next"] <= max(numbers):
+        raise ValueError(f'"next" ({data["next"]}) is not above every ticket ID in {where}: fix the file by hand')
+
+
+def dump(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def now() -> str:
+    """UTC with second precision, shared by every change in a command."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def notify(ticket: dict, kind: str) -> dict:
+    """A new user notification replaces any pending one under a new revision."""
+    revision = ticket.get("notify_rev") if type(ticket.get("notify_rev")) is int else 0
+    ticket["notify_lead"] = kind
+    ticket["notify_rev"] = revision + 1
+    return {"kind": kind, "revision": revision + 1}
+
+
+def add_ticket(data: dict, args: argparse.Namespace) -> tuple[dict, dict | None]:
+    """Allocate an ID from next. Initial values have no history."""
+    stamp = now()
+    if args.by == "user" and not args.title.strip():
+        raise Refused("Title is required")
+    ticket = {
+        "id": f'T-{data["next"]}', "title": args.title.strip() if args.by == "user" else args.title,
+        "detail": args.detail or "", "assignee": args.assignee or "lead", "status": args.status or "todo",
+        "dev": args.dev, "created_at": stamp, "updated_at": stamp, "history": [],
+    }
+    data["next"] += 1
+    data["tickets"].append(ticket)
+    if args.by != "user":
+        return ticket, None
+    ticket["created_by"] = "user"
+    return ticket, notify(ticket, "new")
+
+
+def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | None, str | None]:
+    """Record actual changes, keeping history and extra fields. Only the user's changes notify the lead.
+
+    Returns (changed, notification, learned line).
+    """
+    stamp, by, user = now(), args.by, args.by == "user"
+    force = getattr(args, "priority", None) == "now"
+    paused = getattr(args, "paused", None)
+    was_done = ticket.get("status") == "done"
+    if user and force:
+        if was_done:
+            raise Refused("Only open tickets can be forced now")
+        paused = "no"  # Force now also resumes the ticket.
+    if user and paused is not None and was_done:
+        raise Refused("Only open tickets can be paused or resumed")
+    if user and getattr(args, "title", None) is not None:
+        if not args.title.strip():
+            raise Refused("Title is required")
+        args.title = args.title.strip()
+    changes = []
+    for field in ("title", "detail", *TRACKED):
+        value = getattr(args, field, None)
+        if value is None:
+            continue
+        if field in ("dev", "priority") and value == "none":
+            value = None
+        previous = ticket.get(field, "" if field == "detail" else None)
+        if previous == value:
+            continue
+        if field in TRACKED or user:
+            ticket["history"].append({"at": stamp, "by": by, "field": field, "from": previous, "to": value})
+        ticket[field] = value
+        changes.append(field)
+    status_to = ticket.get("status") if "status" in changes else None
+    if status_to == "done":
+        paused = "no"  # A closed ticket is never paused, whoever closes it.
+    pause_changed = paused is not None and (paused == "yes") != bool(ticket.get("paused_at"))
+    if pause_changed:
+        value = stamp if paused == "yes" else None
+        ticket["history"].append({"at": stamp, "by": by, "field": "paused" if value else "resumed",
+                                  "from": ticket.get("paused_at"), "to": value})
+        ticket["paused_at"] = value
+    changed = bool(changes) or pause_changed
+    event = None
+    if user:
+        if status_to == "done":
+            event = notify(ticket, "close")
+        elif status_to is not None and was_done:
+            event = notify(ticket, "reopen")
+        elif force and (changed or ticket.get("notify_lead") != "now"):
+            # Force again after delivery queues another message without a fictitious priority change.
+            event = notify(ticket, "now")
+        elif pause_changed:
+            event = notify(ticket, "pause" if paused == "yes" else "resume")
+    if changed or event:
+        ticket["updated_at"] = stamp
+    line = None
+    if user and "assignee" in changes:
+        entry = next(e for e in reversed(ticket["history"]) if e.get("field") == "assignee")
+        title = " ".join(ticket["title"].splitlines())
+        line = f'- {stamp[:10]} · "{title}": {entry["from"]} → {entry["to"]} (set by the user)\n'
+    return changed or bool(event), event, line
+
+
+def append_learned(meta: Folder, line: str) -> None:
+    text = meta.read("learned.md") or LEARNED_HEAD
+    meta.write("learned.md", text + ("" if text.endswith("\n") else "\n") + line)
+
+
+def summary(ticket: dict) -> str:
+    """One line per ticket, with the dev slug only when assigned."""
+    title = " ".join(ticket["title"].splitlines())
+    priority = "NOW  " if ticket.get("priority") == "now" else ""
+    paused = "PAUSED  " if ticket.get("paused_at") else ""
+    dev = f'  (dev: {ticket["dev"]})' if ticket["dev"] else ""
+    return f'{ticket["id"]}  {priority}{paused}{ticket["status"]:<6}  {ticket["assignee"]:<4}  {title}{dev}'
+
+
+def show(ticket: dict) -> None:
+    """The list entry followed by the detail, timestamps and history."""
+    print(summary(ticket))
+    if ticket["detail"]:
+        print(ticket["detail"])
+    print(f'Created: {ticket["created_at"]}  Updated: {ticket["updated_at"]}')
+    for field in ("created_by", "priority", "paused_at", "notified_at"):
+        if ticket.get(field) is not None:
+            print(f"{field}: {ticket[field]}")
+    for entry in ticket["history"]:
+        print(f'{entry["at"]}  {entry["by"]}  {entry["field"]}: {entry["from"]} → {entry["to"]}')
+
+
+# ---------------------------------------------------------------- the user's private delivery queue
+# Kept outside the checkout (the mod passes <appHome>/data/claudex/ticket-queue.json), so a tickets.json
+# that arrives with a pending notify_lead (clone, pull, checkout) can never make Claudex message the lead.
+
+
+class Queue:
+    """{"version": 1, "events": [{root, id, kind, revision, title, assignee, at, outcome?}]}, under a lock file."""
+
+    def __init__(self, path: Path):
+        if not path.is_absolute():
+            raise ValueError("--queue must be an absolute path")
+        self.path = path
+        self.fd: int | None = None
+
+    def __enter__(self) -> Queue:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.fd = os.open(self.path.with_name(self.path.name + ".lock"),
+                          os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        self.dir = Folder(os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY))
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.dir.close()
+        os.close(self.fd)
+
+    def events(self) -> list[dict]:
+        return read_queue(self.path)
+
+    def save(self, events: list[dict]) -> None:
+        self.dir.write(self.path.name, dump({"version": 1, "events": events}))
+
+
+def read_queue(path: Path) -> list[dict]:
+    """A missing or unreadable queue holds nothing: nothing is ever delivered from a guess."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        log.warning("ignoring the delivery queue %s: %s", path, exc)
+        return []
+    events = data.get("events") if isinstance(data, dict) and data.get("version") == 1 else None
+    return [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+
+
+def matches(event: dict, ticket: dict | None) -> bool:
+    """The ticket still waits for exactly this notification."""
+    return (ticket is not None and ticket.get("notify_lead") == event.get("kind")
+            and ticket.get("notify_rev") == event.get("revision"))
+
+
+def enqueue(queue: Queue, root: str, ticket: dict, event: dict, outcome: str | None = None) -> None:
+    """One pending event per ticket: a newer notification replaces the older one."""
+    entry = {"root": root, "id": ticket["id"], "kind": event["kind"], "revision": event["revision"],
+             "title": ticket["title"], "assignee": ticket["assignee"], "at": now()}
+    if outcome:
+        entry["outcome"] = outcome
+    events = [e for e in queue.events() if not (e.get("root") == root and e.get("id") == ticket["id"])]
+    queue.save(events + [entry])
+
+
+# ---------------------------------------------------------------- commands
+
+
+def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
+    """add, set, done, enqueue and ack: one locked read-modify-write of tickets.json."""
+    where = f"{root}/.claudex/tickets.json"
+    data = parse_tickets(meta.read("tickets.json"), where)
+    check_ids(data, where)
+    queue = Queue(args.queue) if getattr(args, "queue", None) else None
+    if args.cmd == "add":
+        ticket, event = add_ticket(data, args)
+        meta.write("tickets.json", dump(data))
+        if event and queue:
+            with queue as q:
+                enqueue(q, root, ticket, event)
+        print(json.dumps(result(root, ticket, True, event, queue)) if args.json else ticket["id"])
+        return 0
+    ticket = next((t for t in data["tickets"] if t["id"] == args.id), None)
+    if ticket is None:
+        log.error("unknown ticket: %s", args.id)
+        return 3
+    if args.cmd == "enqueue":
+        event = {"kind": args.kind, "revision": args.revision}
+        if not matches(event, ticket):
+            raise Refused(f"{args.id} no longer waits for this {args.kind} notification")
+        with queue as q:
+            enqueue(q, root, ticket, event, args.outcome)
+        return 0
+    if args.cmd == "ack":
+        # Only an event the user queued in this Herdr, and only its own revision.
+        with queue as q:
+            events = q.events()
+            rest = [e for e in events if not (e.get("root") == root and e.get("id") == args.id
+                                              and e.get("kind") == args.kind and e.get("revision") == args.revision)]
+            acked = len(rest) < len(events) and matches({"kind": args.kind, "revision": args.revision}, ticket)
+            if acked:
+                ticket["notify_lead"] = None
+                ticket["notified_at"] = now()
+                meta.write("tickets.json", dump(data))
+            if len(rest) < len(events):
+                q.save(rest)
+        print(json.dumps({"acked": acked}))
+        return 0
+    changed, event, line = update_ticket(ticket, args)
+    if changed:
+        meta.write("tickets.json", dump(data))
+    if event and queue:
+        with queue as q:
+            enqueue(q, root, ticket, event)
+    if line:
+        try:
+            append_learned(meta, line)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"{args.id} reassigned, but learned.md could not be updated: {exc}") from exc
+    if args.json:
+        print(json.dumps(result(root, ticket, changed, event, queue)))
+    return 0
+
+
+def result(root: str, ticket: dict, changed: bool, event: dict | None, queue: Queue | None) -> dict:
+    return {"id": ticket["id"], "root": root, "changed": changed, "notify": event,
+            "queued": bool(event and queue), "dev": ticket.get("dev")}
+
+
+def next_event(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
+    """The first deliverable event of this project, or null. Undeliverable events of this project are dropped."""
+    data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
+    by_id = {t.get("id"): t for t in data["tickets"]}
+    with Queue(args.queue) as q:
+        events = q.events()
+        ours = [e for e in events if e.get("root") == root]
+        live = [e for e in ours if matches(e, by_id.get(e.get("id"))) and e.get("kind") in KINDS]
+        if len(live) != len(ours):
+            q.save([e for e in events if e.get("root") != root] + live)
+    order = {t.get("id"): i for i, t in enumerate(data["tickets"])}
+    live.sort(key=lambda e: (KINDS.index(e["kind"]), by_id[e["id"]].get("created_at", ""), order[e["id"]]))
+    first = live[0] if live else None
+    print(json.dumps(first and {k: first.get(k) for k in ("id", "kind", "revision", "title", "assignee", "outcome")},
+                     ensure_ascii=False))
+    return 0
+
+
+def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
+    """What the Tickets view shows, bounded: no history and only the most recently updated done tickets."""
+    data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
+    queued = read_queue(args.queue) if args.queue else []
+    done = sorted((t for t in data["tickets"] if t.get("status") == "done" and not t.get("notify_lead")),
+                  key=lambda t: str(t.get("updated_at", "")), reverse=True)
+    dropped = {id(t) for t in done[args.done:]}
+    tickets = []
+    for ticket in data["tickets"]:
+        if id(ticket) in dropped:
+            continue
+        item = {k: v for k, v in ticket.items() if k != "history"}
+        if ticket.get("notify_lead"):
+            item["notify_queued"] = any(e.get("root") == root and e.get("id") == ticket.get("id")
+                                        and matches(e, ticket) for e in queued)
+        tickets.append(item)
+    print(json.dumps({"root": root, "path": f"{root}/.claudex/tickets.json", "tickets": tickets,
+                      "omitted_done": len(dropped)}, ensure_ascii=False))
+    return 0
+
+
+def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
+    """list and show."""
+    data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
+    tickets = data["tickets"]
+    if args.cmd == "list":
+        if not args.all:
+            tickets = [t for t in tickets if t["status"] != "done"]
+        tickets = sorted(tickets, key=lambda t: t.get("priority") != "now")
+        if args.json:
+            print(json.dumps(tickets, ensure_ascii=False))
+        else:
+            for ticket in tickets:
+                print(summary(ticket))
+        return 0
+    ticket = next((t for t in tickets if t["id"] == args.id), None)
+    if ticket is None:
+        log.error("unknown ticket: %s", args.id)
+        return 3
+    if args.json:
+        print(json.dumps(ticket, ensure_ascii=False))
+    else:
+        show(ticket)
+    return 0
+
+
+def slug(value: str) -> str:
+    if not re.fullmatch(r"[a-z0-9_-]+", value):
+        raise argparse.ArgumentTypeError("expected a dev slug")
+    return value
+
+
+def revision(value: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]{0,15}", value):
+        raise argparse.ArgumentTypeError("expected a positive revision")
+    return int(value)
+
+
+def parser() -> argparse.ArgumentParser:
+    """Accept --root both before and after the command."""
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--root", type=Path, default=Path.cwd(), metavar="DIR")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for cmd in ("add", "list", "show", "set", "done", "learned", "board", "next", "enqueue", "ack"):
+        p = sub.add_parser(cmd)
+        p.add_argument("--root", type=Path, default=argparse.SUPPRESS, metavar="DIR")
+        if cmd in ("show", "set", "done", "enqueue", "ack"):
+            p.add_argument("id", metavar="ID")
+        if cmd in ("add", "set"):
+            p.add_argument("title" if cmd == "add" else "--title")
+            p.add_argument("--detail")
+            p.add_argument("--assignee", choices=ASSIGNEES)
+            p.add_argument("--status", choices=STATUSES)
+            p.add_argument("--dev", type=slug, metavar="SLUG" if cmd == "add" else "SLUG|none")
+        if cmd == "set":
+            p.add_argument("--priority", choices=("now", "none"))
+            p.add_argument("--paused", choices=("yes", "no"))
+        if cmd in ("add", "set", "done"):
+            p.add_argument("--by", choices=("lead", "user"), default="lead",
+                           help="user: the Tickets view, which also notifies the lead")
+        if cmd in ("list", "show", "add", "set", "done"):
+            p.add_argument("--json", action="store_true")
+        if cmd in ("add", "set", "done", "board"):
+            p.add_argument("--queue", type=Path, metavar="FILE", help="the user's private delivery queue")
+        if cmd in ("next", "enqueue", "ack"):
+            p.add_argument("--queue", type=Path, metavar="FILE", required=True)
+        if cmd in ("enqueue", "ack"):
+            p.add_argument("--kind", choices=KINDS, required=True)
+            p.add_argument("--revision", type=revision, required=True)
+        if cmd == "enqueue":
+            p.add_argument("--outcome", choices=OUTCOMES)
+        if cmd == "board":
+            p.add_argument("--done", type=int, default=DONE_SHOWN, metavar="N")
+        if cmd == "list":
+            p.add_argument("--all", action="store_true", help="include done tickets")
+        if cmd == "done":
+            p.set_defaults(status="done")
+    return ap
+
+
+def main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.DEBUG if os.environ.get("CLAUDEX_DEBUG") else logging.WARNING,
+                        format="claudex-ticket: %(message)s")
+    args = parser().parse_args(argv)
+    meta = None
+    try:
+        root_path = project_root(args.root)
+        root = os.path.realpath(root_path)
+        meta = Folder.metadata(root_path, create=args.cmd == "add")
+        if args.cmd == "learned":
+            text = meta.read("learned.md") if meta else None
+            sys.stdout.write(text or "")
+            return 0
+        if args.cmd in ("add", "set", "done", "enqueue", "ack"):
+            if meta is None:  # nothing to change: every ticket is unknown
+                log.error("unknown ticket: %s", args.id)
+                return 3
+            # One lock for every writer (the lead's CLI and the view, which calls this CLI too).
+            meta.lock()
+            return write_command(meta, root, args)
+        if args.cmd == "next":
+            if meta:
+                meta.lock(exclusive=False)
+            return next_event(meta, root, args)
+        if args.cmd == "board":
+            return board(meta, root, args)
+        return read_command(meta, root, args)
+    except Refused as exc:
+        log.error("%s", exc)
+        return 4
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log.error("%s", exc)
+        return 1
+    finally:
+        if meta:
+            meta.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,484 @@
+"""Install and exercise real Git hooks, with all destinations under tmp_path."""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOOKS = ("post-merge", "post-checkout", "post-rewrite")
+
+
+def script(path, body):
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def clone(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    app, tools, skills = (home / name for name in ("herdr app", "my bin", "skills"))
+    data = app / "data/claudex"
+    data.mkdir(parents=True)
+    for name in ("config.json", "state.json"):
+        (data / name).write_text('{"keep": true}')
+    script(home / "herdr-app", """
+        echo "$@" >> "$HOME/checks"
+        echo 'check output'
+        if [ -e "$HOME/fail" ]; then echo 'check failed' >&2; exit 1; fi
+        test "$1" = check && test -f "$2/mod.json"
+    """)
+    script(home / "hc", "exit 0")
+    script(home / "touch", f'echo "$@" >> "$HOME/touches"\nexec "{shutil.which("touch")}" "$@"')
+    env = dict(HOME=str(home), PATH=f"{home}:{os.environ['PATH']}", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.org",
+               GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.org")
+    repo = tmp_path / "my clone"
+
+    def run(*args, cwd=repo, check=True, **extra):
+        return subprocess.run(args, cwd=cwd, env={**env, **extra}, capture_output=True, text=True, check=check)
+
+    def install(*flags, check=True, cwd=repo, **extra):
+        # The next Git command won't inherit any of these overrides.
+        return run("./install.sh", *flags, cwd=cwd, check=check, HERDR_APP_HOME=str(app), CLAUDEX_BIN=str(tools),
+                   CLAUDE_SKILLS=str(skills), **extra)
+
+    def git(*args, **kwargs):
+        return run("git", *args, **kwargs)
+
+    seed = tmp_path / "seed"
+    git("init", "-q", "-b", "main", seed, cwd=tmp_path)
+    for folder in ("mods", "skill", "hooks"):
+        shutil.copytree(ROOT / folder, seed / folder)
+    shutil.copy2(ROOT / "install.sh", seed)
+    shutil.copy2(ROOT / "VERSION", seed)
+    git("add", ".", cwd=seed)
+    git("commit", "-qm", "base", cwd=seed)
+    git("clone", "-q", seed, repo, cwd=tmp_path)
+    git("checkout", "-qb", "next")
+    (repo / "mods/claudex/main.js").write_text("// updated")
+    (repo / "mods/claudex/lead/LEAD.md").write_text("new lead")
+    (repo / "skill/SKILL.md").write_text("new skill")
+    script(repo / "mods/claudex/bin/claudex-new", "echo updated")
+    git("add", ".")
+    git("commit", "-qm", "update")
+    git("checkout", "-q", "main")
+    return SimpleNamespace(app=app, tools=tools, skills=skills, data=data, home=home, seed=seed,
+                           repo=repo, install=install, git=git, run=run)
+
+
+def hook_dir(c):
+    return c.repo / ".git/hooks"
+
+
+def manifest(c):
+    return json.loads((c.data / "install.json").read_text())
+
+
+# Auto-update (opt-in hooks)
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_merge_updates_same_mode_and_destinations(clone, linked):
+    c = clone
+    mod = c.app / "mods/claudex"
+    c.install("--hooks", *(["--link"] if linked else []))
+    assert (mod / "main.js").read_text() != "// updated"
+    result = c.git("merge", "-q", "next")
+    assert result.stdout == ""
+    # One line says what changed; the installer's own output is not shown.
+    assert result.stderr.startswith("Claudex: updating the install (") and len(result.stderr.splitlines()) == 1
+    assert "mods/claudex/bin/claudex-new, mods/claudex/lead/LEAD.md, mods/claudex/main.js, …" in result.stderr
+    assert mod.is_symlink() == linked
+    assert (mod / "main.js").read_text() == "// updated"
+    assert (c.tools / "claudex-new").is_symlink() == linked
+    assert os.access(c.tools / "claudex-new", os.X_OK)
+    assert (c.skills / "claudex/SKILL.md").read_text() == "new skill"
+    assert (c.data / "lead/LEAD.md").read_text() == "new lead"
+    for name in ("config.json", "state.json"):
+        assert (c.data / name).read_text() == '{"keep": true}'
+    info = manifest(c)
+    head = c.git("rev-parse", "--short", "HEAD").stdout.strip()
+    assert info["version"] == (ROOT / "VERSION").read_text().strip() and info["commit"] == head
+    assert info["mode"] == ("link" if linked else "copy")
+    assert str(c.tools / "claudex-new") in {e["path"] for e in info["files"]}
+    assert len((c.home / "checks").read_text().splitlines()) == 2
+    if linked:
+        assert (c.home / "touches").read_text().splitlines() == [f"-h {mod}"] * 2
+    else:
+        assert not (c.home / "touches").exists()
+
+
+def test_default_install_adds_no_hooks(clone):
+    c = clone
+    result = c.install()
+    assert "--hooks" in result.stdout
+    assert all(not (hook_dir(c) / name).exists() for name in HOOKS)
+    c.git("merge", "-q", "next")
+    assert (c.app / "mods/claudex/main.js").read_text() != "// updated"
+
+
+def test_pull_new_tool_version(clone):
+    c = clone
+    c.install("--hooks")
+    script(c.seed / "mods/claudex/bin/claudex-open", "echo updated")
+    c.git("commit", "-qam", "update launcher", cwd=c.seed)
+    c.git("pull", "-q", "--ff-only")
+    assert (c.tools / "claudex-open").read_bytes() == (c.seed / "mods/claudex/bin/claudex-open").read_bytes()
+
+
+def test_checkout_skip_and_retry(clone):
+    c = clone
+    c.install("--hooks")
+    checks = c.home / "checks"
+    initial = checks.read_text()
+    c.git("checkout", "-q", "next", CLAUDEX_NO_AUTO_UPDATE="1")
+    c.git("checkout", "--", "mods/claudex/main.js")
+    assert checks.read_text() == initial
+    (c.home / "fail").touch()
+    result = c.git("checkout", "-qb", "retry")
+    assert result.stderr.splitlines()[-1].startswith("Claudex: auto-update failed")
+    (c.home / "fail").unlink()
+    c.git("checkout", "-q", "next")
+    assert (c.app / "mods/claudex/main.js").read_text() == "// updated"
+    before = checks.read_text()
+    c.git("checkout", "-qb", "docs")
+    (c.repo / "README.md").write_text("docs")
+    c.git("add", "README.md")
+    c.git("commit", "-qm", "docs")
+    c.git("checkout", "-q", "next")
+    c.git("merge", "-q", "docs")
+    assert checks.read_text() == before
+
+
+def test_changed_installer_is_not_run(clone):
+    c = clone
+    c.git("checkout", "-qb", "evil", "next")
+    (c.repo / "install.sh").write_text('#!/bin/sh\ntouch "$HOME/ran"\n')
+    c.git("commit", "-qam", "changed installer")
+    c.git("checkout", "-q", "main")
+    c.install("--hooks")
+    mod = c.app / "mods/claudex/main.js"
+    initial = mod.read_text()
+    result = c.git("checkout", "-q", "evil")
+    assert "install.sh or hooks/ changed" in result.stderr and "git diff" in result.stderr
+    assert not (c.home / "ran").exists() and mod.read_text() == initial
+    result = c.git("checkout", "-q", "main")
+    assert result.stderr == "" and mod.read_text() == initial
+
+
+def test_diff_error_does_not_install(clone):
+    c = clone
+    c.install("--hooks")
+    state = c.repo / ".git/claudex-install"
+    fields = state.read_bytes().split(b"\0")
+    fields[1] = b"0" * 40  # a commit that does not exist
+    state.write_bytes(b"\0".join(fields))
+    checks = (c.home / "checks").read_text()
+    result = c.git("merge", "-q", "next")
+    assert "could not compare" in result.stderr
+    assert (c.home / "checks").read_text() == checks
+
+
+def test_foreign_hooks_get_args_stdin_and_status(clone):
+    c = clone
+    for name in HOOKS:
+        script(hook_dir(c) / name, f'echo "{name} $*" >> "$HOME/log"\ncat >> "$HOME/log"\nexit 7')
+    c.install("--hooks")
+    c.install("--hooks")
+    # post-checkout's status is git checkout's status: the wrapper keeps it, with or without updates.
+    result = c.git("checkout", "-qb", "branch", check=False, CLAUDEX_NO_AUTO_UPDATE="1")
+    assert result.returncode == 1  # git reports a failing post-checkout as 1
+    c.git("merge", "-q", "next")
+    before = c.git("rev-parse", "HEAD").stdout.strip()
+    (c.repo / "mods/claudex/main.js").write_text("// amended")
+    c.git("commit", "--amend", "-qam", "amended")
+    after = c.git("rev-parse", "HEAD").stdout.strip()
+    log = (c.home / "log").read_text().splitlines()
+    assert log[0].startswith("post-checkout ") and log[0].endswith(" 1")
+    assert log[1:] == ["post-merge 0", "post-rewrite amend", f"{before} {after}"]
+    assert (c.app / "mods/claudex/main.js").read_text() == "// amended"
+    assert c.git("checkout", "-q", "main", check=False).returncode == 1
+
+
+def test_existing_backup_keeps_both_hooks_intact(clone):
+    c = clone
+    hook = hook_dir(c) / "post-merge"
+    backup = hook.with_suffix(".pre-claudex")
+    script(hook, "echo original")
+    script(backup, "echo backup")
+    original = hook.read_bytes(), backup.read_bytes()
+    assert "post-merge" in c.install("--hooks").stderr
+    assert (hook.read_bytes(), backup.read_bytes()) == original
+
+
+def test_rebase_and_sibling_worktree(clone):
+    c = clone
+    c.install("--hooks")
+    initial = (c.home / "checks").read_text()
+    c.git("worktree", "add", "-q", "--detach", c.home / "sibling", "next")
+    assert (c.home / "checks").read_text() == initial
+    (c.repo / "mods/claudex/lead/LEAD.md").write_text("local lead")
+    c.git("commit", "-qam", "local")
+    c.git("rebase", "-q", "next", "-X", "theirs")
+    assert (c.app / "mods/claudex/main.js").read_text() == "// updated"
+    assert (c.data / "lead/LEAD.md").read_text() == "local lead"
+
+
+def test_no_hooks_restores_wrapped_hooks(clone):
+    c = clone
+    c.install("--check")
+    assert not (c.app / "mods").exists()
+    script(hook_dir(c) / "post-merge", "echo original")
+    original = (hook_dir(c) / "post-merge").read_bytes()
+    c.install("--hooks", "--link")
+    assert (hook_dir(c) / "post-merge.pre-claudex").read_bytes() == original
+    c.install("--no-hooks", "--link")
+    assert (c.app / "mods/claudex").is_symlink()
+    assert (hook_dir(c) / "post-merge").read_bytes() == original
+    assert not (hook_dir(c) / "post-merge.pre-claudex").exists()
+    assert all(not (hook_dir(c) / name).exists() for name in HOOKS if name != "post-merge")
+    assert not (c.repo / ".git/claudex-install").exists()
+    c.git("merge", "-q", "next")
+    assert (c.app / "mods/claudex/main.js").read_text() == "// updated"  # linked: the checkout itself
+    c.install()
+    c.git("checkout", "-q", "main")
+    assert (c.app / "mods/claudex/main.js").read_text() == "// updated"  # copied, no hook: not reinstalled
+
+
+def test_edited_wrapper_is_left_in_place(clone):
+    c = clone
+    c.install("--hooks")
+    hook = hook_dir(c) / "post-merge"
+    hook.write_text(hook.read_text() + "echo mine\n")
+    result = c.install("--no-hooks")
+    assert "was edited" in result.stderr and hook.exists()
+    assert not (hook_dir(c) / "post-checkout").exists()
+
+
+def test_shared_hooks_stay_while_a_sibling_uses_them(clone):
+    c = clone
+    sibling = c.home / "sibling"
+    c.git("worktree", "add", "-q", "--detach", sibling, "main")
+    c.install("--hooks")
+    c.install("--hooks", cwd=sibling)
+    assert (c.repo / ".git/claudex-install").exists()
+    c.install("--no-hooks")
+    assert all((hook_dir(c) / name).exists() for name in HOOKS)
+    c.install("--no-hooks", cwd=sibling)
+    assert all(not (hook_dir(c) / name).exists() for name in HOOKS)
+
+
+def test_hooks_from_older_installers_are_turned_off(clone):
+    c = clone
+    # What installers before opt-in left: their wrapper (a version from this repository's history) and a
+    # state of five fields, written without asking.
+    for name in HOOKS:
+        shutil.copy2(c.repo / "hooks/auto-update", hook_dir(c) / name)
+    state = c.repo / ".git/claudex-install"
+    head = c.git("rev-parse", "HEAD").stdout.strip()
+    state.write_bytes(b"\0".join(x.encode() for x in (head, "copy", str(c.app), str(c.tools), str(c.skills))) + b"\0")
+    result = c.install()
+    assert "now opt-in" in result.stdout
+    assert not state.exists()
+    assert all(not (hook_dir(c) / name).exists() for name in HOOKS)
+
+
+def test_custom_hooks_path(clone):
+    c = clone
+    c.git("config", "core.hooksPath", "custom")
+    result = c.install("--hooks")
+    assert "core.hooksPath" in result.stderr
+    assert not (c.repo / "custom").exists()
+    assert all(not (hook_dir(c) / name).exists() for name in HOOKS)
+    assert (c.app / "mods/claudex/main.js").is_file()
+
+
+# Ownership: the manifest, collisions, backups, pruning, uninstall
+
+def test_preflight_changes_nothing(clone):
+    c = clone
+    (c.home / "hc").unlink()
+    path = ":".join([str(c.home)] + [d for d in os.environ["PATH"].split(":") if d and not os.path.exists(f"{d}/hc")])
+    result = c.install(check=False, PATH=path)
+    assert result.returncode == 1 and "hc:" in result.stderr and "Nothing was changed" in result.stderr
+    assert not (c.app / "mods").exists() and not (c.home / "checks").exists()
+    script(c.home / "hc", "exit 0")
+    script(c.home / "python3", "exit 1")  # answers the version check like Python 3.8 would
+    result = c.install(check=False)
+    assert result.returncode == 1 and "Python 3.9" in result.stderr
+    assert not (c.app / "mods").exists()
+
+
+def test_help(clone):
+    result = clone.install("--help")
+    assert "--uninstall" in result.stdout and not (clone.app / "mods").exists()
+    assert clone.install("--bogus", check=False).returncode == 1
+
+
+def test_unowned_paths_are_refused_or_backed_up(clone):
+    c = clone
+    mine = c.app / "mods/claudex/notes.txt"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("mine")
+    c.tools.mkdir()
+    script(c.tools / "claudex-dev", "echo my own claudex-dev")
+    result = c.install(check=False)
+    assert result.returncode == 1
+    assert str(c.app / "mods/claudex") in result.stderr and str(c.tools / "claudex-dev") in result.stderr
+    assert "--backup" in result.stderr
+    assert mine.read_text() == "mine" and "my own" in (c.tools / "claudex-dev").read_text()
+    assert not (c.tools / "claudex-open").exists() and not (c.data / "install.json").exists()
+    assert not (c.app / "programs.json").exists()
+    c.install("--backup")
+    saved = list((c.data / "backup").iterdir())
+    assert len(saved) == 1
+    assert (saved[0] / "mods/claudex/notes.txt").read_text() == "mine"
+    assert "my own" in (saved[0] / "bin/claudex-dev").read_text()
+    assert (c.app / "mods/claudex/mod.json").is_file() and not mine.exists()
+
+
+def test_identical_unowned_paths_are_adopted(clone):
+    c = clone
+    c.install("--link")
+    (c.data / "install.json").unlink()
+    c.install("--link")
+    assert str(c.app / "mods/claudex") in {e["path"] for e in manifest(c)["files"]}
+
+
+def test_changed_owned_file_is_backed_up(clone):
+    c = clone
+    c.install()
+    tool = c.tools / "claudex-dev"
+    tool.write_text("# my patch\n")
+    skill = c.skills / "claudex/SKILL.md"
+    other = c.skills / "claudex/notes.md"
+    other.write_text("mine")
+    c.install()
+    assert tool.read_bytes() == (c.repo / "mods/claudex/bin/claudex-dev").read_bytes()
+    saved = list((c.data / "backup").iterdir())
+    assert len(saved) == 1 and (saved[0] / "bin/claudex-dev").read_text() == "# my patch\n"
+    assert skill.is_file() and other.read_text() == "mine"  # the skill folder is not wiped
+
+
+def test_removed_tools_are_pruned(clone):
+    c = clone
+    c.git("checkout", "-q", "next")
+    c.install()
+    c.git("checkout", "-q", "main")
+    c.install()
+    assert not (c.tools / "claudex-new").exists()
+    assert str(c.tools / "claudex-new") not in {e["path"] for e in manifest(c)["files"]}
+    c.git("checkout", "-q", "next")
+    c.install()
+    (c.tools / "claudex-new").write_text("# changed")
+    c.git("checkout", "-q", "main")
+    result = c.install()
+    assert (c.tools / "claudex-new").read_text() == "# changed" and "left in place" in result.stdout
+
+
+def test_no_bin(clone):
+    c = clone
+    c.install()
+    assert (c.tools / "claudex-dev").is_file()
+    c.install("--no-bin")
+    assert not any(c.tools.iterdir())
+    assert manifest(c)["options"] == {"bin": False}
+    assert (c.app / "mods/claudex/bin/claudex-dev").is_file()
+
+
+def test_overlapping_destination_is_refused(clone):
+    c = clone
+    result = c.run("./install.sh", check=False, HERDR_APP_HOME=str(c.repo), CLAUDEX_BIN=str(c.tools),
+                   CLAUDE_SKILLS=str(c.skills))
+    assert result.returncode == 1 and "overlaps this checkout" in result.stderr
+    assert c.git("status", "--porcelain").stdout == ""
+
+
+def test_json_is_merged_atomically(clone):
+    c = clone
+    c.app.mkdir(exist_ok=True)
+    real = c.home / "dotfiles/programs.json"
+    real.parent.mkdir()
+    real.write_text(json.dumps({"theme": "dark", "programs": {
+        "other": {"name": "Other", "run": ["x"]},
+        "claudex": {"name": "My Claudex", "tint": True, "pinned": True}}}))
+    real.chmod(0o600)
+    (c.app / "programs.json").symlink_to(real)
+    (c.app / "keys.json").write_text(json.dumps({"global": {"ctrl-q": "quit"}}))
+    c.install()
+    assert (c.app / "programs.json").is_symlink()
+    data = json.loads(real.read_text())
+    assert data["theme"] == "dark" and data["programs"]["other"] == {"name": "Other", "run": ["x"]}
+    entry = data["programs"]["claudex"]
+    assert entry["name"] == "My Claudex" and entry["tint"] is True and entry["pinned"] is True
+    assert entry["run"] == [str(c.app / "mods/claudex/bin/claudex-open"), "--menu"]
+    assert real.stat().st_mode & 0o777 == 0o600
+    keys = json.loads((c.app / "keys.json").read_text())
+    assert keys["global"] == {"ctrl-q": "quit"} and keys["mod:claudex"]["ctrl-s"] == "claudex.save"
+    assert not [p for p in c.app.iterdir() if p.name.startswith(".")]  # no temp file left
+
+
+def test_invalid_json_stops_before_any_change(clone):
+    c = clone
+    c.app.mkdir(exist_ok=True)
+    (c.app / "keys.json").write_text("{not json")
+    result = c.install(check=False)
+    assert result.returncode == 1 and "keys.json is not valid JSON" in result.stderr
+    assert not (c.app / "mods").exists() and not (c.tools).exists() and not (c.app / "programs.json").exists()
+    (c.app / "keys.json").write_text("[]")
+    assert c.install(check=False).returncode == 1
+
+
+def test_older_install_without_manifest_is_adopted(clone):
+    c = clone
+    # What installers before the manifest left: copies, an install.json without "files", the old menu entry.
+    c.install()
+    info = manifest(c)
+    for key in ("files", "json", "options"):
+        del info[key]
+    (c.data / "install.json").write_text(json.dumps(info))
+    (c.app / "mods/claudex/main.js").write_text("// older")
+    data = json.loads((c.app / "programs.json").read_text())
+    data["programs"]["claudex"]["run"] = ["claudex-open"]
+    (c.app / "programs.json").write_text(json.dumps(data))
+    c.install()
+    assert (c.app / "mods/claudex/main.js").read_bytes() == (c.repo / "mods/claudex/main.js").read_bytes()
+    saved = list((c.data / "backup").iterdir())
+    assert (saved[0] / "mods/claudex/main.js").read_text() == "// older"
+    run = json.loads((c.app / "programs.json").read_text())["programs"]["claudex"]["run"]
+    assert run == [str(c.app / "mods/claudex/bin/claudex-open"), "--menu"]
+
+
+def test_uninstall_keeps_settings_and_changes(clone):
+    c = clone
+    c.app.mkdir(exist_ok=True)
+    (c.app / "keys.json").write_text(json.dumps({"global": {"ctrl-q": "quit"}}))
+    c.install("--hooks")
+    (c.skills / "claudex/LEAD.md").write_text("my notes")
+    result = c.install("--uninstall")
+    assert not (c.app / "mods/claudex").exists() and not any(c.tools.iterdir())
+    assert not (c.data / "lead").exists() and not (c.data / "install.json").exists()
+    assert (c.skills / "claudex/LEAD.md").read_text() == "my notes" and "left in place" in result.stdout
+    assert not (c.skills / "claudex/SKILL.md").exists()
+    for name in ("config.json", "state.json"):
+        assert (c.data / name).read_text() == '{"keep": true}'
+    assert json.loads((c.app / "keys.json").read_text()) == {"global": {"ctrl-q": "quit"}}
+    assert "claudex" not in json.loads((c.app / "programs.json").read_text()).get("programs", {})
+    assert all(not (hook_dir(c) / name).exists() for name in HOOKS)
+    assert not (c.repo / ".git/claudex-install").exists()
+    assert "Nothing to uninstall" in c.install("--uninstall").stdout
+
+
+def test_uninstall_keeps_a_changed_menu_entry(clone):
+    c = clone
+    c.install()
+    data = json.loads((c.app / "programs.json").read_text())
+    data["programs"]["claudex"]["name"] = "Mine"
+    (c.app / "programs.json").write_text(json.dumps(data))
+    result = c.install("--uninstall")
+    assert json.loads((c.app / "programs.json").read_text())["programs"]["claudex"]["name"] == "Mine"
+    assert "left in place" in result.stdout

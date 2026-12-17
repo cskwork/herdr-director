@@ -1,0 +1,506 @@
+#!/usr/bin/env bash
+# Install Claudex: the Herdr mod (with its tools and the lead playbook), the Claude Code skill, a New tab entry
+# (programs.json) and the editor keys (keys.json). What it installs is listed in data/claudex/install.json (the
+# manifest): a reinstall replaces only what it installed, refuses paths it does not own, and backs up local changes.
+usage() {
+  cat <<'EOF'
+Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
+       ./install.sh --check | --uninstall | --help
+
+  (no option)   copy the mod, tools, skill and playbook
+  --link        symlink instead of copying (to develop Claudex from this folder)
+  --no-bin      skip the copies of the tools in ~/.local/bin (Claudex calls them from the mod folder;
+                they are only a convenience for your own shell)
+  --hooks       opt in to auto-update: Git pull/merge/checkout/rebase in this checkout reinstall Claudex
+  --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
+  --backup      move existing paths Claudex did not install to data/claudex/backup/ instead of refusing
+  --check       only check the mod with herdr-app
+  --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
+EOF
+}
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+herdr="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+bin="${CLAUDEX_BIN:-$HOME/.local/bin}"
+skills="${CLAUDE_SKILLS:-$HOME/.claude/skills}"
+action=install mode=copy hooks=keep tools=yes backup=no
+for arg in "$@"; do
+  case "$arg" in
+    --link|copy) mode="$arg" ;;
+    --check) action=check ;;
+    --uninstall) action=uninstall ;;
+    --hooks) hooks=yes ;;
+    --no-hooks) hooks=no ;;
+    --no-bin) tools=no ;;
+    --backup) backup=yes ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 1 ;;
+  esac
+done
+# Absolute destinations: they are recorded in the manifest and the hook state.
+for var in herdr bin skills; do [[ ${!var} = /* ]] || printf -v "$var" '%s/%s' "$PWD" "${!var}"; done
+
+# Everything needed is checked before anything is changed.
+missing=()
+need() { command -v "$1" >/dev/null 2>&1 || missing+=("$1: $2"); }
+if [ "$action" != uninstall ]; then need herdr-app "install Herdr first"; fi
+if [ "$action" != check ]; then
+  need python3 "Python 3.9 or newer"
+  if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+    missing+=("python3: $(python3 -V 2>&1 || true) is too old, Claudex needs Python 3.9 or newer")
+  fi
+fi
+if [ "$action" = install ]; then
+  need git "Claudex runs devs in Git worktrees"
+  need hc "Herdr's terminal CLI, installed with Herdr"
+fi
+if [ "${#missing[@]}" -gt 0 ]; then
+  echo "Nothing was changed. Missing:" >&2
+  printf '  %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+
+if [ "$action" != uninstall ]; then
+  herdr-app check "$here/mods/claudex"
+  [ "$action" = check ] && exit 0
+  chmod +x "$here"/mods/claudex/bin/claudex-*
+fi
+
+# Files and JSON entries, planned in full (ownership, collisions, JSON validity) before the first change.
+python3 - "$action" "$here" "$herdr" "$bin" "$skills" "$mode" "$tools" "$backup" <<'PY'
+import hashlib, json, os, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+
+action, here, herdr, bindir, skills, mode, tools, backup = sys.argv[1:9]
+here, herdr, bindir, skills = Path(here), Path(herdr), Path(bindir), Path(skills)
+data = herdr / "data/claudex"
+manifest = data / "install.json"
+link = mode == "--link"
+PROGRAM = {"name": "Claudex", "icon": "mods/claudex/claudex.svg", "tint": False,
+           "run": [str(herdr / "mods/claudex/bin/claudex-open"), "--menu"]}  # --menu: it may close its own throwaway tab
+OLD_PROGRAM = {**PROGRAM, "run": ["claudex-open"]}  # what installers before the manifest wrote
+KEYS = {"ctrl-s": "claudex.save", "ctrl-f": "claudex.find", "ctrl-g": "claudex.goto",
+        "f3": "claudex.find-next", "shift-f3": "claudex.find-prev"}
+
+
+def fail(msg):
+    sys.exit(msg)
+
+
+def ignored(name):  # generated files that never decide ownership and are not copied
+    return name == "__pycache__" or name.endswith((".pyc", ".d.ts"))
+
+
+def digest(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest() + ("+x" if p.stat().st_mode & 0o111 else "")
+
+
+def fingerprint(p):
+    """What is at p, enough to tell whether it changed since Claudex put it there."""
+    if p.is_symlink():
+        return {"kind": "link", "target": os.readlink(p)}
+    if p.is_dir():
+        files = {}
+        for root, dirs, names in os.walk(p):
+            r = Path(root)
+            for name in sorted(dirs + names):
+                f = r / name
+                if ignored(name) or (name in dirs and not f.is_symlink()):
+                    continue
+                files[str(f.relative_to(p))] = "link:" + os.readlink(f) if f.is_symlink() else digest(f)
+            dirs[:] = [d for d in dirs if not ignored(d) and not (r / d).is_symlink()]
+        return {"kind": "dir", "files": files}
+    if p.is_file():
+        return {"kind": "file", "digest": digest(p)}
+    return {"kind": "other"} if os.path.lexists(p) else None
+
+
+def remove(p):
+    if p.is_symlink() or not p.is_dir():
+        p.unlink()
+    else:
+        shutil.rmtree(p)
+
+
+def write_atomic(path, text, expected=None):
+    """Replace a file through a private temp file + rename, keeping its mode and a symlink pointing at it."""
+    real = Path(os.path.realpath(path))
+    if expected is not None:
+        try:
+            now = real.read_bytes()
+        except FileNotFoundError:
+            now = b""
+        if now != expected:
+            raise RuntimeError(f"{path} changed while installing; rerun ./install.sh")
+    try:
+        perm = real.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        perm = 0o666 & ~umask
+    real.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=f".{real.name}.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, perm)
+        os.replace(tmp, real)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def load_json(p):
+    """(raw bytes or None, object). Invalid JSON or a non-object stops the install before any change."""
+    if p.is_symlink() and not p.exists():
+        fail(f"{p} is a broken symlink: fix it, then rerun (nothing was changed).")
+    try:
+        raw = p.read_bytes()
+    except FileNotFoundError:
+        return None, {}
+    except OSError as e:
+        fail(f"{p}: {e.strerror} (nothing was changed).")
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        fail(f"{p} is not valid JSON: fix it, then rerun (nothing was changed).")
+    if not isinstance(doc, dict):
+        fail(f"{p}: expected a JSON object (nothing was changed).")
+    return raw, doc
+
+
+# The previous install: its manifest says which paths and JSON entries are Claudex's.
+try:
+    old = json.loads(manifest.read_text())
+except FileNotFoundError:
+    old = None
+except (OSError, ValueError):
+    fail(f"{manifest} is not readable JSON: fix or remove it, then rerun (nothing was changed).")
+if old is not None and not isinstance(old, dict):
+    fail(f"{manifest}: expected a JSON object (nothing was changed).")
+legacy = old is not None and "files" not in old  # installed before the manifest: its paths are Claudex's
+owned = {}
+for e in (old or {}).get("files", []):
+    if not (isinstance(e, dict) and isinstance(e.get("path"), str) and os.path.isabs(e["path"])):
+        fail(f"{manifest}: unexpected entry {e!r} (nothing was changed).")
+    owned[e["path"]] = e
+recorded = (old or {}).get("json", {}) if not legacy else {}
+if not isinstance(recorded, dict):
+    recorded = {}
+
+if action == "uninstall" and old is None:
+    print(f"  Nothing to uninstall: no {manifest}.")
+    sys.exit(0)
+if action == "uninstall" and legacy:
+    fail(f"This install predates the install manifest: run ./install.sh once (it records what it installs), "
+         f"then ./install.sh --uninstall.")
+
+targets = []  # (label, destination, source)
+if action == "install":
+    targets.append(("mods/claudex", herdr / "mods/claudex", here / "mods/claudex"))
+    if tools == "yes":
+        for tool in sorted((here / "mods/claudex/bin").glob("claudex-*")):
+            targets.append((f"bin/{tool.name}", bindir / tool.name, tool))
+    targets += [("skills/claudex/SKILL.md", skills / "claudex/SKILL.md", here / "skill/SKILL.md"),
+                ("skills/claudex/LEAD.md", skills / "claudex/LEAD.md", here / "mods/claudex/lead/LEAD.md"),
+                ("data/claudex/lead", data / "lead", here / "mods/claudex/lead")]
+
+# Never write into the checkout itself, nor replace a folder that contains it.
+root = Path(os.path.realpath(here))
+for path in [d for _, d, _ in targets] + [Path(p) for p in owned]:
+    real = Path(os.path.realpath(path.parent)) / path.name
+    if real == root or root in real.parents or real in root.parents:
+        fail(f"{path} overlaps this checkout ({here}): point HERDR_APP_HOME, CLAUDEX_BIN and CLAUDE_SKILLS "
+             f"elsewhere (nothing was changed).")
+
+
+def wanted(src):
+    if link:
+        return {"kind": "link", "target": str(src)}
+    return fingerprint(src)
+
+
+plan, conflicts = [], []
+for label, dest, src in targets:
+    cur, want, rec = fingerprint(dest), wanted(src), owned.get(str(dest))
+    if cur is None:
+        step = "install"
+    elif cur == want:
+        step = "keep"
+    elif rec is not None and rec.get("fp") == cur:
+        step = "replace"
+    elif legacy and cur["kind"] == "link":
+        step = "replace"
+    elif rec is not None or legacy or backup == "yes":
+        step = "backup"  # changed since installed, or not Claudex's and --backup: moved aside, not deleted
+    else:
+        conflicts.append(dest)
+        continue
+    plan.append((label, dest, src, want, step))
+if conflicts:
+    fail("Nothing was changed: these paths exist and were not installed by Claudex:\n"
+         + "".join(f"  {p}\n" for p in conflicts)
+         + "Move them away, or rerun with --backup to move them to " + str(data / "backup") + " first.")
+
+keep_paths = {str(d) for _, d, _ in targets}
+prune = []  # (path, entry, still unchanged?)
+for path, e in owned.items():
+    if path not in keep_paths:
+        cur = fingerprint(Path(path))
+        if cur is not None:
+            prune.append((Path(path), cur == e.get("fp")))
+
+# programs.json (New tab entry) and keys.json (editor keys): only Claudex's own keys, unchanged ones only.
+json_plan = []  # (path, raw, new document)
+json_rec = {}
+notes = []
+for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_PROGRAM),
+                                    ("keys.json", None, KEYS, KEYS)):
+    p = herdr / name
+    raw, doc = load_json(p)
+    new = json.loads(json.dumps(doc))
+    holder, key = new, "mod:claudex"
+    if section:
+        holder, key = new.setdefault(section, {}), "claudex"
+        if not isinstance(holder, dict):
+            fail(f'{p}: "{section}" is not an object (nothing was changed).')
+    prev = recorded.get(name, before) if not legacy and old is not None else before
+    prev = prev if isinstance(prev, dict) else {}
+    entry = holder.get(key)
+    if action == "install":
+        if entry is not None and not isinstance(entry, dict):
+            notes.append(f"  {p}: {key} is not an object; left as it is")
+            json_rec[name] = {}
+            continue
+        entry = dict(entry or {})
+        if section:  # one entry, merged key by key: your own changes and extra fields stay
+            written = {}
+            for k, v in mine.items():
+                if k not in entry or entry[k] == prev.get(k):
+                    entry[k] = written[k] = v
+            if written != mine:
+                notes.append(f"  {p}: kept your changes to {key}")
+        else:  # the keys section as a whole, replaced only while it is the one Claudex wrote
+            written = mine if not entry or entry == prev else {}
+            if written:
+                entry = dict(mine)
+            else:
+                notes.append(f"  {p}: {key} keys kept as they are")
+        holder[key] = entry
+        json_rec[name] = written
+    else:
+        if isinstance(entry, dict) and prev and all(k in entry and entry[k] == v for k, v in prev.items()) \
+                and set(prev) == set(mine):
+            del holder[key]
+        elif entry is not None:
+            notes.append(f"  {p}: {key} has your changes; left in place")
+        if section and not holder and (section not in doc or key in doc[section]):
+            del new[section]  # empty once Claudex's entry is gone (or only just added by setdefault)
+    if new != doc:
+        json_plan.append((p, raw, new))
+
+# Apply. Every replacement is staged beside its destination first, so a failed copy changes nothing.
+stamp = time.strftime("%Y%m%d-%H%M%S")
+backups = data / "backup" / stamp
+state = dict(owned)
+json_state = dict(recorded)  # what the manifest says about the JSON entries, updated once they are written
+staged = []
+
+
+def git(*args):
+    try:
+        r = subprocess.run(["git", "-C", str(here), *args], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except OSError:
+        return ""
+
+
+def save():
+    if action == "uninstall":
+        if state:
+            write_atomic(manifest, json.dumps({**old, "files": list(state.values())}, indent=2) + "\n")
+        elif manifest.exists():
+            manifest.unlink()
+        return
+    try:
+        version = (here / "VERSION").read_text().strip()
+    except OSError:
+        version = ""
+    info = {"version": version, "commit": git("rev-parse", "--short", "HEAD"),
+            "commit_date": git("log", "-1", "--format=%cI"),
+            "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+            "mode": "link" if link else "copy", "installed_at": int(time.time()),
+            "options": {"bin": tools == "yes"}, "files": list(state.values()), "json": json_state}
+    write_atomic(manifest, json.dumps(info, indent=2) + "\n")
+    print(f"  {manifest} (v{version or '?'} {info['commit']})")
+
+
+def move_to_backup(label, dest):
+    target = backups / label
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(dest), str(target))
+    return target
+
+
+try:
+    for label, dest, src, want, step in plan:
+        if step == "keep":
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        box = Path(tempfile.mkdtemp(dir=dest.parent, prefix=f".{dest.name}.claudex-"))
+        staged.append(box)
+        new = box / dest.name
+        if link:
+            os.symlink(src, new)
+        elif src.is_dir():
+            shutil.copytree(src, new, symlinks=True, ignore=lambda d, names: [n for n in names if ignored(n)])
+        else:
+            shutil.copy2(src, new)
+    for (label, dest, src, want, step), box in zip([s for s in plan if s[4] != "keep"], staged):
+        note = ""
+        if step == "backup":
+            note = f" (previous one moved to {move_to_backup(label, dest)})"
+        new = box / dest.name
+        if os.path.lexists(dest) and (new.is_dir() and not new.is_symlink() or dest.is_dir() and not dest.is_symlink()):
+            os.rename(dest, box / "old")  # a folder cannot be renamed over: swap it out, then drop it
+            os.rename(new, dest)
+            remove(box / "old")
+        else:
+            os.replace(new, dest)
+        state[str(dest)] = {"path": str(dest), "label": label, "fp": want}
+        print(f"  {dest}{note}")
+    for label, dest, src, want, step in plan:
+        if step == "keep":
+            state[str(dest)] = {"path": str(dest), "label": label, "fp": want}
+            print(f"  {dest} (up to date)")
+    for path, unchanged in prune:
+        if unchanged:
+            remove(path)
+            print(f"  removed {path}")
+        else:
+            print(f"  {path} has your changes: left in place (no longer managed by Claudex)")
+        state.pop(str(path), None)
+    for path in [Path(p) for p in list(state) if p not in keep_paths and fingerprint(Path(p)) is None]:
+        state.pop(str(path), None)
+    if action == "uninstall":
+        for d in (skills / "claudex",):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+    for p, raw, new in json_plan:
+        write_atomic(p, json.dumps(new, indent=2) + "\n", raw or b"")
+        print(f"  {p} ({'Claudex entry' if action == 'install' else 'Claudex entry removed'})")
+    json_state.update(json_rec)
+    for line in notes:
+        print(line)
+except (OSError, RuntimeError, shutil.Error) as e:
+    print(f"Install stopped: {e}", file=sys.stderr)
+    save()
+    sys.exit(1)
+finally:
+    for box in staged:
+        shutil.rmtree(box, ignore_errors=True)
+save()
+PY
+
+# Git hooks: opt-in (--hooks), per checkout. Git shares hooks across worktrees, so a wrapper stays while any
+# checkout of the repository still has auto-update on.
+marker='# Claudex auto-update hook'
+hook_names=(post-merge post-checkout post-rewrite)
+hooks_ctx() { # sets gitdir, common, dir, state; fails outside a Git checkout
+  [ -e "$here/.git" ] && command -v git >/dev/null 2>&1 || return 1
+  gitdir="$(git -C "$here" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  common="$(cd "$here" && cd "$(git rev-parse --git-common-dir)" && pwd -P)" || return 1
+  dir="$(cd "$here" && git rev-parse --git-path hooks)"
+  [[ $dir = /* ]] || dir="$here/$dir"
+  state="$gitdir/claudex-install"
+}
+ours() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sed -n '2p;2q' "$1")" = "$marker" ]; }
+known_wrapper() { # any version of hooks/auto-update this repository ever had, unchanged
+  local blob; blob="$(git -C "$here" hash-object "$1")"
+  [ "$blob" = "$(git -C "$here" hash-object "$here/hooks/auto-update")" ] && return 0
+  git -C "$here" log --all --format= --raw --no-abbrev -- hooks/auto-update 2>/dev/null | grep -q " $blob "
+}
+disable_hooks() (
+  hooks_ctx || exit 0
+  had=no
+  if [ -e "$state" ]; then had=yes; elif [ "${1:-}" != force ]; then exit 0; fi
+  rm -f "$state"
+  for other in "$common/claudex-install" "$common"/worktrees/*/claudex-install; do
+    if [ -f "$other" ]; then
+      [ "$had" = no ] || echo "  Auto-update off here; the Git hooks stay for another checkout that uses them."
+      exit 0
+    fi
+  done
+  for name in "${hook_names[@]}"; do
+    hook="$dir/$name"
+    ours "$hook" || continue
+    if ! known_wrapper "$hook"; then echo "  $hook was edited: left in place." >&2; continue; fi
+    if [ -e "$hook.pre-claudex" ] || [ -L "$hook.pre-claudex" ]; then mv "$hook.pre-claudex" "$hook"; else rm -f "$hook"; fi
+    echo "  $hook restored"
+  done
+)
+enable_hooks() (
+  hooks_ctx || { echo "  Not a Git checkout: auto-update needs one." >&2; exit 0; }
+  if git -C "$here" config --get core.hooksPath >/dev/null; then
+    echo "  core.hooksPath is set; skipping Claudex auto-update hooks." >&2
+    exit 0
+  fi
+  mkdir -p "$dir"
+  for name in "${hook_names[@]}"; do
+    hook="$dir/$name"
+    chain=no
+    if ours "$hook"; then
+      if [ -x "$hook" ] && cmp -s "$here/hooks/auto-update" "$hook"; then continue; fi
+    elif [ -e "$hook.pre-claudex" ] || [ -L "$hook.pre-claudex" ] || [ -d "$hook" ]; then
+      echo "  Cannot safely chain $hook; skipping it." >&2
+      continue
+    elif [ -e "$hook" ] || [ -L "$hook" ]; then
+      chain=yes
+    fi
+    tmp="$(mktemp "$hook.XXXXXX")"
+    cp "$here/hooks/auto-update" "$tmp"
+    chmod +x "$tmp"
+    if [ "$chain" = yes ]; then mv "$hook" "$hook.pre-claudex"; fi
+    mv "$tmp" "$hook"
+  done
+  # The state is data, never shell code: format, last installed commit, options, destinations.
+  tmp="$(mktemp "$state.XXXXXX")"
+  printf '%s\0' claudex-hooks-2 "$(git -C "$here" rev-parse HEAD)" "$mode" "$tools" "$herdr" "$bin" "$skills" > "$tmp"
+  mv "$tmp" "$state"
+  echo "  Auto-update on: Git updates of this checkout reinstall Claudex (./install.sh --no-hooks to stop)."
+)
+
+if [ "$action" = uninstall ]; then
+  disable_hooks force
+  echo "Claudex uninstalled. Settings in $herdr/data/claudex are kept."
+  exit 0
+fi
+
+case "$hooks" in
+  yes) enable_hooks ;;
+  no) disable_hooks force ;;
+  keep)
+    if hooks_ctx && [ -f "$state" ]; then
+      IFS= read -r -d '' format < "$state" || format=
+      if [ "$format" = claudex-hooks-2 ]; then
+        enable_hooks
+      else # turned on by default by older installers, without asking
+        disable_hooks
+        echo "  Auto-update is now opt-in and was turned off here: ./install.sh --hooks turns it back on."
+      fi
+    else
+      echo "  Auto-update is off (./install.sh --hooks to reinstall on git pull)."
+    fi ;;
+esac
+if [ "$tools" = yes ]; then
+  case ":$PATH:" in *":$bin:"*) ;; *) echo "Optional: add $bin to your PATH to run claudex-dev and the other tools from your shell." ;; esac
+fi
+command -v codex >/dev/null || echo "Codex CLI not found: devs need it (npm i -g @openai/codex)."
+command -v claude >/dev/null || echo "Claude Code not found: the lead needs it."
+echo "Open it in Herdr: palette, \"Claudex\"."
+if [ "$mode" = --link ]; then touch -h "$herdr/mods/claudex"; fi

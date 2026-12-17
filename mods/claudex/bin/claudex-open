@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Open or show the Claudex tab in the current Herdr space."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+
+
+def launcher_tab(terminal):
+    """Only the single-pane tab created for this menu launcher can be closed."""
+    try:
+        result = subprocess.run(["herdr-app", "ls"], capture_output=True, check=True)
+        matches = [tab for space in json.loads(result.stdout)["spaces"] for tab in space["tabs"]
+                   if any(p.get("terminal") == terminal for p in tab.get("terminals", []))]
+        if len(matches) == 1 and len(matches[0]["terminals"]) == 1:
+            return matches[0].get("id")
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--menu", action="store_true", help="close the disposable New tab launcher after opening")
+    menu = parser.parse_args().menu
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    tab = launcher_tab(terminal) if menu and terminal else None
+    try:
+        subprocess.run(["herdr-app", "do", "tab.new", '{"mod":"claudex","name":"Claudex"}'],
+                       capture_output=True, check=True)
+    except (OSError, subprocess.SubprocessError):
+        print("claudex-open: herdr-app is not reachable (run it inside Herdr).", file=sys.stderr)
+        return 1
+    if tab:
+        time.sleep(1)
+        if launcher_tab(terminal) == tab:
+            subprocess.run(["herdr-app", "do", "tab.close", json.dumps({"id": tab, "confirmed": True})],
+                           capture_output=True, check=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,622 @@
+"""Exercise the installed-style CLI in isolated folders and real Git worktrees."""
+import json
+import re
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+CLI = Path(__file__).resolve().parents[1] / "mods" / "claudex" / "bin" / "claudex-ticket"
+FILE = Path(".claudex/tickets.json")
+STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+
+
+def ticket(cwd, *args, exit_code=0):
+    result = subprocess.run([CLI, *args], cwd=cwd, capture_output=True, text=True)
+    assert result.returncode == exit_code, result.stderr
+    if exit_code:
+        assert result.stderr and not result.stdout
+        assert "Traceback" not in result.stderr
+    return result.stdout
+
+
+def test_empty_project_is_read_only(tmp_path):
+    assert ticket(tmp_path, "list") == ""
+    assert ticket(tmp_path, "list", "--json") == "[]\n"
+    assert ticket(tmp_path, "learned") == ""
+    for cmd in ("show", "set", "done"):
+        ticket(tmp_path, cmd, "T-1", exit_code=3)
+    assert not (tmp_path / ".claudex").exists()
+
+
+def test_add_defaults_and_format(tmp_path):
+    assert ticket(tmp_path, "add", "Réparer") == "T-1\n"
+    text = (tmp_path / FILE).read_text()
+    data = json.loads(text)
+    stamp = data["tickets"][0]["created_at"]
+    assert re.fullmatch(STAMP, stamp)
+    assert data == {"version": 1, "next": 2, "tickets": [{
+        "id": "T-1", "title": "Réparer", "detail": "", "assignee": "lead", "status": "todo",
+        "dev": None, "created_at": stamp, "updated_at": stamp, "history": [],
+    }]}
+    assert text == json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    assert ticket(tmp_path, "list") == "T-1  todo    lead  Réparer\n"
+
+
+def test_list_show_and_done(tmp_path):
+    title = "Devs banner like the lead's"
+    detail = "line 1\nline 2"
+    assert ticket(tmp_path, "add", title, "--detail", detail, "--status", "doing",
+                  "--assignee", "lead", "--dev", "dev-banner") == "T-1\n"
+    row = f"T-1  doing   lead  {title}  (dev: dev-banner)\n"
+    assert ticket(tmp_path, "list") == row
+    assert row + detail in ticket(tmp_path, "show", "T-1")
+    ticket(tmp_path, "done", "T-1")
+    ticket(tmp_path, "done", "T-1")
+    assert ticket(tmp_path, "add", "Decide", "--assignee", "user") == "T-2\n"
+    tickets = json.loads((tmp_path / FILE).read_text())["tickets"]
+    done, todo = tickets
+    assert done["detail"] == detail and done["status"] == "done"
+    assert done["history"] == [{"at": done["updated_at"], "by": "lead", "field": "status",
+                                 "from": "doing", "to": "done"}]
+    assert json.loads(ticket(tmp_path, "show", "T-1", "--json")) == done
+    assert json.loads(ticket(tmp_path, "list", "--json")) == [todo]
+    assert json.loads(ticket(tmp_path, "list", "--json", "--all")) == tickets
+    assert ticket(tmp_path, "list") == "T-2  todo    user  Decide\n"
+    assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ") + "T-2  todo    user  Decide\n"
+
+
+def test_list_puts_now_first_in_file_order(tmp_path):
+    ticket(tmp_path, "add", "First")
+    ticket(tmp_path, "add", "Urgent", "--status", "doing", "--assignee", "dev")
+    ticket(tmp_path, "add", "Third")
+    ticket(tmp_path, "add", "Also urgent")
+    ticket(tmp_path, "set", "T-4", "--priority", "now")
+    ticket(tmp_path, "set", "T-2", "--priority", "now")
+    assert ticket(tmp_path, "list").splitlines() == [
+        "T-2  NOW  doing   dev   Urgent",
+        "T-4  NOW  todo    lead  Also urgent",
+        "T-1  todo    lead  First",
+        "T-3  todo    lead  Third",
+    ]
+    ticket(tmp_path, "done", "T-2")
+    first, urgent, third, other = json.loads((tmp_path / FILE).read_text())["tickets"]
+    assert "notify_lead" not in other
+    assert json.loads(ticket(tmp_path, "list", "--json")) == [other, first, third]
+    assert json.loads(ticket(tmp_path, "list", "--json", "--all")) == [urgent, other, first, third]
+
+
+@pytest.mark.parametrize("pending", ["new", "now", "close", "reopen"])
+def test_priority_history_and_view_fields(tmp_path, pending):
+    ticket(tmp_path, "add", "Request")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    old = "2020-01-01T00:00:00Z"
+    data["tickets"][0].update(created_by="user", notify_lead=pending, notified_at=old, updated_at=old)
+    path.write_text(json.dumps(data))
+    ticket(tmp_path, "set", "T-1", "--priority", "none")
+    assert json.loads(path.read_text()) == data
+    ticket(tmp_path, "set", "T-1", "--priority", "now")
+    forced = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    stamp = forced["updated_at"]
+    assert stamp != old and re.fullmatch(STAMP, stamp)
+    assert forced["priority"] == "now" and forced["notify_lead"] == pending
+    assert forced["history"] == [{"at": stamp, "by": "lead", "field": "priority",
+                                  "from": None, "to": "now"}]
+    lines = ticket(tmp_path, "show", "T-1").splitlines()
+    assert "created_by: user" in lines and "priority: now" in lines and f"notified_at: {old}" in lines
+    ticket(tmp_path, "set", "T-1", "--priority", "now")
+    assert json.loads(path.read_text())["tickets"][0] == forced
+    ticket(tmp_path, "set", "T-1", "--priority", "none")
+    cleared = json.loads(path.read_text())["tickets"][0]
+    assert cleared["priority"] is None and cleared["notify_lead"] == pending
+    assert cleared["history"] == forced["history"] + [
+        {"at": cleared["updated_at"], "by": "lead", "field": "priority", "from": "now", "to": None}]
+    assert ticket(tmp_path, "list") == "T-1  todo    lead  Request\n"
+    assert not any(line.startswith("priority:") for line in ticket(tmp_path, "show", "T-1").splitlines())
+
+
+@pytest.mark.parametrize("pending", [None, "new", "now", "pause", "resume"])
+def test_pause_resume_history_and_notifications(tmp_path, pending):
+    ticket(tmp_path, "add", "Request", "--status", "doing", "--dev", "worker")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    if pending:
+        data["tickets"][0]["notify_lead"] = pending
+        path.write_text(json.dumps(data))
+    ticket(tmp_path, "set", "T-1", "--paused", "no")
+    assert json.loads(path.read_text()) == data
+    ticket(tmp_path, "set", "T-1", "--paused", "yes")
+    paused = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    stamp = paused["paused_at"]
+    assert stamp == paused["updated_at"] and re.fullmatch(STAMP, stamp)
+    assert paused["history"] == [{"at": stamp, "by": "lead", "field": "paused", "from": None, "to": stamp}]
+    assert paused.get("notify_lead") == pending
+    assert ticket(tmp_path, "list").startswith("T-1  PAUSED  doing")
+    assert f"paused_at: {stamp}" in ticket(tmp_path, "show", "T-1").splitlines()
+    ticket(tmp_path, "set", "T-1", "--paused", "yes")
+    assert json.loads(ticket(tmp_path, "list", "--json")) == [paused]
+    ticket(tmp_path, "set", "T-1", "--priority", "now")
+    assert ticket(tmp_path, "list").startswith("T-1  NOW  PAUSED  doing")
+    ticket(tmp_path, "set", "T-1", "--paused", "no")
+    resumed = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert resumed["paused_at"] is None and resumed.get("notify_lead") == pending
+    assert resumed["history"][-1] == {"at": resumed["updated_at"], "by": "lead", "field": "resumed",
+                                      "from": stamp, "to": None}
+    assert ticket(tmp_path, "list").startswith("T-1  NOW  doing")
+    ticket(tmp_path, "set", "T-1", "--paused", "no")
+    assert json.loads(ticket(tmp_path, "list", "--json")) == [resumed]
+
+
+def test_set_preserves_user_history_and_unknown_keys(tmp_path):
+    ticket(tmp_path, "add", "Original", "--detail", "old", "--assignee", "dev")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    data.update(next=8, extra={"key": [1, 2]})
+    old = "2020-01-01T00:00:00Z"
+    event = {"at": old, "by": "user", "field": "assignee", "from": "lead", "to": "dev", "extra": 1}
+    data["tickets"][0].update(history=[event], updated_at=old, color="blue")
+    path.write_text(json.dumps(data))
+    with path.open() as previous:
+        ticket(tmp_path, "set", "T-1", "--title", "New", "--detail", "", "--assignee", "user",
+               "--status", "review", "--dev", "fix-1")
+        assert json.load(previous) == data  # The old inode was left intact.
+    updated = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    stamp = updated["updated_at"]
+    assert stamp != old and re.fullmatch(STAMP, stamp)
+    assert updated["title"] == "New" and updated["detail"] == ""
+    assert updated["created_at"] == data["tickets"][0]["created_at"]
+    assert updated["history"] == [
+        event,
+        {"at": stamp, "by": "lead", "field": "assignee", "from": "dev", "to": "user"},
+        {"at": stamp, "by": "lead", "field": "status", "from": "todo", "to": "review"},
+        {"at": stamp, "by": "lead", "field": "dev", "from": None, "to": "fix-1"},
+    ]
+    ticket(tmp_path, "set", "T-1", "--status", "review", "--dev", "none")
+    assert ticket(tmp_path, "add", "Next") == "T-8\n"
+    saved = json.loads(path.read_text())
+    assert saved["extra"] == data["extra"] and saved["next"] == 9
+    first = saved["tickets"][0]
+    assert first["dev"] is None and first["color"] == "blue"
+    assert first["assignee"] == "user" and first["status"] == "review"
+    assert first["history"] == updated["history"] + [
+        {"at": first["updated_at"], "by": "lead", "field": "dev", "from": "fix-1", "to": None}]
+    assert not (tmp_path / ".claudex/learned.md").exists()
+
+
+def test_text_changes_update_time_without_history(tmp_path):
+    ticket(tmp_path, "add", "Original")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    old = "2020-01-01T00:00:00Z"
+    data["tickets"][0]["updated_at"] = old
+    path.write_text(json.dumps(data))
+    ticket(tmp_path, "set", "T-1", "--assignee", "lead", "--dev", "none")
+    assert json.loads(path.read_text()) == data
+    ticket(tmp_path, "set", "T-1", "--detail", "New detail")
+    updated = json.loads(path.read_text())["tickets"][0]
+    assert updated["updated_at"] != old and updated["detail"] == "New detail"
+    assert updated["history"] == []
+
+
+def test_worktree_and_root_share_main_checkout(tmp_path):
+    main = tmp_path / "main checkout"
+    work = main / ".claudex/worktrees/dev"
+    subprocess.run(["git", "init", "-q", main], check=True)
+    subprocess.run(["git", "-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                    "commit", "-qm", "base", "--allow-empty"], check=True)
+    subprocess.run(["git", "-C", main, "worktree", "add", "-q", "--detach", work], check=True)
+    sub = work / "sub"
+    sub.mkdir()
+    ticket(tmp_path, "--root", main, "add", "Shared")
+    ticket(sub, "set", "T-1", "--assignee", "dev")
+    assert ticket(main, "list") == "T-1  todo    dev   Shared\n"
+    learned = '# What Claudex learned\n\n- 2026-12-17 · "Shared": lead → dev (set by the user)\n'
+    (main / ".claudex/learned.md").write_text(learned)
+    assert ticket(tmp_path, "learned", "--root", sub) == learned
+    assert ticket(tmp_path, "add", "Two", "--root", work) == "T-2\n"
+    assert len(json.loads((main / FILE).read_text())["tickets"]) == 2
+    assert not any((d / FILE).exists() for d in (tmp_path, work, sub))
+
+
+@pytest.mark.parametrize("args", [
+    ("add",), ("add", "Bad", "--assignee", "admin"), ("set", "T-1", "--status", "open"),
+    ("set", "T-1", "--dev", "two words"), ("list", "--title", "Bad"), ("show",),
+    ("set", "T-1", "--priority", "high"), ("add", "Bad", "--priority", "now"),
+    ("set", "T-1", "--paused", "true"), ("add", "Bad", "--paused", "yes"),
+])
+def test_usage_errors(tmp_path, args):
+    ticket(tmp_path, *args, exit_code=2)
+    assert not (tmp_path / FILE).exists()
+
+
+def test_invalid_file_is_never_reset(tmp_path):
+    path = tmp_path / FILE
+    path.parent.mkdir()
+    for text in ("{", "{}", '{"version": 1, "next": 0, "tickets": []}'):
+        path.write_text(text)
+        ticket(tmp_path, "add", "New", exit_code=1)
+        assert path.read_text() == text
+
+
+def test_concurrent_adds(tmp_path):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = list(pool.map(lambda i: ticket(tmp_path, "add", str(i)).strip(), range(8)))
+    saved = json.loads((tmp_path / FILE).read_text())
+    assert saved["next"] == 9
+    assert [t["id"] for t in saved["tickets"]] == [f"T-{n}" for n in range(1, 9)]
+    assert {t["id"]: t["title"] for t in saved["tickets"]} == {key: str(i) for i, key in enumerate(ids)}
+
+
+# ---------------------------------------------------------------- integrity of the file and its folder
+
+
+def test_lead_close_clears_pause_and_keeps_notification(tmp_path):
+    ticket(tmp_path, "add", "Request", "--status", "doing")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    data["tickets"][0]["notify_lead"] = "pause"
+    path.write_text(json.dumps(data))
+    ticket(tmp_path, "set", "T-1", "--paused", "yes")
+    ticket(tmp_path, "done", "T-1")
+    closed = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert closed["paused_at"] is None and closed["notify_lead"] == "pause"
+    assert [e["field"] for e in closed["history"]] == ["paused", "status", "resumed"]
+    ticket(tmp_path, "set", "T-1", "--status", "todo")
+    assert json.loads(ticket(tmp_path, "show", "T-1", "--json"))["paused_at"] is None
+    ticket(tmp_path, "set", "T-1", "--paused", "yes")
+    ticket(tmp_path, "set", "T-1", "--status", "done")
+    assert json.loads(ticket(tmp_path, "show", "T-1", "--json"))["paused_at"] is None
+
+
+@pytest.mark.parametrize("ids,next_id", [(["T-1"], 1), (["T-1", "T-1"], 5), (["T-2", "T-3"], 3), (["X-1"], 9)])
+def test_inconsistent_ids_are_never_written(tmp_path, ids, next_id):
+    path = tmp_path / FILE
+    path.parent.mkdir()
+    stamp = "2020-01-01T00:00:00Z"
+    text = json.dumps({"version": 1, "next": next_id, "tickets": [
+        {"id": i, "title": i, "detail": "", "assignee": "lead", "status": "todo", "dev": None,
+         "created_at": stamp, "updated_at": stamp, "history": []} for i in ids]})
+    path.write_text(text)
+    ticket(tmp_path, "add", "New", exit_code=1)
+    ticket(tmp_path, "set", ids[0], "--status", "doing", exit_code=1)
+    ticket(tmp_path, "add", "New", "--by", "user", "--json", exit_code=1)
+    assert path.read_text() == text
+    assert ticket(tmp_path, "list").count("\n") == len(ids)  # reading still works
+
+
+def test_linked_metadata_is_refused(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "learned.md").write_text("secret")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".claudex").symlink_to(outside)
+    for args in (("add", "X"), ("list",), ("learned",), ("set", "T-1", "--status", "done"),
+                 ("board",), ("next", "--queue", str(tmp_path / "q.json"))):
+        ticket(project, *args, exit_code=1)
+    assert sorted(p.name for p in outside.iterdir()) == ["learned.md"]
+
+    (project / ".claudex").unlink()
+    (project / ".claudex").mkdir()
+    ticket(project, "add", "Real")
+    (outside / "tickets.json").write_text((project / FILE).read_text())
+    (project / FILE).unlink()
+    (project / FILE).symlink_to(outside / "tickets.json")
+    before = (outside / "tickets.json").read_text()
+    ticket(project, "set", "T-1", "--status", "done", exit_code=1)
+    ticket(project, "list", exit_code=1)
+    assert (outside / "tickets.json").read_text() == before
+    (project / ".claudex/learned.md").symlink_to(outside / "learned.md")
+    ticket(project, "learned", exit_code=1)
+
+
+def git(*args):
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+                   check=True, capture_output=True)
+
+
+def test_separate_git_dir_and_submodule_use_their_own_checkout(tmp_path):
+    main = tmp_path / "main"
+    git("init", "-q", main)
+    git("-C", main, "commit", "-qm", "base", "--allow-empty")
+    source = tmp_path / "lib-source"
+    git("init", "-q", source)
+    git("-C", source, "commit", "-qm", "lib", "--allow-empty")
+    git("-C", main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "lib")
+    lib = main / "lib"
+    other = main / "other"
+    git("init", "-q", "--separate-git-dir", main / ".git/modules/other", other)
+    ticket(lib, "add", "Lib")
+    ticket(other, "add", "Other")
+    assert ticket(lib, "list") == "T-1  todo    lead  Lib\n"
+    assert ticket(other, "list") == "T-1  todo    lead  Other\n"
+    assert (lib / FILE).exists() and (other / FILE).exists()
+    assert not (main / ".git/modules/.claudex").exists() and not (main / FILE).exists()
+    work = tmp_path / "lib-work"
+    git("-C", lib, "worktree", "add", "-q", "--detach", work)
+    assert ticket(work, "list") == "T-1  todo    lead  Lib\n"
+
+
+# ---------------------------------------------------------------- the user's notifications and the private queue
+
+
+def view(cwd, queue, *args, exit_code=0):
+    out = ticket(cwd, *args, "--by", "user", "--queue", str(queue), "--json", exit_code=exit_code)
+    return json.loads(out) if out else None
+
+
+def pending(cwd, queue):
+    return json.loads(ticket(cwd, "next", "--queue", str(queue)))
+
+
+def ack(cwd, queue, event):
+    return json.loads(ticket(cwd, "ack", event["id"], "--kind", event["kind"],
+                             "--revision", str(event["revision"]), "--queue", str(queue)))
+
+
+def test_view_add_is_delivered_once(tmp_path):
+    project, queue = tmp_path / "p", tmp_path / "app/data/claudex/ticket-queue.json"
+    project.mkdir()
+    out = view(project, queue, "add", "  Fix it  ", "--assignee", "dev")
+    assert out == {"id": "T-1", "root": str(project), "changed": True,
+                   "notify": {"kind": "new", "revision": 1}, "queued": True, "dev": None}
+    saved = json.loads((project / FILE).read_text())["tickets"][0]
+    assert saved["title"] == "Fix it" and saved["created_by"] == "user"
+    assert saved["notify_lead"] == "new" and saved["notify_rev"] == 1
+    event = pending(project, queue)
+    assert event == {"id": "T-1", "kind": "new", "revision": 1, "title": "Fix it", "assignee": "dev",
+                     "outcome": None}
+    assert ack(project, queue, event) == {"acked": True}
+    saved = json.loads((project / FILE).read_text())["tickets"][0]
+    assert saved["notify_lead"] is None and re.fullmatch(STAMP, saved["notified_at"])
+    assert pending(project, queue) is None
+    assert json.loads(queue.read_text()) == {"version": 1, "events": []}
+    assert ack(project, queue, event) == {"acked": False}
+
+
+def test_project_files_never_message_the_lead(tmp_path):
+    """A tickets.json from a clone or pull with pending notifications is never delivered."""
+    project, queue = tmp_path / "p", tmp_path / "q.json"
+    project.mkdir()
+    ticket(project, "add", "Imported")
+    path = project / FILE
+    data = json.loads(path.read_text())
+    data["tickets"][0].update(created_by="user", notify_lead="now", notify_rev=1)
+    path.write_text(json.dumps(data))
+    assert pending(project, queue) is None
+    board = json.loads(ticket(project, "board", "--queue", str(queue)))
+    assert board["tickets"][0]["notify_queued"] is False
+    # An event queued for another checkout at the same ID does not match either.
+    other = tmp_path / "other"
+    other.mkdir()
+    view(other, queue, "add", "Mine")
+    view(other, queue, "set", "T-1", "--priority", "now")
+    assert pending(project, queue) is None
+    assert pending(other, queue)["kind"] == "now"
+    assert ticket(project, "ack", "T-1", "--kind", "now", "--revision", "1", "--queue", str(queue)) \
+        == '{"acked": false}\n'
+    assert json.loads(path.read_text()) == data
+    assert pending(other, queue)["kind"] == "now"
+
+
+def test_ack_only_clears_the_delivered_revision(tmp_path):
+    project, queue = tmp_path / "p", tmp_path / "q.json"
+    project.mkdir()
+    view(project, queue, "add", "Job")
+    ack(project, queue, pending(project, queue))
+    first = view(project, queue, "set", "T-1", "--priority", "now")["notify"]
+    assert first == {"kind": "now", "revision": 2}
+    in_flight = pending(project, queue)
+    paused = ticket(project, "set", "T-1", "--paused", "yes", "--by", "user", "--json")
+    assert json.loads(paused)["notify"] == {"kind": "pause", "revision": 3}
+    again = view(project, queue, "set", "T-1", "--priority", "now")["notify"]
+    assert again == {"kind": "now", "revision": 4}  # Force now also resumed it
+    assert ack(project, queue, in_flight) == {"acked": False}
+    saved = json.loads((project / FILE).read_text())["tickets"][0]
+    assert saved["notify_lead"] == "now" and saved["notify_rev"] == 4 and saved["paused_at"] is None
+    assert pending(project, queue)["revision"] == 4
+    # Forcing again while "now" is still pending changes nothing; after delivery it queues a new message.
+    assert view(project, queue, "set", "T-1", "--priority", "now")["changed"] is False
+    ack(project, queue, pending(project, queue))
+    assert view(project, queue, "set", "T-1", "--priority", "now")["notify"]["revision"] == 5
+
+
+def test_pause_is_queued_with_what_really_happened(tmp_path):
+    project, queue = tmp_path / "p", tmp_path / "q.json"
+    project.mkdir()
+    ticket(project, "add", "Job", "--status", "doing", "--assignee", "dev", "--dev", "worker")
+    out = json.loads(ticket(project, "set", "T-1", "--paused", "yes", "--by", "user", "--json"))
+    assert out["notify"] == {"kind": "pause", "revision": 1} and out["queued"] is False
+    assert out["dev"] == "worker"
+    assert pending(project, queue) is None
+    ticket(project, "enqueue", "T-1", "--kind", "pause", "--revision", "2", "--outcome", "interrupted",
+           "--queue", str(queue), exit_code=4)
+    ticket(project, "enqueue", "T-1", "--kind", "pause", "--revision", "1", "--outcome", "not-working",
+           "--queue", str(queue))
+    assert pending(project, queue)["outcome"] == "not-working"
+    view(project, queue, "set", "T-1", "--paused", "no")
+    assert pending(project, queue)["kind"] == "resume"
+    assert len(json.loads(queue.read_text())["events"]) == 1
+
+
+def test_view_rules_and_learned(tmp_path):
+    project, queue = tmp_path / "p", tmp_path / "q.json"
+    project.mkdir()
+    view(project, queue, "add", "Job", "--assignee", "lead")
+    out = view(project, queue, "set", "T-1", "--assignee", "dev", "--title", "Job 2", "--detail", "d")
+    assert out["notify"] is None and out["changed"] is True
+    saved = json.loads((project / FILE).read_text())["tickets"][0]
+    assert [(e["by"], e["field"]) for e in saved["history"]] == [("user", "title"), ("user", "detail"),
+                                                                 ("user", "assignee")]
+    assert (project / ".claudex/learned.md").read_text() == (
+        f'# What Claudex learned\n\n- {saved["updated_at"][:10]} · "Job 2": lead → dev (set by the user)\n')
+    view(project, queue, "set", "T-1", "--title", "  ", exit_code=4)
+    view(project, queue, "set", "T-1", "--paused", "yes")
+    assert view(project, queue, "set", "T-1", "--status", "done")["notify"]["kind"] == "close"
+    closed = json.loads((project / FILE).read_text())["tickets"][0]
+    assert closed["paused_at"] is None and closed["history"][-1]["field"] == "resumed"
+    view(project, queue, "set", "T-1", "--priority", "now", exit_code=4)
+    view(project, queue, "set", "T-1", "--paused", "yes", exit_code=4)
+    assert view(project, queue, "set", "T-1", "--status", "todo")["notify"]["kind"] == "reopen"
+    assert pending(project, queue)["kind"] == "reopen"
+
+
+def test_board_is_bounded(tmp_path):
+    project, queue = tmp_path / "p", tmp_path / "q.json"
+    project.mkdir()
+    for n in range(5):
+        ticket(project, "add", f"T{n}", "--detail", "x" * 10)
+    for n in (1, 2, 3):
+        ticket(project, "done", f"T-{n}")
+    view(project, queue, "set", "T-1", "--status", "todo")
+    view(project, queue, "set", "T-1", "--status", "done")  # pending close: always shown
+    board = json.loads(ticket(project, "board", "--queue", str(queue), "--done", "1"))
+    assert board["root"] == str(project) and board["omitted_done"] == 1
+    assert [t["id"] for t in board["tickets"]] in (["T-1", "T-3", "T-4", "T-5"], ["T-1", "T-2", "T-4", "T-5"])
+    assert not any("history" in t for t in board["tickets"])
+    assert board["tickets"][0]["notify_queued"] is True
+
+
+def test_view_and_lead_writes_interleave_without_loss(tmp_path):
+    project, queue = tmp_path / "p", tmp_path / "q.json"
+    project.mkdir()
+    for n in range(6):
+        ticket(project, "add", f"Job {n}", "--status", "doing")
+    jobs = [("set", f"T-{n}", "--paused", "yes", "--by", "user", "--queue", str(queue)) for n in range(1, 7)]
+    jobs += [("set", f"T-{n}", "--dev", f"dev-{n}") for n in range(1, 7)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda args: ticket(project, *args), jobs))
+    for saved in json.loads((project / FILE).read_text())["tickets"]:
+        n = saved["id"][2:]
+        assert saved["paused_at"] and saved["dev"] == f"dev-{n}" and saved["notify_lead"] == "pause"
+    assert len(json.loads(queue.read_text())["events"]) == 6
+
+
+# ---------------------------------------------------------------- the view and deliverTickets, in node with stubs
+# The real tickets.js and main.js run against the real CLI; Herdr's modules are stubs, hc is recorded, never run.
+
+MOD = CLI.parents[1]
+STUBS = r"""
+import { registerHooks } from "node:module";
+const CHAIN = "const chain = () => new Proxy(function () {}, { get: () => chain(), apply: () => chain() });\n";
+const gpui = (names) => CHAIN + names.map((n) => n === "View" || /State$/.test(n)
+  ? `export class ${n} { static new() { return chain(); } }` : `export const ${n} = chain();`).join("\n");
+const names = (spec) => [...new Set([...process.env.SOURCES.matchAll(
+  new RegExp(`import \\{([^}]*)\\} from "${spec}"`, "g"))].flatMap((m) => m[1].split(",").map((s) => s.trim()).filter(Boolean)))];
+const herdr = names("herdr").map((n) => `export const ${n} = (...a) => globalThis.H.${n}(...a);`).join("\n");
+const url = (src) => "data:text/javascript," + encodeURIComponent(src);
+const stubs = { herdr: url(herdr), "gpui-kit": url(gpui(names("gpui-kit"))), "gpui-base": url(gpui(names("gpui-base"))) };
+registerHooks({ resolve: (spec, ctx, next) => stubs[spec] ? { url: stubs[spec], shortCircuit: true } : next(spec, ctx) });
+"""
+
+HARNESS = r"""
+import { execFile } from "node:child_process";
+const mod = process.env.MOD, out = [];
+let clock = 1_000_000;
+Date.now = () => clock;
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+const lead = { address: "t1", status: "idle", turn: 5, state: "live" };
+const dev = { address: "t2", name: "cx-worker", status: "working", state: "live", labels: { "claudex.role": "dev" } };
+let list = [lead, dev];
+const sends = [], interrupts = [];
+const real = (cmd, args) => new Promise((resolve) => execFile(cmd, args, (e, stdout, stderr) =>
+  resolve({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, stdout, stderr })));
+globalThis.H = {
+  appHome: () => process.env.APP, terminals: () => list,
+  exec: (cmd, args) => cmd === "hc" ? (interrupts.push(args), Promise.resolve({ code: 0, stdout: "", stderr: "" })) : real(cmd, args),
+  hc: (args) => (sends.push(args), Promise.resolve({ code: 0, stdout: "", stderr: "" })),
+  readTextFile: async (p) => { try { return (await import("node:fs")).readFileSync(p, "utf8"); } catch { return null; } },
+};
+const { saveTicket, devTerminal } = await import(`${mod}/tickets.js`);
+const { default: Claudex } = await import(`${mod}/main.js`);
+const view = Object.create(Claudex.prototype);
+Object.assign(view, { ready: true, inTab: () => null, leadOf: () => ({ terminal: "t1", program: { key: "claude" } }),
+  folder: () => process.env.ROOT, onScreen: () => true });
+const tasks = [];
+const cx = { spawn: (fn) => tasks.push(fn(cx)) };
+async function tick(ms = 500) { clock += ms; view.deliverTickets(cx); while (tasks.length) await tasks.shift(); }
+const idle = async (n) => { for (let i = 0; i < n; i++) await tick(); };
+const step = (name) => out.push({ name, sends: sends.splice(0).map((a) => a[2]), interrupts: interrupts.splice(0) });
+const root = process.env.ROOT, run = H.exec;
+
+await idle(6); step("imported");
+await saveTicket(root, null, { title: "Fix it", detail: "", assignee: "dev" }, null, { run });
+lead.status = "blocked"; await idle(6); step("blocked");
+lead.status = "idle"; await idle(6); step("added");
+await saveTicket(root, "T-1", { priority: "now" }, null, { run });
+await idle(10); step("no turn seen");
+lead.turn++; await idle(4); step("turn moved");
+await run("python3", [`${process.env.APP}/mods/claudex/bin/claudex-ticket`, "set", "T-2", "--dev", "worker", "--root", root]);
+await saveTicket(root, "T-2", { paused: true }, devTerminal("worker", root), { run });
+lead.turn++; await idle(4); step("pause interrupted");
+await saveTicket(root, "T-2", { paused: false }, null, { run });
+lead.turn++; await idle(4); step("resumed");
+const old = devTerminal("worker", root);
+list = [lead, { ...dev, address: "t9" }];
+await saveTicket(root, "T-2", { paused: true }, old, { run });
+lead.turn++; await idle(4); step("dev replaced");
+await saveTicket(root, "T-2", { paused: false }, null, { run });
+list = [lead, { ...dev, name: "cx-other" }];
+let error = null;
+await saveTicket(root, "T-2", { paused: true }, old, { run }).catch((e) => { error = e.message; });
+lead.turn++; await idle(4); step("unverified"); out.push({ error });
+lead.turn++; await idle(4);
+await saveTicket(root, "T-1", { priority: "now" }, null, { run });
+await idle(4); step("sent, turn missed");
+await saveTicket(root, "T-1", { title: "Imported 2" }, null, { run });
+await saveTicket(root, "T-2", { status: "done" }, null, { run });
+await idle(56); step("before 30 s");
+await idle(8); step("recovered");
+lead.turn++; await idle(70); step("nothing left");
+console.log(JSON.stringify(out));
+"""
+
+
+def test_view_and_delivery_in_node(tmp_path):
+    node = __import__("shutil").which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    app = tmp_path / "app"
+    (app / "mods").mkdir(parents=True)
+    (app / "mods/claudex").symlink_to(MOD)
+    root = tmp_path / "project"
+    root.mkdir()
+    ticket(root, "add", "Imported")
+    path = root / FILE
+    data = json.loads(path.read_text())
+    data["tickets"][0].update(created_by="user", notify_lead="now", notify_rev=1)  # from a clone
+    path.write_text(json.dumps(data))
+    (tmp_path / "stubs.mjs").write_text(STUBS)
+    (tmp_path / "harness.mjs").write_text(HARNESS)
+    sources = "\n".join(line for p in MOD.glob("*.js") for line in p.read_text().splitlines()
+                        if line.startswith("import {"))
+    env = {**__import__("os").environ, "SOURCES": sources, "MOD": str(MOD), "APP": str(app), "ROOT": str(root)}
+    res = subprocess.run([node, "--import", tmp_path / "stubs.mjs", tmp_path / "harness.mjs"],
+                         capture_output=True, text=True, env=env, cwd=tmp_path, timeout=120)
+    assert res.returncode == 0, res.stderr
+    steps = {s.pop("name", None) or "error": s for s in json.loads(res.stdout.splitlines()[-1])}
+    assert steps["imported"] == {"sends": [], "interrupts": []}
+    assert steps["blocked"]["sends"] == []
+    assert steps["added"]["sends"] == ['Claudex: the user added T-2: "Fix it" (assignee dev). '
+                                       'Pick it up (claudex-ticket show T-2).']
+    assert steps["no turn seen"]["sends"] == []  # waits for the turn of the last message (30 s at most)
+    assert steps["turn moved"]["sends"] == ['Claudex: the user forced T-1 now: "Imported". '
+                                            'Do it before anything else (claudex-ticket show T-1).']
+    assert steps["pause interrupted"]["interrupts"] == [["interrupt", "t2"]]
+    assert "Its dev was interrupted;" in steps["pause interrupted"]["sends"][0]
+    assert steps["resumed"]["sends"][0].startswith("Claudex: the user resumed T-2")
+    assert steps["dev replaced"]["interrupts"] == []
+    assert "No running dev was found for it;" in steps["dev replaced"]["sends"][0]
+    assert "could not be verified" in steps["unverified"]["sends"][-1]
+    assert steps["unverified"]["interrupts"] == []
+    assert steps["error"]["error"] == "T-2 paused; its dev's terminal changed, so nothing was interrupted"
+    assert steps["sent, turn missed"]["sends"][0].startswith("Claudex: the user forced T-1 now")
+    assert steps["before 30 s"]["sends"] == []
+    assert steps["recovered"]["sends"] == ['Claudex: the user closed T-2: "Fix it". Stop working on it: stop its dev, '
+                                           'remove its worktree once its work is merged; ask the user before dropping '
+                                           'unmerged work.']
+    assert steps["nothing left"] == {"sends": [], "interrupts": []}
+    saved = {t["id"]: t for t in json.loads(path.read_text())["tickets"]}
+    assert saved["T-1"]["notify_lead"] is None and saved["T-2"]["notify_lead"] is None

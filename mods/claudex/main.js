@@ -1,0 +1,1879 @@
+// Claudex — two AIs at full speed, one in charge. A Herdr mod.
+//
+// One tab per space:
+//   [ bar: Claudex · project · status · Start lead · Swap · Settings · Files · Layout ]
+//   [ lead header  | Dev Team header               ]
+//   [ LEAD session | dev list or dev header + feed ]
+// · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
+//   answers their questions, reviews and integrates; it brings you only what is yours to decide.
+// · The DEVS (Codex or Claude) run in herdr-core terminals without a pane, driven by the lead with `claudex-dev`.
+//   Pick one in Devs to watch its feed until you go back or it exits. You never need to talk to a dev.
+// · Each header shows its session (from `claudex-status`) in its engine's own words: Claude Code → effort,
+//   permission mode, context, cost, usage limits, skill; Codex → reasoning, access preset (approvals + sandbox),
+//   context, usage limits with reset times, tokens; plus the account and working folder. Settings (gear)
+//   changes engines, models, effort and mode; the lead is restarted on its session (resume) to apply them; devs take
+//   them at their next start.
+//
+// Contracts (labels, settings files, status JSON): CONTRACT.md in the Claudex repository.
+//
+// Copies of this mod, told apart by props:
+//   {}                                   launcher (palette / New tab): opens the real tab of the shown space, closes
+//   {space, folder}                      main: the bar (also shows layout progress), the layout, the status poller
+//   {space, folder, part: "head", slot}  header of the lead ("lead") or of the feed ("feed")
+//   {space, folder, part: "settings"}    settings popup
+//   {space, folder, part: "files"}       the Files column (pane "Claudex files", right): changed files and +/− lines of
+//                                        the main checkout or a dev's worktree (files.js, git parsers in gitstat.js)
+//   {space, folder, part: "editor", file, root}  the editor window, one for all tabs (editor.js)
+// A tab mod has no props().pane: the space in the props is how a copy finds its tab (one Claudex tab per space).
+// Header panes are recognised by their NAME (pane.rename right after their split).
+//
+// Layout rules learnt the hard way: one pane action per timer turn; pane.resize moves the NEAREST border, so only
+// the bar (top), the lead and the feed (their top border = their header) and the lead's right border are resized;
+// missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
+import { View, div, image, svg } from "gpui-kit";
+import { h_flex, v_flex, Checkbox, Popup, ScrollHandle, Select, Switch } from "gpui-base";
+import { claudePermission, codexAccess, fmtReset, limitTip, tok } from "./terms.js";
+import { exec, hc, home, appHome, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
+import { FilesPart } from "./files.js";
+import { EditorPart } from "./editor.js";
+
+const MOD = "claudex";
+const TAB_NAME = "Claudex";
+const FEED = "Claudex";                     // feed pane name: "Claudex" or "Claudex · <task>"
+const HEAD = { lead: "🧑‍💼 Tech Lead Dev", feed: "🧑‍💻 Dev Team" };  // header pane names (Herdr draws them)
+const OLD_HEAD = { lead: ["Claudex lead info"], feed: ["Claudex dev info"] }; // earlier names, renamed on sight
+// Copies of this source share a module. Only the main copy owns the live data for a space.
+const live = new Map();
+const localTerminal = (t) => t?.state === "live" && !t.machine && t.address && !t.address.includes("/");
+const localOnly = "Claudex needs a local space. Remote spaces are not supported.";
+const unverified = "Unverified panes. Wait for reconnection or use Layout to create new panes.";
+const redraw = () => setShared("claudex.rev", (Number(shared("claudex.rev")) || 0) + 1);
+let cleaned = false;
+function clearLegacy(cx) {
+  const clear = (key) => { if (shared(key) != null) setShared(key, null); };
+  clear("claudex.shown");
+  for (const s of spaces()) clear(`claudex.status.${s.id}`);
+  if (cleaned) return;
+  // shared() has no key iterator. Include records for spaces that have since been deleted.
+  cx.spawn(async () => {
+    try {
+      const keys = Object.keys(JSON.parse(await readTextFile(`${appHome()}/shared.json`) || "{}"));
+      for (const key of keys) if (key.startsWith("claudex.status.")) clear(key);
+      cleaned = true;
+    } catch {} // Keep clearing known space ids if the backing file isn't readable.
+  });
+}
+const isHead = (p) => p?.mod === MOD && Object.values(HEAD).includes(p?.name);
+const FILES_NAME = "Claudex files";         // the Files column pane (recognised by its name, like the headers)
+const isFiles = (p) => p?.mod === MOD && p?.name === FILES_NAME;
+const ROLE = "claudex.role", TASK = "claudex.task", PROJECT = "claudex.project", ENGINE = "claudex.engine";
+const LAYOUT = "claudex-6";                 // stamp of the applied layout: change it to re-apply on every tab
+const BAR = 46, HDR = 72;                   // px added to the bar's / a header's minimum height
+const FILES_W = 320;                        // px added to the Files column's minimum width
+const FEED_LIFT = 12;                       // px the idle feed's title bar sits above the window's bottom edge
+const POLL_MS = 4000;
+const CLAUDE_TINT = "#D97757", CODEX_TINT = "#4E8DEB", BADGE_INK = "#101722";
+const ENGINE_TINT = { claude: CLAUDE_TINT, codex: CODEX_TINT };
+const LOADER_MAX = 25000, LOADER_STALE = 6000;  // ms: the loader never covers the window longer / without a heartbeat
+const ENGINES = ["claude", "codex"];
+const ENGINE_NAME = { claude: "Claude", codex: "Codex" };
+const DEFAULT_MODELS = { claude: ["opus", "sonnet", "haiku"], codex: [] };
+const modDir = () => `${appHome()}/mods/claudex`;
+const toolPath = (name) => `${modDir()}/bin/${name}`;
+const leadTools = ["claudex-dev", "claudex-ticket", "claudex-restart-lead"];
+const interpreter = () => "python3"; // every bundled tool is a Python script (bin/*: #!/usr/bin/env python3)
+const tool = (name, args, timeout) => exec(interpreter(name), [toolPath(name), ...args], { timeout });
+const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const ACCOUNT_ENV = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" }; // how a role's account (a config folder) is applied
+
+// The overview lives in the header. Keep the feed's own terminal blank at minimum height (exiting closes its pane).
+const IDLE = [
+  "trap : INT TERM HUP QUIT TSTP; stty -echo 2>/dev/null",
+  "printf '\\033[?25l'; while :; do sleep 3600 & wait $!; done",
+].join("\n");
+const FEED_ARGV = ["bash", "-c", IDLE];
+
+const norm = (p) => (p ?? "").replace(/\/+$/, "");
+const tilde = (p) => (p?.startsWith("~/") ? `${home()}${p.slice(1)}` : p);
+const cut = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + "…" : s || "");
+const base = (f) => norm(f).split("/").pop() || f;
+const stateOf = (t) => (typeof t?.status === "string" ? t.status : t?.status?.state) || null;
+const devLabel = (t) => t?.labels?.[TASK] || t?.name || t?.address || "?";
+const devCounts = (devs, overview = false) => {
+  const working = devs.filter((d) => stateOf(d) === "working").length;
+  const waiting = devs.filter((d) => stateOf(d) === "blocked").length;
+  const total = overview ? devs.length : `${devs.length} dev${devs.length === 1 ? "" : "s"}`;
+  return `${total} · ${working} working · ${waiting} waiting`;
+};
+const devAge = (d) => {
+  if (!d.created_ms) return "";
+  const m = Math.max(0, Math.floor((Date.now() - d.created_ms) / 60000));
+  return m < 1 ? "<1m" : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d`;
+};
+const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+const stateDot = (t, engine, state) => div().size(7).flex_none().rounded_full()
+  .bg(state === "working" ? ENGINE_TINT[engine] || t.accent : state === "blocked" ? t.ansi3 : t.dim)
+  .when(state === "working", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
+const banner = (t, id) => v_flex().id(id).px(8).gap(2).justify_center().bg(t.background)
+  .text_color(t.foreground).text_size(11.5).overflow_hidden();
+const bannerLine = () => h_flex().w_full().min_w(0).gap(6).items_center();
+const badgeTip = (engine, acc) => `${engine === "codex" ? "Codex CLI" : "Claude Code"}${acc ? ` · account ${acc.label} (${acc.dir})` : ""}`;
+// An agent runs in the pane (not its shell): Claude Code or Codex.
+const engineIn = (p) => {
+  const k = p?.program?.key, a = p?.app;
+  if (p?.program?.shell) return null;
+  if (k === "claude" || a === "claude-code") return "claude";
+  if (k === "codex" || a === "codex") return "codex";
+  return null;
+};
+const money = (n) => (n == null ? null : `$${Number(n).toFixed(2)}`);
+const settingsDir = () => `${appHome()}/data/claudex`;
+const commitDate = (iso) => {
+  const d = new Date(iso);
+  if (!iso || !Number.isFinite(d.getTime())) return "";
+  const month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[d.getMonth()];
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${month} ${d.getDate()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+// Sweep hue from 120° to 0° at constant saturation and value. Use darker ink on light backgrounds.
+function limitColor(background, used) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(background.slice(i, i + 2), 16));
+  const light = 0.299 * r + 0.587 * g + 0.114 * b > 140;
+  const lo = light ? 12 : 72, hi = light ? 128 : 250;
+  const channel = (x) => Math.round(lo + (hi - lo) * Math.min(1, x)).toString(16).padStart(2, "0");
+  return `#${channel(used * 2)}${channel((1 - used) * 2)}${channel(0)}`;
+}
+
+export default class Claudex extends View {
+  init(_props, cx) {
+    const P = props() || {};
+    this.part = P.part || (!P.space && !P.folder ? "launcher" : "main");
+    this.config = {};
+    this.stateFile = { projects: {} };
+    this.pick = null;
+    this.pickAt = Date.now();
+    this.feedShows = null;
+    if (this.part === "launcher") {
+      if (checking()) { this.lost = true; return; }
+      this.launcherFocus = focused();
+      this.excludedTabs = new Set();
+      this.launcher = this.captureLauncher();
+      cx.timer.after(250, (cx) => this.launch(cx));
+      return;
+    }
+    if (!checking()) {
+      if (this.part === "loader") { this.initLoader(cx); return; }
+      const space = this.space();
+      if (!space) { this.unavailable = localOnly; return; }
+      this.spaceId = space.id;
+      if (this.part === "main") {
+        clearLegacy(cx);
+        this.live = {};
+        live.set(space.id, this.live);
+        try { this.owned = JSON.parse(localStorage.getItem("claudex.panes")) || {}; } catch { this.owned = {}; }
+        this.mine();
+      }
+    }
+    if (this.part === "files" || this.part === "editor") { this.sub = this.part === "files" ? new FilesPart(this) : new EditorPart(this); if (!checking()) this.sub.init(cx); return; }
+    if (checking()) return;
+    cx.spawn(async (cx) => { await this.loadSettings(); if (this.part === "main") await this.loadPrompts(); this.ready = true; cx.notify(); });
+    if (this.part === "settings") { this.draft = null; this.loadAccounts(cx); return; }
+    if (this.part === "head") {
+      // The status batch from main refreshes the figures; saved settings (roles, multiple account devs) are re-read here.
+      this.settingsRev = shared("claudex.settings.rev") || 0;
+      cx.timer.every(500, (cx) => {
+        const rev = shared("claudex.settings.rev") || 0;
+        if (rev === this.settingsRev) return;
+        this.settingsRev = rev;
+        cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
+      });
+      return;
+    }
+    // ── main ──
+    this.settingsRev = shared("claudex.settings.rev") || 0;
+    this.bornAt = Date.now();
+    const kick = cx.timer.every(150, (cx) => {
+      if (!this.ready) return;
+      kick.cancel();
+      if (!this.building && this.onScreen() && !this.leadOf(this.inTab())) { this.builtAt = Date.now(); this.ensure(false, cx); }
+    });
+    // Saved settings and "Save and restart lead" requests: two shared reads, checked often so Save acts at once.
+    cx.timer.every(200, (cx) => {
+      if (!this.ready || this.building || !this.onScreen()) return;
+      const rev = shared("claudex.settings.rev") || 0;
+      const req = shared("claudex.restart");
+      const restart = req?.space === (props() || {}).space && req.at > (this.restartAt || this.bornAt);
+      if (restart && this.restartLead(cx, "Settings applied")) this.restartAt = req.at;
+      if (rev === this.settingsRev) return;
+      this.settingsRev = rev;
+      cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
+    });
+    // claudex-restart-lead writes data/claudex/restart.json {terminal, at}; consumed once (marked done) by our lead.
+    cx.timer.every(1000, (cx) => {
+      if (!this.ready || this.building || !this.onScreen() || this.readingRestart) return;
+      const lead = this.leadOf(this.inTab());
+      if (!lead) return;
+      const target = this.owned.lead;
+      this.readingRestart = true;
+      cx.spawn(async (cx) => {
+        try {
+          const path = `${settingsDir()}/restart.json`, text = await readTextFile(path), req = JSON.parse(text ?? "null");
+          if (req?.terminal !== lead.terminal || req.done || !Number.isFinite(req.at)
+            || Date.now() - req.at >= 600000 || target !== this.owned.lead || !this.currentLead(target)) return;
+          // If the expected-text write failed, retry just the acknowledgement for that request.
+          if (this.accepted?.target !== target || this.accepted.at !== req.at) {
+            if (!this.restartLead(cx, "Restart requested")) return;
+            this.accepted = { target, at: req.at };
+          }
+          await writeTextFile(path, JSON.stringify({ ...req, done: Date.now() }) + "\n", text);
+        } catch {} finally { this.readingRestart = false; }
+      });
+    });
+    cx.timer.every(500, (cx) => this.checkRestart(cx));
+    cx.timer.every(500, (cx) => this.deliverTickets(cx));
+    cx.timer.every(1500, (cx) => {
+      if (!this.ready || this.building || !this.onScreen()) return;
+      const t = this.inTab();
+      // A header pane still under an earlier name takes the current one (one pane action per turn).
+      const old = ["lead", "feed"].map((slot) => [slot, this.headOf(t, slot)]).find(([slot, h]) => h && h.name !== HEAD[slot]);
+      if (old) { run("pane.rename", { pane: old[1].pane, name: HEAD[old[0]] }); return; }
+      const has = Boolean(this.filesOf(t)); // Files column closed by hand: hidden, and kept hidden
+      if (this.filesSeen && !has && this.filesWanted()) this.setFilesWanted(false);
+      this.filesSeen = has;
+      const broken = !this.leadOf(t) || !this.feedOf(t) || !this.headOf(t, "lead") || !this.headOf(t, "feed")
+        || localStorage.getItem("claudex.layout") !== LAYOUT || has !== this.filesWanted();
+      if (!broken && this.notice === unverified) { this.notice = null; cx.notify(); }
+      if (broken && Date.now() - (this.builtAt || 0) > 5000) { this.builtAt = Date.now(); this.ensure(false, cx); }
+    });
+    // Respond to picks promptly. Only scan the terminals once a second when the feed is settled.
+    cx.timer.every(150, (cx) => {
+      if (!this.ready || this.building) return;
+      const now = Date.now(), last = this.feedCheck || 0;
+      if (now - last < 1000 && (shared("claudex.pick")?.at || 0) < last) return;
+      this.feedCheck = this.syncFeed(cx) ? now : 0;
+    });
+    cx.timer.every(POLL_MS, (cx) => { if (this.ready && this.onScreen()) this.poll(cx); });
+  }
+
+  // Herdr calls close() when this copy goes (reload, pane or overlay closed): bounded cleanup per part.
+  async close(cx) {
+    this.closed = true;
+    if (this.live && live.get(this.spaceId) === this.live) {
+      live.delete(this.spaceId);
+      redraw();
+    }
+    this.closeLoader();
+    await this.sub?.close?.(cx);
+  }
+
+  // ── Settings: config.json (hand-written defaults) + state.json (this popup's choices, per project) ──
+  // Keep the space's working directory for launch, even in a subdirectory or a linked worktree.
+  async projectRoot() {
+    const folder = this.folder();
+    if (this.project && this.projectFolder === folder) return this.project;
+    const git = await exec("env", ["LC_ALL=C", "git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const common = git.stdout.replace(/\n$/, "");
+    if (git.code !== 0 && !/not a git repository/i.test(git.stderr)) throw new Error("Cannot resolve the Git project");
+    this.project = common && git.code === 0 ? common.replace(/\/\.git$/, "") || "/" : folder;
+    this.projectFolder = folder;
+    return this.project;
+  }
+  async readSettings() {
+    const root = await this.projectRoot();
+    const read = async (name) => {
+      try {
+        const text = await readTextFile(`${settingsDir()}/${name}`);
+        const data = JSON.parse(text ?? "{}");
+        if (!object(data) || ("projects" in data && !object(data.projects))) throw new Error();
+        return { text, data };
+      } catch { throw new Error(`Cannot read or parse ${name} in ${settingsDir()}`); }
+    };
+    const { data: config } = await read("config.json");
+    const { text: stateText, data: stateFile } = await read("state.json");
+    const key = (table) => table && Object.hasOwn(table, root) ? root
+      : Object.keys(table || {}).find((k) => norm(tilde(k)) === root) ?? root;
+    const stateKey = key(stateFile.projects), project = stateFile.projects?.[stateKey];
+    const commands = config.projects?.[key(config.projects)];
+    if (project !== undefined && !object(project)) throw new Error("Invalid project in state.json");
+    if ("models" in config && (!object(config.models) || ENGINES.some((e) => e in config.models
+        && (!Array.isArray(config.models[e]) || config.models[e].some((m) => typeof m !== "string")))))
+      throw new Error("Invalid model list in config.json");
+    if (("roles" in config && !object(config.roles)) || (commands !== undefined && !object(commands))
+        || ("rules" in config && (!Array.isArray(config.rules) || config.rules.some((r) => !object(r) || typeof r.prefix !== "string")))
+        || [config, commands, ...(config.rules || [])].some((c) => c && ENGINES.some((e) => e in c && typeof c[e] !== "string")))
+      throw new Error("Invalid commands or roles in config.json");
+    for (const role of ["lead", "dev"]) {
+      const r = project?.[role];
+      if (config.roles && role in config.roles && !ENGINES.includes(config.roles[role])) throw new Error(`Invalid roles.${role} in config.json`);
+      if (r !== undefined && (!object(r) || ("engine" in r && !ENGINES.includes(r.engine))
+          || ("mode" in r && !["safe", "yolo"].includes(r.mode))
+          || ["account", "model", "effort"].some((k) => k in r && typeof r[k] !== "string")))
+        throw new Error(`Invalid ${role} settings in state.json`);
+    }
+    return { config, stateFile, stateText, stateKey, commands };
+  }
+  async loadSettings() {
+    // A restart and a settings notification can overlap. Publish only one complete snapshot.
+    const request = this.loadingSettings = {};
+    try {
+      const snapshot = await this.readSettings();
+      if (this.part === "main") {
+        try { snapshot.install = JSON.parse(await readTextFile(`${settingsDir()}/install.json`) ?? "null"); } catch { snapshot.install = null; }
+        await this.prepareLead(snapshot);
+      }
+      if (request !== this.loadingSettings) return false;
+      Object.assign(this, snapshot);
+      this.settingsError = null;
+      return true;
+    } catch (e) {
+      if (request !== this.loadingSettings) return false;
+      this.settingsError = `Lead paused. ${e.message}`;
+      this.restartPending = null;
+      return false;
+    } finally { if (request === this.loadingSettings) this.loadingSettings = null; }
+  }
+  roles(snapshot = this) {
+    const saved = snapshot.stateFile.projects?.[snapshot.stateKey] || {};
+    const def = snapshot.config.roles || {};
+    const lead = { engine: def.lead || "claude", model: "", effort: "", mode: "yolo", account: "", ...saved.lead };
+    const dev = { engine: def.dev || "codex", model: "", effort: "", mode: "yolo", account: "", lead_as_dev: true, ...saved.dev };
+    if (dev.multi_account != null) {
+      const { enabled, ack_at } = dev.multi_account;
+      dev.multi_account = typeof ack_at === "string" && ack_at.trim()
+        ? { enabled: enabled === true, ack_at } : { enabled: false };
+    }
+    return { lead, dev };
+  }
+  async saveRoles(roles, original = this.draftBase || this.roles()) {
+    const latest = await this.readSettings(), current = this.roles(latest);
+    const { stateFile, stateText, stateKey } = latest;
+    const project = { ...stateFile.projects?.[stateKey] };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    for (const name of ["lead", "dev"]) {
+      const before = original[name], now = current[name], edit = roles[name];
+      const next = { ...project[name] };
+      const fields = ["engine", "model", "effort", "account", "mode"];
+      if (name === "dev" && this.part === "settings") fields.push("lead_as_dev", "multi_account");
+      for (const k of fields) {
+        const changed = !same(edit[k], before[k]);
+        // A model or account selected for one engine must never migrate to another on merge.
+        const paired = ["account", "model", "effort"].includes(k);
+        if (!changed && !(paired && edit.engine !== before.engine)) continue;
+        if ((paired && now.engine !== before.engine && now.engine !== edit.engine)
+            || (!same(now[k], before[k]) && !same(now[k], edit[k])))
+          throw new Error(`${name}.${k} changed elsewhere. Reopen Settings.`);
+        next[k] = edit[k];
+      }
+      if (Object.keys(next).length) project[name] = next;
+    }
+    const next = { ...stateFile, projects: { ...stateFile.projects, [stateKey]: project } };
+    const dir = settingsDir(), text = JSON.stringify(next, null, 2) + "\n";
+    await exec("mkdir", ["-p", dir]);
+    await writeTextFile(`${dir}/state.json`, text, stateText);
+    Object.assign(this, latest, { stateFile: next, stateText: text, leadBase: null });
+    const rev = Date.now();
+    // Swap reloads before restarting. Avoid a second reload from our own revision during Ctrl-C.
+    if (this.part === "main" && this.leadOf(this.inTab()) && !this.restarting) this.settingsRev = rev;
+    setShared("claudex.settings.rev", rev);
+  }
+  // The environment takes precedence over this configured fallback (see prepareLead).
+  engineBase(engine, { config: c, commands }) {
+    const f = this.project;
+    if (commands?.[engine]?.trim()) return commands[engine];
+    const rule = (c.rules || [])
+      .map((r) => ({ ...r, prefix: norm(tilde(r.prefix)) }))
+      .filter((r) => r.prefix && r[engine]?.trim() && (f === r.prefix || f.startsWith(`${r.prefix}/`)))
+      .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+    return rule?.[engine] || (c[engine]?.trim() ? c[engine] : engine);
+  }
+  async prepareLead(snapshot) {
+    const { lead } = this.roles(snapshot);
+    // Herdr's exec inherits the GUI environment. Match claudex-dev's shlex and assignment expansion,
+    // without evaluating the command or reading unrelated environment values into the view.
+    const result = await exec("python3", ["-I", "-c", `import json, os, re, shlex, sys
+engine, fallback, directory, *tools = sys.argv[1:]
+words = shlex.split(os.environ.get("CLAUDEX_" + engine.upper()) or fallback)
+for i, word in enumerate(words):
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
+        break
+    name, value = word.split("=", 1)
+    words[i] = name + "=" + os.path.expanduser(os.path.expandvars(value))
+directory = os.path.realpath(os.path.expanduser(directory)) if directory and directory != "default" else ""
+missing = [os.path.basename(t) for t in tools if not os.path.isfile(t) or not os.access(t, os.R_OK)]
+print(json.dumps([words, directory if os.path.isdir(directory) else "", missing, os.environ.get("SHELL") or "bash"]))
+`, lead.engine, this.engineBase(lead.engine, snapshot), lead.account,
+      ...[...leadTools, "claudex-status", "claudex-accounts", "claudex-statusline"].map(toolPath)])
+      .catch(() => { throw new Error("Cannot run python3 to prepare the lead"); });
+    if (result.code !== 0) throw new Error(`Cannot parse the ${lead.engine} command. Check config.json and CLAUDEX_${lead.engine.toUpperCase()}.`);
+    const [words, dir, missing, shell] = JSON.parse(result.stdout);
+    snapshot.leadShellName = base(shell || "bash");
+    snapshot.toolError = missing.length ? `Missing ${missing.join(", ")} in ${modDir()}/bin` : null;
+    if (lead.account && lead.account !== "default" && !dir) snapshot.notice = `Lead account folder not found: ${lead.account} (the default is used).`;
+    snapshot.leadDir = dir;
+    snapshot.leadLabel = dir ? base(dir).replace(/^\./, "") : "default";
+    if (dir && !missing.includes("claudex-accounts")) {
+      try {
+        const accounts = JSON.parse((await tool("claudex-accounts", [], 5000)).stdout);
+        snapshot.leadLabel = accounts[lead.engine]?.find((a) => a.dir === dir)?.label || snapshot.leadLabel;
+      } catch { snapshot.toolError ||= "Cannot read accounts with claudex-accounts"; }
+    }
+    snapshot.leadBase = this.withAccount(words, lead.engine, dir);
+    snapshot.leadBase.argv = this.leadEngineFlags(lead, snapshot.leadBase.argv);
+  }
+  models(engine) {
+    const list = this.config.models?.[engine] ?? DEFAULT_MODELS[engine] ?? [];
+    return ["", ...list.filter(Boolean)];
+  }
+  // withAccount has removed the env prefix. Follow known launchers only in command position:
+  // an opaque script can take "claude" or "codex" as data and owns its own permission flags.
+  engineOffset(engine, argv) {
+    let i = 0;
+    while (i < argv.length) {
+      if (argv[i].startsWith("-")) return 0;
+      const program = base(argv[i++]);
+      if (program === engine) return i;
+      if (program === "mise") {
+        if (["exec", "x"].includes(argv[i])) {
+          const separator = argv.indexOf("--", i + 1);
+          if (separator < 0) return 0;
+          i = separator + 1;
+        } else if (argv[i] === "--") i++;
+      } else if (program === "npx" || program === "bunx") {
+        while (["-y", "--yes", "--bun"].includes(argv[i])) i++;
+        if (argv[i] === "--") i++;
+        const pkg = engine === "claude" ? "@anthropic-ai/claude-code" : "@openai/codex";
+        if (argv[i]?.startsWith("@")) return argv[i] === pkg || argv[i].startsWith(pkg + "@") ? i + 1 : 0;
+        if (argv[i]?.startsWith(engine + "@")) return i + 1;
+      } else return 0;
+    }
+    return 0;
+  }
+  // Normalize only the engine's options, leaving launcher arguments and opaque wrappers alone.
+  leadEngineFlags({ engine, mode, model, effort }, argv) {
+    const offset = this.engineOffset(engine, argv), claude = engine === "claude";
+    const out = argv.slice(0, offset || 1), safe = mode !== "yolo";
+    let settings, screen = false, bypass = false;
+    for (let i = out.length; i < argv.length; i++) {
+      const arg = argv[i];
+      const option = arg.match(/^(--[\w-]+|-[acms])(?:=(.*))?$/s) || arg.match(/^(-[acms])(.+)$/s);
+      if (!option) { out.push(arg); continue; }
+      const [, name, inline] = option;
+      const value = inline ?? argv[i + 1];
+      const dropValue = () => { if (inline === undefined && value !== undefined) i++; };
+      if ((model && ["-m", "--model"].includes(name)) || (effort && name === "--effort")) { dropValue(); continue; }
+      if (!claude && ["-c", "--config"].includes(name)) {
+        const key = value?.split("=")[0].trim().replace(/['"]/g, "");
+        const setting = value?.slice(value.indexOf("=") + 1).trim().replace(/['"]/g, "");
+        const unsafe = (key === "approval_policy" && setting === "never") || (key === "sandbox_mode" && setting === "danger-full-access");
+        if ((effort && key === "model_reasoning_effort") || (model && key === "model")
+            || (offset && safe && unsafe)) {
+          dropValue(); continue;
+        }
+        if (key === "tui.alternate_screen") screen = true;
+      }
+      if (offset) {
+        if (name === "--yolo" || name === "--dangerously-skip-permissions" || name === "--dangerously-bypass-approvals-and-sandbox") continue;
+        if (safe && (name.startsWith("--dangerously-") || name === "--allow-dangerously-skip-permissions" || name === "--full-auto")) continue;
+        if (safe && !claude && ((["-a", "--ask-for-approval"].includes(name) && value === "never")
+            || (["-s", "--sandbox"].includes(name) && value === "danger-full-access"))) { dropValue(); continue; }
+        if (claude && name === "--permission-mode" && value === "bypassPermissions") {
+          if (safe) { dropValue(); continue; }
+          bypass = true;
+        }
+        if (claude && name === "--settings") {
+          if (!value) throw new Error("Missing Claude --settings value");
+          settings = value;
+          dropValue(); continue;
+        }
+      }
+      out.push(arg);
+    }
+    if (offset && !safe && !bypass) out.push(claude ? "--dangerously-skip-permissions" : "--dangerously-bypass-approvals-and-sandbox");
+    if (offset && !claude) {
+      if (!out.includes("--no-daemon")) out.push("--no-daemon");
+      if (!out.includes("--no-alt-screen") && !screen) out.push("-c", 'tui.alternate_screen="never"');
+    }
+    if (offset && claude) {
+      // A settings file belongs to the user. For inline JSON, merge our status line into their object.
+      if (!settings || settings.trimStart().startsWith("{")) {
+        let data;
+        try { data = JSON.parse(settings || "{}"); } catch { throw new Error("Invalid Claude --settings JSON"); }
+        if (safe && data.permissions?.defaultMode === "bypassPermissions") delete data.permissions.defaultMode;
+        data.statusLine = { type: "command", command: `python3 ${quote(toolPath("claudex-statusline"))}`, padding: 0, refreshInterval: 10 };
+        settings = JSON.stringify(data);
+      }
+      out.push("--settings", settings);
+    }
+    if (model) out.push(claude ? "--model" : "-m", model);
+    if (effort) out.push(...(claude ? ["--effort", effort] : ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`]));
+    return out;
+  }
+  leadCommand({ lead }, resume) {
+    const { prefix, argv } = this.leadBase;
+    const build = (extra) => [...prefix.map(quote), 'PATH="$lead_path"', ...[...argv, ...extra].map(quote)].join(" ");
+    const prompt = this.prompts?.[lead.engine];
+    const claude = lead.engine === "claude";
+    const fresh = build(!prompt ? [] : claude ? ["--append-system-prompt", prompt] : [prompt]);
+    return resume ? `${build([claude ? "--resume" : "resume", resume])} || ${fresh}` : fresh;
+  }
+  async loadPrompts() {
+    const dir = `${modDir()}/lead`, legacy = `${settingsDir()}/lead`;
+    const fallback = "You are the Claudex tech lead of {{PROJECT}}: read {{LEAD_MD}} now and follow it for the whole session.";
+    try {
+      const playbook = await readTextFile(`${dir}/LEAD.md`) === null ? legacy : dir;
+      if (playbook === legacy && await readTextFile(`${legacy}/LEAD.md`) === null)
+        this.notice = `Missing lead playbook in ${dir}`;
+      const read = async (engine) => {
+        const name = `${engine}-lead-prompt.md`;
+        const text = await readTextFile(`${dir}/${name}`) ?? await readTextFile(`${legacy}/${name}`) ?? fallback;
+        return text.replaceAll("{{PROJECT}}", () => this.folder()).replaceAll("{{LEAD_MD}}", () => `${playbook}/LEAD.md`).trim();
+      };
+      this.prompts = { codex: await read("codex"), claude: await read("claude") };
+    } catch { this.notice = `Cannot read lead prompts in ${dir}`; }
+  }
+  // Both entry points run Bash. Only the first one needs to leave a shell behind.
+  leadArgv(resume = null, first = true) {
+    const shell = 'exec "${SHELL:-bash}" -i';
+    if (this.settingsError || this.loadingSettings || !this.leadBase) return ["bash", "-c", shell];
+    const cd = `cd -- ${quote(this.folder())} || exit 1`;
+    const lines = ["shims="];
+    if (!first) lines.push("printf '\\033[999B'");
+    // Some gallery copies lose executable bits. Provide short-lived launchers for those tools only.
+    const bin = `${modDir()}/bin`;
+    lines.push(`lead_path=${quote(bin)}:${this.leadBase.path == null ? '"$PATH"' : quote(this.leadBase.path)}`);
+    for (const name of leadTools) {
+      const path = quote(toolPath(name));
+      lines.push(`if [[ -f ${path} && ! -x ${path} ]]; then`,
+        '  if [[ -z ${shims:-} ]]; then',
+        '    shims=$(mktemp -d) || exit 1',
+        '    trap \'rm -f -- "$shims"/claudex-*; rmdir -- "$shims"\' EXIT',
+        '    lead_path="$shims:$lead_path"', '  fi',
+        `  printf '%s\\n' '#!/bin/sh' ${quote(`exec ${interpreter(name)} ${path} "$@"`)} > "$shims/${name}" && chmod 700 "$shims/${name}" || exit 1`, "fi");
+    }
+    lines.push(this.leadCommand(this.roles(), resume));
+    const script = lines.join("\n");
+    return ["bash", "-c", `${cd}\n${first ? `(\n${script}\n)\n${shell}` : script}`];
+  }
+
+  // Account selection wins over both inherited values and quoted env assignments.
+  withAccount(w, engine, dir, legacy = false) {
+    const v = ACCOUNT_ENV[engine], opts = [], sets = [];
+    let i = 0, head, path;
+    const assignment = (s) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(s);
+    while (i < w.length) {
+      const s = w[i++];
+      if (assignment(s)) {
+        if (s.startsWith("PATH=")) path = s.slice(5);
+        else if (!s.startsWith(v + "=")) sets.push(s);
+      } else if (/(^|\/)env$/.test(s)) {
+        head = s;
+        while (w[i]?.startsWith("-")) {
+          const opt = w[i++];
+          if (opt === "--") break;
+          if (["-u", "--unset", "-P"].includes(opt)) {
+            if (i >= w.length) throw new Error("Missing env option value");
+            if (opt === "-P" || w[i] !== v) opts.push(opt, w[i]);
+            i++;
+          } else if (/^(?:-S|-C|--split-string|--chdir)/.test(opt)) {
+            throw new Error("Lead commands cannot use env --chdir or --split-string");
+          } else if (opt !== "-u" + v && opt !== "--unset=" + v) opts.push(opt);
+        }
+      } else { i--; break; }
+    }
+    if (!w[i]) throw new Error("Missing lead command");
+    if (dir) sets.push(`${v}=${dir}`);
+    else opts.push("-u", v);
+    if (!legacy && appHome() !== `${home()}/.config/herdr-app`) sets.push(`HERDR_APP_HOME=${appHome()}`);
+    return { prefix: [head || "env", ...opts, ...sets], argv: w.slice(i), path };
+  }
+  loadAccounts(cx) {
+    this.accountMenus = {};
+    for (const role of ["lead", "dev"]) {
+      this.accountMenus[role] = { trigger: cx.focus_handle(), list: cx.focus_handle(), scroll: ScrollHandle.new() };
+    }
+    cx.spawn(async (cx) => {
+      try { const r = await tool("claudex-accounts", [], 5000); this.accounts = JSON.parse(r.stdout || "{}"); } catch { this.accounts = null; }
+      cx.notify();
+    });
+  }
+  // The Account choices of a role (Settings): its engine's accounts, the default first ("" = the engine's own folder).
+  // A saved folder that is not listed shows as "(missing)" once the list is known (claudex-dev ignores it for devs).
+  accountChoices(role, R) {
+    const list = Array.isArray(this.accounts?.[R.engine]) ? this.accounts[R.engine] : null;
+    const out = (list || []).map((a) => ({ value: a.default ? "" : a.dir, label: a.default ? `${a.label} (default)` : a.label, tip: a.dir }));
+    if (!out.length) out.push({ value: "", label: "Default", tip: `${home()}/.${R.engine}` });
+    const cur = R.account || "";
+    if (cur && !out.some((c) => c.value === cur)) {
+      out.push(list?.length
+        ? { value: cur, label: `${base(cur)} (missing)`, tip: `${cur}: not found, the default is used` }
+        : { value: cur, label: base(cur), tip: cur });
+    }
+    return out;
+  }
+
+  // ── Launcher copy: open (or show) the real tab of the shown space, then close itself ──
+  captureLauncher() {
+    const all = spaces();
+    if (all.some((s) => s.active && s.machine)) { this.unavailable = localOnly; return null; }
+    const sole = new Map(), candidates = [];
+    for (const p of panes()) sole.set(p.tab, sole.has(p.tab) ? null : p);
+    for (const sp of all) {
+      if (sp.machine) continue;
+      const bar = live.get(sp.id)?.bar;
+      for (const tab of sp.tabs || []) {
+        const p = sole.get(tab.id);
+        // A split or otherwise ineligible tab must not become a launcher during a retry.
+        if (tab.id === bar?.tab || tab.panes > 1 || p === null || (p && (p.mod !== MOD || p.name))) {
+          this.excludedTabs.add(tab.id);
+          continue;
+        }
+        if (p?.pane) candidates.push({ space: sp.id, tab: tab.id, pane: p.pane });
+      }
+    }
+    // Tab mods have no props().pane and focus can stay on the previous terminal.
+    if (!candidates.length) return null;
+    const f = this.launcherFocus;
+    const id = candidates.length === 1 ? candidates[0]
+      : candidates.find((id) => id.tab === f?.tab && id.pane === f.pane);
+    if (!id || this.excludedTabs.has(id.tab)) { this.lost = true; return null; }
+    return id;
+  }
+  launch(cx, attempt = 1) {
+    // Herdr can publish the new tab and pane after init. Wait up to 3 s for both.
+    if (this.lost || this.unavailable) return;
+    this.launcher ??= this.captureLauncher();
+    if (!this.launcher && !this.lost && !this.unavailable && attempt < 12) {
+      cx.timer.after(250, (cx) => this.launch(cx, attempt + 1));
+      return;
+    }
+    const id = this.launcher;
+    const current = () => {
+      const sp = spaces().find((s) => s.id === id?.space);
+      if (sp?.machine) { this.unavailable = localOnly; return null; }
+      const tab = sp?.tabs?.find((t) => t.id === id.tab);
+      if (!tab || tab.panes > 1 || live.get(sp.id)?.bar?.tab === id.tab) return null;
+      const ps = panes().filter((p) => p.tab === id.tab);
+      return ps.length === 1 && ps[0].pane === id.pane && ps[0].mod === MOD && !ps[0].name ? sp : null;
+    };
+    const sp = id && current();
+    if (!sp) { this.lost = true; cx.notify(); return; }
+    const other = this.barIn(sp, id.tab);
+    // barIn's fallback can also match a second launcher on its own.
+    if (other && (live.get(sp.id)?.bar || panes().some((p) => p.tab === other.tab && p.pane !== other.pane)))
+      run("tab.select", { id: other.tab });
+    else run("tab.new", { space: sp.id, mod: MOD, name: TAB_NAME, props: { space: sp.id, folder: norm(sp.folder) } });
+    if (current()) run("tab.close", { id: id.tab });
+  }
+
+  // ── Where this copy lives ──
+  space() {
+    const P = props() || {}, all = spaces();
+    const s = all.find((s) => s.id === (this.spaceId || P.space));
+    if (!s || s.machine) return null;
+    // Restored remote props can still carry the machine-local id. Never resolve those by folder.
+    if (all.some((r) => r.machine && r.id === `${r.machine}/${s.id}`
+      && r.tabs?.some((t) => panes().some((p) => p.tab === t.id && p.mod === MOD)))) return null;
+    return s;
+  }
+  folder() { return norm((props() || {}).folder || this.space()?.folder || home()); }
+  barIn(s, except) {
+    const tabs = new Set(s.tabs.map((t) => t.id));
+    const bar = live.get(s.id)?.bar;
+    const matches = panes().filter((p) => p.mod === MOD && p.tab !== except && tabs.has(p.tab)
+      && !isHead(p) && !Object.values(OLD_HEAD).flat().includes(p.name) && !isFiles(p));
+    if (bar) return matches.find((p) => p.pane === bar.pane && p.tab === bar.tab);
+    return matches.length === 1 ? matches[0] : null;
+  }
+  mine() {
+    const s = !this.closed && this.space();
+    if (!s || (this.live && live.get(s.id) !== this.live)) return null;
+    const bar = this.barIn(s);
+    if (bar && this.live && !this.live.bar) this.live.bar = { tab: bar.tab, pane: bar.pane };
+    return bar;
+  }
+  inTab() {
+    const bar = this.mine();
+    return bar ? panes().filter((p) => p.tab === bar.tab) : [];
+  }
+  onScreen() {
+    if (window()?.visible === false) return false;
+    const me = this.mine();
+    return Boolean(me) && spaces().find((x) => x.active)?.tabs?.find((x) => x.active)?.id === me.tab;
+  }
+  legacyLead(argv) {
+    if (argv?.length !== 3 || argv[0] !== "bash" || argv[1] !== "-c" || typeof argv[2] !== "string") return false;
+    // Guarded launches also existed before split markers. Never match the bare shell used on settings errors.
+    const prepared = this.ready && this.leadBase && !this.settingsError && !this.loadingSettings;
+    if (prepared && argv[2].startsWith("cd -- ") && argv[2] === this.leadArgv()[2]) return true;
+    const script = argv[2], end = '; exec "${SHELL:-bash}" -i';
+    const prefix = script.match(/^cd '(?:[^']|'\\'')*' \|\| exit 1; /);
+    if (!prefix || !script.endsWith(end)) return false;
+    // Check the command position, since even an unrelated prompt or path can mention an engine.
+    const command = script.slice(prefix[0].length, -end.length);
+    const words = (s) => s.match(/(?:[^\s'"\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+/g) || [];
+    try {
+      const { argv: args } = this.withAccount(words(command), "claude", "");
+      const unquoted = args.map((w) => w.replace(/^(['"])(.*)\1$/, "$2"));
+      if (ENGINES.some((engine) => this.engineOffset(engine, unquoted))) return true;
+      if (!prepared) return false;
+      // Reconstruct the old opaque wrapper invocation for comparison only. Never run these shell words.
+      const { lead } = this.roles(), claude = lead.engine === "claude";
+      const old = this.withAccount(words(this.engineBase(lead.engine, this)), lead.engine,
+        this.leadDir ? quote(lead.account) : "", true);
+      const parts = [...old.prefix, ...old.argv];
+      if (claude) parts.push("--settings", quote(JSON.stringify({
+        statusLine: { type: "command", command: "claudex-statusline", padding: 0, refreshInterval: 10 }
+      })));
+      if (lead.model) parts.push(claude ? "--model" : "-m", quote(lead.model));
+      if (lead.effort) parts.push(claude ? "--effort" : "-c", quote(claude ? lead.effort : `model_reasoning_effort="${lead.effort}"`));
+      const prompt = this.prompts?.[lead.engine];
+      if (prompt) parts.push(...(claude ? ["--append-system-prompt"] : []),
+        quote(prompt.replaceAll(modDir() + "/lead/", () => settingsDir() + "/lead/")));
+      return command === parts.join(" ");
+    } catch { return false; }
+  }
+  adoptLegacy(tab, all) {
+    const candidates = { lead: [], feed: [] };
+    let incomplete = !this.ready || this.loadingSettings; // A configured wrapper may still be loading.
+    for (const p of tab) {
+      if (p.tab !== this.live.bar.tab || !p.terminal || p.mod) continue;
+      const t = all.find((t) => t.address === p.terminal);
+      if (!t || (localTerminal(t) && !Number.isFinite(t.created_ms))) { incomplete = true; continue; }
+      if (!localTerminal(t)) continue;
+      const argv = Array.isArray(t.argv) ? t.argv : [];
+      if (Object.values(this.owned).some((id) => id?.pane === p.pane || id?.terminal === p.terminal
+        || (id?.marker && argv.includes(id.marker)))) continue;
+      const feed = p.name === FEED || p.name?.startsWith(`${FEED} · `)
+        || (argv.length === FEED_ARGV.length && FEED_ARGV.every((word, i) => argv[i] === word));
+      const slot = feed ? "feed" : "lead";
+      if (this.owned[slot] || (!feed && !this.legacyLead(argv))) continue;
+      candidates[slot].push({ tab: p.tab, pane: p.pane, terminal: p.terminal, created: t.created_ms, marker: null });
+    }
+    // A partial terminal snapshot cannot establish uniqueness. Retry on the next lookup.
+    const ambiguous = [];
+    let adopted = false;
+    for (const [slot, matches] of Object.entries(candidates)) {
+      if (matches.length > 1) {
+        ambiguous.push(`${slot} (${matches.map((p) => p.pane).join(", ")})`);
+      } else if (matches.length === 1 && !incomplete) {
+        this.owned[slot] = matches[0];
+        adopted = true;
+      }
+    }
+    if (adopted) localStorage.setItem("claudex.panes", JSON.stringify(this.owned));
+    if (this.legacyIssue && this.notice === this.legacyIssue) this.notice = null;
+    this.legacyIssue = ambiguous.length ? `Unverified panes. Ambiguous ${ambiguous.join(" and ")}.`
+      : incomplete ? "Unverified panes. Waiting for settings and terminal data." : null;
+    if (this.legacyIssue) this.notice = this.legacyIssue;
+  }
+  ownedPane(tab, slot) {
+    if (!this.owned || !tab.length || tab[0].tab !== this.live?.bar?.tab) return;
+    const all = terminals();
+    if (!this.owned[slot] && !this.building) this.adoptLegacy(tab, all);
+    const id = this.owned[slot];
+    if (!id || id.tab !== tab[0].tab) return;
+    const matches = tab.filter((p) => {
+      if (p.tab !== id.tab || !p.terminal || (id.pane && (p.pane !== id.pane || p.terminal !== id.terminal))) return false;
+      const t = all.find((t) => t.address === p.terminal);
+      return localTerminal(t) && (!id.pane || t.created_ms === id.created)
+        && (id.marker === null ? id.pane && Number.isFinite(id.created) : Array.isArray(t.argv) && t.argv.includes(id.marker));
+    });
+    if (matches.length !== 1) return;
+    const pane = matches[0];
+    if (!id.pane) {
+      // Only a split with our own marker can claim an id, even if a user split landed first.
+      Object.assign(id, { pane: pane.pane, terminal: pane.terminal,
+        created: all.find((t) => t.address === pane.terminal).created_ms });
+      localStorage.setItem("claudex.panes", JSON.stringify(this.owned));
+    }
+    return pane;
+  }
+  leadOf(tab) { return this.ownedPane(tab, "lead"); }
+  feedOf(tab) { return this.ownedPane(tab, "feed"); }
+  headOf(tab, slot) { return tab.find((p) => p.mod === MOD && (p.name === HEAD[slot] || OLD_HEAD[slot].includes(p.name))); }
+
+  // ── Devs of this project ──
+  devs(all) {
+    const f = this.project || this.sub?.mainPath || this.folder();
+    const ours = (t) => {
+      const proj = norm(t.labels?.[PROJECT]);
+      if (proj) return proj === f;
+      const cwd = norm(t.cwd || t.foreground?.cwd);
+      return cwd === f || cwd.startsWith(`${f}/`);
+    };
+    return all.filter((t) => t.labels?.[ROLE] === "dev" && localTerminal(t) && ours(t))
+      .sort((a, b) => (b.created_ms || 0) - (a.created_ms || 0));
+  }
+  // The header requests a pick. Only main changes the pane and publishes what it actually shows.
+  pickDev(terminal) {
+    setShared("claudex.pick", { space: this.space()?.id, terminal, at: Date.now() });
+  }
+  shownDev() {
+    const shown = live.get(this.space()?.id)?.shown;
+    return shown && this.inTab().some((p) => p.pane === shown.pane && p.terminal === shown.terminal)
+      ? shown.address : null;
+  }
+  chosen(devs) {
+    const attached = new Set(panes().map((p) => p.terminal));
+    const available = devs.filter((d) => !attached.has(d.address));
+    const req = shared("claudex.pick");
+    if (req?.at > this.pickAt) {
+      this.pickAt = req.at;
+      const here = !req.space || req.space === this.space()?.id;
+      if (here && (req.terminal === null || available.some((d) => d.address === req.terminal))) this.pick = req.terminal;
+    }
+    const picked = available.find((d) => d.address === this.pick);
+    if (!picked) this.pick = null;
+    return picked;
+  }
+
+  // Called on screen by the layout builder OR the regular timer. One action per tick, returning true when settled.
+  // The bottom pane's nearest vertical resize border is always the one shared with the dev header.
+  syncFeed(cx) {
+    const tab = this.inTab(), feed = this.feedOf(tab);
+    if (this.live.shown && this.live.shown.pane !== feed?.pane) {
+      this.feedPane = null;
+      delete this.live.shown;
+      redraw();
+    }
+    if (!feed || !this.onScreen() || !this.headOf(tab, "feed")) return true;
+    const devs = this.devs(terminals()), pick = this.chosen(devs), addr = pick?.address ?? null;
+    if (this.feedPane !== feed.pane) {
+      this.feedPane = feed.pane;
+      this.feedSize = null;
+      this.feedShows = undefined; // unknown after a rebuild or reload, null means the pane's own terminal
+    }
+    const born = this.devSet && devs.some((d) => !this.devSet.has(d.address));
+    if (!this.devSet || born) this.poll(cx, devs);
+    this.devSet = new Set(devs.map((d) => d.address));
+    // Detach before shrinking so a running dev never gets the minimum-size terminal. On open, size first.
+    if ((!addr || this.feedSize === "detail") && addr !== this.feedShows) {
+      const was = focused()?.pane;
+      run("terminal.show", addr ? { pane: feed.pane, terminal: addr } : { pane: feed.pane });
+      // Only undo a synchronous focus jump. After this callback a click is indistinguishable from a jump.
+      if (was && was !== feed.pane && focused()?.pane === feed.pane && this.inTab().some((p) => p.pane === was))
+        run("pane.focus", { pane: was });
+      this.feedShows = addr;
+      if (addr) this.live.shown = { pane: feed.pane, terminal: feed.terminal, address: addr };
+      else delete this.live.shown;
+      redraw();
+      return false;
+    }
+    if (!addr && this.feedSize !== "overview") {
+      // Minimum first, then lifted a little so its title bar doesn't sit on the window's bottom edge.
+      const lift = this.feedSize === "overview-minimum";
+      run("pane.resize", { pane: feed.pane, direction: lift ? "up" : "down", px: lift ? FEED_LIFT : 3000 });
+      this.feedSize = lift ? "overview" : "overview-minimum";
+      return false;
+    }
+    if (addr && this.feedSize !== "detail") {
+      const reset = this.feedSize !== "header-minimum";
+      // The usual HDR above the minimum fits one session. Leave the fixed team banner above it, too.
+      run("pane.resize", { pane: feed.pane, direction: reset ? "up" : "down", px: reset ? 3000 : Math.round(HDR + this.teamHeight()) });
+      this.feedSize = reset ? "header-minimum" : "detail";
+      return false;
+    }
+    const name = pick ? `${FEED} · ${cut(devLabel(pick), 60)}` : FEED;
+    if (feed.name !== name) run("pane.rename", { pane: feed.pane, name });
+    return true;
+  }
+
+  // One claudex-status call for the lead and all live project devs, including those in the overview.
+  poll(cx, devs = this.devs(terminals())) {
+    if (this.polling) return;
+    const lead = this.leadOf(this.inTab());
+    const addrs = [lead?.terminal, ...devs.map((d) => d.address)].filter(Boolean);
+    const dev = this.ready && !this.settingsError ? this.roles().dev : null;
+    this.polling = true;
+    cx.spawn(async (cx) => {
+      try {
+        // The dev role's banner shows even with no dev running: its account and that account's last known usage.
+        const ask = async (args) => {
+          const r = await tool("claudex-status", args, 5000);
+          if (r.code !== 0 || !r.stdout) throw new Error();
+          return JSON.parse(r.stdout);
+        };
+        let dir = tilde(dev?.account);
+        if (dir && dir !== "default" && (await exec("test", ["-d", dir], { timeout: 1000 })).code !== 0) dir = "";
+        const [got, profile] = await Promise.all([addrs.length ? ask(addrs) : {},
+          dev ? ask(["--profile", dev.engine, ...(dir && dir !== "default" ? ["--account", dir] : [])]) : null]);
+        if (got === null) throw new Error("claudex-status failed");
+        if (live.get(this.spaceId) !== this.live || this.leadOf(this.inTab())?.terminal !== lead?.terminal) return;
+        this.live.batch = { lead: lead?.terminal, status: got, profile, account: dev?.account };
+        redraw();
+        this.statusMissing = false;
+      } catch { this.statusMissing = true; }
+      finally { this.polling = false; }
+      cx.notify();
+    });
+  }
+  statusOf(addr) {
+    const s = live.get(this.space()?.id)?.batch;
+    return addr ? s?.status?.[addr] || null : null;
+  }
+
+  // ── Lead control: start, restart on its session with the saved settings, swap roles ──
+  deliverTickets(cx) {
+    // Only what the user did in this Herdr reaches the lead: claudex-ticket matches its private queue (outside the
+    // checkout) against tickets.json, so a file that arrives with a pending notify_lead is never sent.
+    const idleLead = () => {
+      const lead = this.leadOf(this.inTab()), addr = lead?.terminal;
+      const term = addr && terminals().find((t) => t.address === addr);
+      const state = stateOf(term);
+      if (this.ticketLead !== addr) {
+        this.ticketLead = addr;
+        this.ticketIdleSince = null;
+        this.ticketSent = null;
+      }
+      // The last message is handled once its turn shows: working seen, the terminal's turn counter moved
+      // (a short turn can fall between two samples), or 30 s later at most.
+      const sent = this.ticketSent;
+      if (sent && (state === "working" || (sent.turn != null && term?.turn !== sent.turn) || Date.now() - sent.at > 30000))
+        this.ticketSent = null;
+      // Observed idle (or done) only: blocked, working or unknown restarts the 1.5 s wait.
+      if ((state !== "idle" && state !== "done") || !engineIn(lead) || this.ticketSent
+        || !this.ready || this.building || this.launching || this.restarting || this.restartPending || !this.onScreen()) {
+        this.ticketIdleSince = null;
+        return null;
+      }
+      this.ticketIdleSince ??= Date.now();
+      return Date.now() - this.ticketIdleSince >= 1500 ? addr : null;
+    };
+    const terminal = idleLead();
+    if (!terminal || this.deliveringTickets) return;
+    this.deliveringTickets = true;
+    cx.spawn(async () => {
+      try {
+        const folder = this.folder(), queue = `${appHome()}/data/claudex/ticket-queue.json`;
+        const cli = (args) => exec("python3", [`${appHome()}/mods/claudex/bin/claudex-ticket`, ...args,
+          "--root", folder, "--queue", queue], { timeout: 15000 }).catch(() => null);
+        // Ask the CLI only when the queue holds something it has not already answered for this folder.
+        const queued = await readTextFile(queue).catch(() => undefined);
+        if (queued === null || (typeof queued === "string" && !/"events":\s*\[\s*\{/.test(queued))) return;
+        // A failed answer is asked again after 10 s, not every tick.
+        const key = `${folder}\n${queued}`, last = this.ticketNothing;
+        if (queued !== undefined && last?.key === key && (last.ok || Date.now() - last.at < 10000)) return;
+        const got = await cli(["next"]);
+        const next = got?.code === 0 ? JSON.parse(got.stdout || "null") : null;
+        if (!next) { this.ticketNothing = { key, ok: got?.code === 0, at: Date.now() }; return; }
+        if (idleLead() !== terminal || this.folder() !== folder) return;
+        const { id, kind, assignee, revision, outcome } = next;
+        if (!/^T-\d+$/.test(id) || !["lead", "dev", "user"].includes(assignee) || !Number.isSafeInteger(revision)) return;
+        const title = cut(String(next.title).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " "), 120);
+        // Tell the lead only what really happened to the dev.
+        const dev = {
+          interrupted: "Its dev was interrupted",
+          "not-working": "Its dev was not working, so it was not interrupted",
+          "not-running": "No running dev was found for it",
+          unverified: "Its dev's terminal could not be verified, so nothing was interrupted",
+          failed: "Claudex could not interrupt its dev, which may still be working: tell the user",
+        }[outcome] || "Its dev was not interrupted";
+        const message = {
+          now: `Claudex: the user forced ${id} now: "${title}". Do it before anything else (claudex-ticket show ${id}).`,
+          pause: `Claudex: the user paused ${id}: "${title}". ${dev}; leave the ticket and its dev alone until it is resumed.`,
+          close: `Claudex: the user closed ${id}: "${title}". Stop working on it: stop its dev, remove its worktree once its work is merged; ask the user before dropping unmerged work.`,
+          resume: `Claudex: the user resumed ${id}: "${title}". Continue it (claudex-ticket show ${id}); its dev keeps its context.`,
+          reopen: `Claudex: the user reopened ${id}: "${title}". Pick it up again (claudex-ticket show ${id}).`,
+          new: `Claudex: the user added ${id}: "${title}" (assignee ${assignee}). Pick it up (claudex-ticket show ${id}).`,
+        }[kind];
+        if (!message) return;
+        // Keep observing turns even while hc send waits for the engine to start working.
+        this.ticketSent = { at: Date.now(), turn: terminals().find((t) => t.address === terminal)?.turn ?? null };
+        const sent = await hc(["send", terminal, message]).catch(() => null);
+        if (sent?.code !== 0) { this.ticketSent = null; return; }
+        // Acknowledge exactly this revision: a newer notification, even of the same kind, stays pending.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if ((await cli(["ack", id, "--kind", kind, "--revision", String(revision)]))?.code === 0) return;
+        }
+      } catch {} finally { this.deliveringTickets = false; }
+    });
+  }
+
+  leadSummary(lead) {
+    const mode = this.modeChoices(lead.engine).find((m) => m.value === lead.mode);
+    return `${ENGINE_NAME[lead.engine]} · account ${this.leadLabel} · ${mode.label} · model ${lead.model || "default"}`;
+  }
+  leadShell(pane) {
+    if (pane?.program?.shell !== true) return false;
+    const term = terminals().find((t) => t.address === pane.terminal);
+    return localTerminal(term) && (!term.program || term.program.shell === true);
+  }
+  async interactiveLeadShell(target) {
+    if (!this.leadShell(this.currentLead(target))) return false;
+    try {
+      const r = await exec("hc", ["get", target.terminal, "--json"], { timeout: 500 });
+      if (r.code !== 0) return false;
+      const term = JSON.parse(r.stdout);
+      if (!localTerminal(term) || term.address !== target.terminal || !Number.isFinite(target.created)
+          || term.created_ms !== target.created || term.status !== null
+          || !Number.isSafeInteger(term.pid) || term.pid <= 0
+          || term.foreground?.pid !== term.pid) return false;
+      // On first launch bash -c execs the interactive shell in place. Even the PID can stay the same.
+      const argv = term.foreground.argv;
+      return Array.isArray(argv) && argv.length === 2 && typeof argv[0] === "string" && argv[1] === "-i"
+        && ["bash", this.leadShellName].includes(base(argv[0]))
+        && this.leadShell(this.currentLead(target));
+    } catch { return false; }
+  }
+  startLead(cx) {
+    const l = this.leadOf(this.inTab());
+    if (!l) { this.ensure(true, cx); return; }
+    const shell = this.leadShell(l);
+    if (shell && !this.restarting && !this.launching) {
+      const target = this.owned.lead;
+      this.launching = true;
+      cx.spawn(async (cx) => {
+        try {
+          if (await this.loadSettings()) await this.launchLead(target, null, cx);
+        } finally { this.launching = false; cx.notify(); }
+      });
+    } else if (!engineIn(l) && !shell) {
+      this.notice = "Return to the lead shell before using Start lead.";
+      cx.notify();
+    }
+    run("pane.focus", { pane: l.pane });
+  }
+  async launchLead(target, resume, cx) {
+    const prepared = this.leadBase;
+    if (this.settingsError || this.loadingSettings || !prepared || !this.leadShell(this.currentLead(target))) {
+      this.notice = "Could not verify the lead shell and settings. Try Start lead.";
+      return;
+    }
+    const terminal = target.terminal;
+    let dir, failure = "Could not send the lead command. Try Start lead.";
+    try {
+      // Only a one-use path crosses the interactive shell. Never paste prompts or secrets into history.
+      const tmp = await exec("mktemp", ["-d", "/tmp/claudex.XXXXXXXXXX"]);
+      if (tmp.code !== 0 || !/^\/tmp\/claudex\.[a-zA-Z0-9]{10}$/.test(tmp.stdout.trim())) throw new Error();
+      dir = tmp.stdout.trim();
+      const path = `${dir}/lead`;
+      const script = `rm -f -- ${path} && rmdir -- ${dir} || exit 1\n${this.leadArgv(resume, false)[2]}\n`;
+      await writeTextFile(path, script, null);
+      if (await this.interactiveLeadShell(target) && !this.settingsError && !this.loadingSettings && prepared === this.leadBase) {
+        const r = await hc(["send", terminal, `bash -c '[[ -O ${dir} && ! -L ${dir} ]] && source ${path}'`]);
+        if (r.code === 0) {
+          // hc confirms delivery to the terminal. The script removes its directory as its first action.
+          failure = "The lead did not start. Use Start lead.";
+          const deadline = Date.now() + 5000;
+          while (true) {
+            if ((await exec("test", ["!", "-e", dir], { timeout: 500 })).code === 0) return;
+            if (Date.now() >= deadline) break;
+            await cx.sleep(200);
+          }
+        }
+      } else failure = "Could not verify the lead shell and settings. Try Start lead.";
+    } catch {}
+    if (dir) await exec("bash", ["-c", '[[ -O "$1" && ! -L "$1" ]] && rm -f -- "$1/lead" && rmdir -- "$1"', "--", dir]).catch(() => {});
+    this.notice = failure;
+  }
+  async leadSession(terminal, roles) {
+    // The header can still describe a previous process in this same pane. Sample before quitting.
+    try {
+      const r = await tool("claudex-status", [terminal], 1200);
+      if (r.code !== 0) return null;
+      const st = JSON.parse(r.stdout)[terminal], engine = roles.lead.engine;
+      if (st?.engine !== engine || !st.session_id || !st.account?.dir) return null;
+      const dir = this.leadDir || `${home()}/.${engine}`;
+      // test -ef follows symlinks, including a symlinked default folder.
+      const same = await exec("test", [dir, "-ef", st.account.dir], { timeout: 500 });
+      return same.code === 0 ? st.session_id : null;
+    } catch { return null; }
+  }
+  currentLead(target) {
+    if (!target || target !== this.owned.lead || this.building || !this.onScreen()) return;
+    return this.leadOf(this.inTab());
+  }
+  restartLead(cx, why) {
+    const target = this.owned.lead, pane = this.currentLead(target);
+    if (!pane || (!engineIn(pane) && !((this.restarting?.stopping || this.launching) && this.leadShell(pane)))) return false;
+    // One owned terminal per main copy. Keep its newest request separate from the one in progress.
+    this.restartPending = { target, why };
+    this.notice = "Restart queued. Waiting for the lead to be idle.";
+    cx.notify();
+    return true;
+  }
+  restartIdle(req) {
+    const pane = this.currentLead(req.target), engine = engineIn(pane);
+    const term = engine && terminals().find((t) => t.address === pane.terminal && localTerminal(t));
+    if (!term || term.program?.shell || !["idle", "done"].includes(stateOf(term))) {
+      req.since = null;
+      return false;
+    }
+    const now = Date.now(), turn = term.turn, pid = term.foreground?.pid;
+    if (req.engine !== engine || req.turn !== turn || req.pid !== pid || now - req.last > 1000) req.since = null;
+    req.since ??= now;
+    Object.assign(req, { engine, turn, pid, last: now });
+    return now - req.since >= 1500;
+  }
+  checkRestart(cx) {
+    // Keep sampling through async settings and session lookup. A blocked interval invalidates the sample.
+    if (this.restarting) {
+      if (!this.restarting.stopping) this.restartIdle(this.restarting);
+      return;
+    }
+    const req = this.restartPending;
+    if (!req || this.launching) return;
+    const attached = () => {
+      const id = req.target;
+      if (id !== this.owned.lead || !this.inTab().some((p) => p.pane === id.pane && p.terminal === id.terminal)) return false;
+      const term = terminals().find((t) => t.address === id.terminal);
+      return !term || (term.created_ms === id.created && localTerminal(term));
+    };
+    if (!attached()) {
+      this.restartPending = null;
+      this.notice = "Restart cancelled. The lead terminal changed.";
+      cx.notify();
+      return;
+    }
+    if (!this.restartIdle(req)) return;
+    this.restartPending = null;
+    this.restarting = req;
+    const { target, engine, since } = req;
+    const valid = () => {
+      if (req.since != null && req.since === since && this.restartIdle(req)) return true;
+      if (!this.restartPending && attached()) this.restartPending = { target, why: req.why };
+      return false;
+    };
+    cx.spawn(async (cx) => {
+      try {
+        if (await this.loadSettings() === false || !valid()) return;
+        const roles = this.roles(), prepared = this.leadBase;
+        const resume = engine === roles.lead.engine ? await this.leadSession(target.terminal, roles) : null;
+        if (!valid() || this.settingsError || this.loadingSettings || !prepared || prepared !== this.leadBase) return;
+        req.stopping = true;
+        this.notice = `${req.why}. Restarting the lead…`;
+        cx.notify();
+        // One interrupt only. Never retry against a process that may have replaced the idle CLI.
+        const result = await hc(["keys", target.terminal, "ctrl+c", "ctrl+c"]);
+        if (result.code !== 0) throw new Error("interrupt failed");
+        const deadline = Date.now() + 10000;
+        let ready = 0;
+        while (Date.now() < deadline) {
+          if (!this.currentLead(target)) { this.notice = "Restart stopped. Check the lead terminal before using Start lead."; return; }
+          ready = await this.interactiveLeadShell(target) ? ready + 1 : 0;
+          if (Date.now() >= deadline) break;
+          if (ready === 2) {
+            if (this.settingsError || this.loadingSettings || prepared !== this.leadBase) {
+              this.notice = "Settings changed during restart. Use Start lead.";
+              return;
+            }
+            if (!this.restartPending) this.notice = null;
+            await this.launchLead(target, resume, cx);
+            return;
+          }
+          await cx.sleep(75);
+        }
+        this.notice = "The lead did not return to its shell. Quit it, then use Start lead.";
+      } catch { this.notice = "Could not restart the lead. Check its terminal."; }
+      finally { this.restarting = null; cx.notify(); }
+    });
+  }
+  swapRoles(cx) {
+    if (!this.swapArmed || Date.now() - this.swapArmed > 4000) { this.swapArmed = Date.now(); cx.notify(); return; }
+    this.swapArmed = 0;
+    if (this.settingsError || this.restarting || this.loadingSettings) return;
+    const original = this.roles();
+    cx.spawn(async (cx) => {
+      try { await this.saveRoles({ lead: original.dev, dev: original.lead }, original); }
+      catch (e) { this.notice = e.message; cx.notify(); return; }
+      this.restartLead(cx, "Roles swapped");
+    });
+  }
+  openSettings() {
+    const s = this.space();
+    openOverlay({ mod: MOD, kind: "dialog", width: 0.72, height: 0.86, props: { part: "settings", space: s?.id, folder: this.folder() } });
+  }
+
+  // ── Layout ──
+  ensure(force, cx) {
+    const me = this.mine();
+    if (!me || this.building || this.restarting || this.launching) return;
+    const t = () => this.inTab();
+    const lead = () => this.leadOf(t()), feed = () => this.feedOf(t()), head = (slot) => this.headOf(t(), slot);
+    const files = () => this.filesOf(t()), want = this.filesWanted();
+    const firstLayout = t().length === 1;
+    // Allow time for the terminal list to catch up with restored panes. An older layout may have
+    // unmarked sessions. Automatic repair must not start a second lead next to one of those.
+    const missing = ["lead", "feed"].filter((slot) => !this.ownedPane(t(), slot));
+    const waiting = !force && missing.some((slot) => {
+      const id = this.owned[slot];
+      if (id?.tab === me.tab) return !id.pane || t().some((p) => p.pane === id.pane);
+      return head(slot) && t().some((p) => p.terminal);
+    });
+    if (this.legacyIssue || waiting) {
+      this.notice = this.legacyIssue || unverified;
+      cx.notify();
+      return;
+    }
+    if (this.notice === unverified) this.notice = null;
+    if (lead() && feed() && head("lead") && head("feed") && Boolean(files()) === want && localStorage.getItem("claudex.layout") === LAYOUT && !force) return;
+    const steps = [];
+    const P = props() || {};
+    this.filesBirth = null; this.filesSeen = null; // a build's own pane changes are not a manual close
+    if (!want && files()) steps.push(() => { const f = files(); if (f) run("pane.close", { pane: f.pane }); }, () => !files());
+    const split = (slot, anchor, direction) => {
+      steps.push(() => {
+        const pane = anchor(), marker = `claudex-${slot}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const argv = slot === "lead" ? this.leadArgv() : FEED_ARGV;
+        // bash -c takes the following argument as $0. It survives in the core's original argv.
+        this.owned[slot] = { tab: me.tab, marker };
+        localStorage.setItem("claudex.panes", JSON.stringify(this.owned));
+        run("pane.split", { direction, pane: pane.pane, argv: [...argv, marker] });
+      }, () => {
+        const fresh = this.ownedPane(t(), slot);
+        if (!fresh) return false;
+        if (slot === "feed") run("pane.rename", { pane: fresh.pane, name: FEED });
+        return true;
+      });
+    };
+    if (!lead()) {
+      if (head("lead")) split("lead", () => head("lead"), "down");
+      else if (feed()) {
+        split("lead", feed, "right");
+        steps.push(() => run("pane.swap", { pane: lead().pane, target: feed().pane }), null);
+      } else split("lead", () => me, "down");
+    }
+    if (!feed()) {
+      if (head("feed")) split("feed", () => head("feed"), "down");
+      else split("feed", lead, "right");
+    }
+    // Files column, right of the feed and full height under the bar: the dev header goes first (re-made below).
+    const dropFeedHead = want && !files() && Boolean(head("feed"));
+    if (want && !files()) {
+      if (dropFeedHead) steps.push(() => { const h = head("feed"); if (h) run("pane.close", { pane: h.pane }); }, () => !head("feed"));
+      steps.push(() => {
+        this.filesBirth = new Set(t().map((p) => p.pane));
+        run("pane.split", { direction: "right", pane: feed().pane, mod: MOD, props: { space: P.space, folder: this.folder(), part: "files" } });
+      }, () => {
+        const fresh = t().find((p) => p.mod === MOD && !this.filesBirth?.has(p.pane));
+        if (!fresh) return false;
+        run("pane.rename", { pane: fresh.pane, name: FILES_NAME });
+        this.filesBirth = null;
+        return true;
+      });
+    }
+    // Headers: split below their pane, named at once, then swapped above it.
+    for (const slot of ["lead", "feed"]) {
+      if (head(slot) && !(slot === "feed" && dropFeedHead)) continue;
+      const under = slot === "lead" ? lead : feed;
+      steps.push(() => {
+        this.headBirth = new Set(t().map((p) => p.pane));
+        run("pane.split", { direction: "down", pane: under().pane, mod: MOD, props: { space: P.space, folder: this.folder(), part: "head", slot } });
+      }, () => {
+        const fresh = t().find((p) => p.mod === MOD && !this.headBirth?.has(p.pane));
+        if (!fresh) return false;
+        run("pane.rename", { pane: fresh.pane, name: HEAD[slot] });
+        this.headBirth = null;
+        this.swapping = fresh.pane;
+        return true;
+      }, () => run("pane.swap", { pane: this.swapping, target: under().pane }), null);
+    }
+    steps.push("shown",
+      () => { if (this.mine()?.zoomed) run("pane.zoom", { pane: me.pane }); }, null,
+      () => run("pane.resize", { pane: me.pane, direction: "up", px: 3000 }), null,
+      () => run("pane.resize", { pane: me.pane, direction: "down", px: BAR }), null,
+      () => run("pane.resize", { pane: lead().pane, direction: "up", px: 3000 }), null,
+      () => run("pane.resize", { pane: lead().pane, direction: "down", px: HDR }), null,
+      // Files: its only vertical border is its left one (never resize it vertically: its top border is the bar's).
+      ...(want ? [() => { const f = files(); if (f) run("pane.resize", { pane: f.pane, direction: "right", px: 3000 }); }, null,
+        () => { const f = files(); if (f) run("pane.resize", { pane: f.pane, direction: "left", px: FILES_W }); }, null] : []),
+      () => { this.feedPane = null; }, (cx) => this.syncFeed(cx),
+      (cx) => this.balance(cx), () => !this.balancing,
+      () => {
+        localStorage.setItem("claudex.layout", LAYOUT);
+        const l = lead(), current = focused()?.pane;
+        if (firstLayout && l && t().some((p) => p.pane === current && p.mod === MOD)) run("pane.focus", { pane: l.pane });
+      }, null);
+    const d = this.building = { at: Date.now(), i: 0, waiting: 0, n: steps.length, shownAt: steps.indexOf("shown") };
+    this.publishBuild(d, cx);
+    const task = cx.timer.every(150, (cx) => {
+      if (Date.now() - d.at > 60000 || !panes().some((p) => p.pane === me.pane) || d.i >= steps.length) {
+        this.building = null; this.headBirth = null; this.filesBirth = null; task.cancel();
+        this.closeLoader();
+        cx.notify(); return;
+      }
+      // Pause even between a split and its rename. Keep the timeout budget for visible work.
+      if (!this.onScreen()) {
+        const now = Date.now();
+        d.at += now - d.tick;
+        d.tick = now;
+        d.since = null;
+        return;
+      }
+      this.publishBuild(d, cx);
+      const st = steps[d.i];
+      if (st === "shown") {
+        if (!this.onScreen()) { d.since = null; d.at = Date.now(); return; }
+        d.since ??= Date.now();
+        if (Date.now() - d.since >= 600) d.i++;
+        return;
+      }
+      if (typeof st === "function" && !d.waiting) { st(cx); d.waiting = Date.now(); return; }
+      const until = steps[d.i + 1];
+      if (until === null ? Date.now() - d.waiting >= 400 : until(cx)) { d.i += 2; d.waiting = 0; }
+    });
+    this.openLoader(task, cx);
+  }
+  // Progress belongs to the bar. No overlay or shared writes (which redraw every mod).
+  buildKey() { return `claudex.build.${this.space()?.id}`; }
+  openLoader(task, cx) {
+    // A thrown pane command can stop the build timer before its own timeout runs.
+    this.loaderWatch = cx.timer.every(LOADER_STALE, (cx) => {
+      if (!task.is_done()) return;
+      this.closeLoader();
+      this.building = this.headBirth = this.filesBirth = null;
+      cx.notify();
+    });
+  }
+  closeLoader() {
+    this.loaderWatch?.cancel();
+    this.loaderWatch = null;
+  }
+  publishBuild(d, cx) {
+    d.tick = Date.now();
+    const phase = d.i < d.shownAt ? "Creating panes" : this.balancing ? "Balancing columns" : "Sizing panes";
+    const expired = d.tick - d.at >= LOADER_MAX;
+    if (d.progress === d.i && d.phase === phase && d.expired === expired) return;
+    d.progress = d.i;
+    d.phase = phase;
+    d.expired = expired;
+    cx.notify();
+  }
+  // A hot reload may still deliver the former loader overlay's props.
+  initLoader(cx) {
+    cx.timer.after(0, () => { const id = props()?.overlay; if (id) closeOverlay(id); });
+  }
+  // Before the first build only. A timeout must leave Layout reachable, even in a lone bar.
+  barAlone() {
+    return !this.builtAt && Boolean(this.mine()) && this.inTab().length <= 1;
+  }
+  renderLoader(t) {
+    const d = this.building;
+    const compact = this.compactLoader;
+    const w = compact ? 120 : 240;
+    const track = div().relative().overflow_hidden().flex_none().w(w).h(5).rounded(3).bg(t.selected)
+      .child(d
+        ? div().h_full().rounded(3).w(Math.max(5, Math.round(w * d.progress / d.n))).bg(t.accent)
+        : div().absolute().top(0).h_full().w(48).rounded(3).bg(t.accent).loop("left", { from: -48, to: w, period: 1600 }));
+    return (compact ? h_flex() : v_flex()).id(this.buildKey()).size_full().overflow_hidden()
+      .items_center().justify_center().gap(10).bg(t.background).text_color(t.foreground)
+      .on_size_change((size, cx) => {
+        const small = size.height < 140;
+        if (small !== this.compactLoader) { this.compactLoader = small; cx.notify(); }
+      })
+      .child(image("mods/claudex/claudex.svg").size(compact ? 16 : 40).flex_none())
+      .child(div().text_size(compact ? 13 : 15).font_semibold().child(compact ? "Claudex" : "Setting up Claudex…"))
+      .child(div().text_size(12).text_color(t.dim).child(d ? `${d.phase}…` : "Starting…"))
+      .child(track);
+  }
+  // Lead | feed at equal widths, measured in columns (hc get); only the lead's right border moves.
+  balance(cx) {
+    this.balancing = true;
+    cx.spawn(async (cx) => {
+      const cols = async (addr) => {
+        if (!addr) return 0;
+        try {
+          const r = await exec("hc", ["get", addr, "--json"], { timeout: 3000 });
+          if (!this.onScreen()) return 0;
+          return JSON.parse(r.stdout || "{}").cols || 0;
+        } catch { return 0; }
+      };
+      try {
+        let perCol = 8, last = null;
+        for (let i = 0; i < 5; i++) {
+          await cx.sleep(450);
+          if (!this.onScreen()) break;
+          const tab = this.inTab(), c = this.leadOf(tab), s = this.feedOf(tab);
+          if (!c || !s) break;
+          const [cc, sc] = await Promise.all([cols(c.terminal), cols(this.feedShows || s.terminal)]);
+          if (!this.onScreen() || !cc || !sc || this.leadOf(this.inTab())?.terminal !== c.terminal) break;
+          if (last && cc !== last.cc) perCol = Math.min(20, Math.max(4, last.px / Math.abs(cc - last.cc)));
+          const diff = sc - cc;
+          if (Math.abs(diff) <= 2) break;
+          const px = Math.round((Math.abs(diff) / 2) * perCol);
+          run("pane.resize", { pane: c.pane, direction: diff > 0 ? "right" : "left", px });
+          last = { cc, px };
+        }
+      } finally {
+        this.balancing = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // ── Files column: shown unless hidden for this project (localStorage "claudex.files", shared by every tab) ──
+  filesWanted() {
+    try { return (JSON.parse(localStorage.getItem("claudex.files") || "{}") || {})[this.folder()] !== false; } catch { return true; }
+  }
+  setFilesWanted(v) {
+    let all = {};
+    try { all = JSON.parse(localStorage.getItem("claudex.files") || "{}") || {}; } catch {}
+    if (v) delete all[this.folder()]; else all[this.folder()] = false;
+    localStorage.setItem("claudex.files", JSON.stringify(all));
+  }
+  filesOf(tab) { return tab.find(isFiles); }
+  toggleFiles(cx) {
+    this.setFilesWanted(!this.filesWanted());
+    if (!this.building) { this.builtAt = Date.now(); this.ensure(true, cx); } // else the 1500 ms check picks it up
+    cx.notify();
+  }
+
+  // ── Drawing ──
+  btn(t, id, label, tip, action, hot) {
+    return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(6).cursor_pointer().text_size(12)
+      .border_1().border_color(hot ? t.ansi3 : t.border).text_color(hot ? t.ansi3 : t.foreground).hover((s) => s.bg(t.hover)).tooltip(tip)
+      .on_click((_e, cx) => action(cx)).child(label);
+  }
+  pill(t, label, color, tip) {
+    return h_flex().min_w(40).px(6).h(18).items_center().rounded(5).text_size(11).border_1().border_color(color || t.border)
+      .text_color(color || t.dim).when(Boolean(tip), (el) => el.tooltip(tip))
+      .child(div().min_w(0).truncate().child(label));
+  }
+  meter(t, pct) {
+    const p = Math.max(0, Math.min(100, pct || 0)), color = p > 85 ? t.ansi1 : p > 60 ? t.ansi3 : t.ansi2;
+    return div().flex_none().w(46).h(6).rounded(3).bg(t.selected).child(div().h_full().rounded(3).w(Math.max(2, Math.round(46 * p / 100))).bg(color));
+  }
+  engineBadge(t, engine) {
+    return div().flex_none().px(6).h(18).flex().items_center().rounded(5).text_size(11).font_semibold()
+      .bg(ENGINE_TINT[engine] || t.foreground).text_color(ENGINE_TINT[engine] ? BADGE_INK : t.background)
+      .child(ENGINE_NAME[engine] || "?");
+  }
+
+  // ── Per-engine terms (also used by Settings) ──
+  modeChoices(engine) {
+    return engine === "codex"
+      ? [{ value: "yolo", label: "Full access", tip: "--dangerously-bypass-approvals-and-sandbox: no approvals, no sandbox" },
+        { value: "safe", label: "Default approvals", tip: "Codex's approvals and sandbox from its own config" }]
+      : [{ value: "yolo", label: "Bypass permissions", tip: "--dangerously-skip-permissions: Claude Code acts without asking" },
+        { value: "safe", label: "Default permissions", tip: "Claude Code asks before edits and commands" }];
+  }
+  termsFor(engine) {
+    return engine === "codex" ? { effort: "Reasoning", mode: "Approvals" } : { effort: "Effort", mode: "Permissions" };
+  }
+  efforts(engine) {
+    return engine === "codex" ? ["", "low", "medium", "high", "xhigh"] : ["", "low", "medium", "high", "xhigh", "max"];
+  }
+  // How the session asks before acting: Claude's permission mode, Codex's access preset; else the mode Claudex set.
+  accessOf(st) {
+    if (st.engine === "codex") {
+      if (st.approval || st.sandbox) return codexAccess(st.approval, st.sandbox);
+      const m = this.modeChoices("codex").find((c) => c.value === st.mode);
+      return m ? { label: m.label, tip: m.tip, danger: st.mode === "yolo" } : null;
+    }
+    if (st.permission_mode) return claudePermission(st.permission_mode);
+    const m = this.modeChoices("claude").find((c) => c.value === st.mode);
+    return m ? { label: m.label, tip: m.tip, danger: st.mode === "yolo" } : null;
+  }
+  limitChip(t, l) {
+    const reset = fmtReset(l.resets_at), used = Math.max(0, Math.min(1, l.percent / 100));
+    const color = limitColor(t.background, used);
+    const track = div().flex_none().w(38).h(7).rounded(3).bg(color + "32");
+    if (used < 1) track.child(div().h_full().rounded(3).w(Math.max(2, 38 * (1 - used))).bg(color));
+    return h_flex().flex_none().items_center().gap(4).text_color(t.dim)
+      .tooltip(`${limitTip(l.label)} · ${l.percent}% used${reset ? ` · resets ${reset}` : ""}`)
+      .child(l.label).child(track);
+  }
+  skillPill(t, skill, working) {
+    // Highlighted: the skill in use is what tells you how the session is working right now; a gear turns while it does.
+    const c = t.ansi5 || t.accent;
+    const pill = h_flex().min_w(40).px(6).gap(4).h(18).items_center().rounded(5).text_size(11).font_semibold()
+      .border_1().border_color(c).text_color(c).tooltip(working ? "Skill in use (the last one loaded) · working" : "Skill in use (the last one loaded)")
+      .when(working, (el) => el.child(svg("mods/claudex/gear.svg").size(11).flex_none().text_color(c).spin(1800)))
+      .child(div().min_w(0).truncate().child(`skill: ${cut(skill, 24)}`));
+    return /^#[0-9a-fA-F]{6}$/.test(c || "") ? pill.bg(c + "26") : pill;
+  }
+  accountPill(t, acc) {
+    const tip = `${acc.dir}${acc.default ? " (default)" : ""}`;
+    return this.pill(t, acc.label, t.accent, tip).min_w(52).max_w(210);
+  }
+  placeLabel(t, place) {
+    const { cwd, root, repo_name, branch, worktree } = place;
+    const label = repo_name ? [repo_name, branch].filter(Boolean).join(" · ") : base(cwd);
+    const tip = root && cwd && root !== cwd ? `${root}\n${cwd}` : root || cwd;
+    return h_flex().min_w(0).overflow_hidden().items_center().gap(4).text_size(11.5).text_color(t.dim).tooltip(tip)
+      .child(div().min_w(0).truncate().text_ellipsis_middle().child(label))
+      .when(Boolean(worktree), (el) => el.child(div().flex_none().text_size(10).px(4).rounded(4).bg(t.selected).child("worktree")));
+  }
+
+  render() {
+    const t = theme();
+    if (this.unavailable) return h_flex().size_full().px(12).items_center().bg(t.background)
+      .text_color(t.ansi3).text_size(12).child(this.unavailable);
+    if (this.part === "launcher") {
+      return h_flex().size_full().px(12).items_center().bg(t.background).text_color(t.dim).text_size(12)
+        .child(this.lost ? "Claudex: open it from the palette or the New tab menu while a space is shown." : "Opening Claudex…");
+    }
+    if (this.part === "head") return this.renderHead(t);
+    if (this.sub) return this.sub.render(t);
+    if (this.part === "settings") return this.renderSettings(t);
+    if (this.part === "loader") return div();
+    return this.renderBar(t);
+  }
+
+  renderBar(t) {
+    if (this.building ? !this.building.expired : this.barAlone()) return this.renderLoader(t);
+    // No bottom border: Herdr's pane divider is already the line under the bar (two lines 2 px apart otherwise).
+    const root = h_flex().id("claudex-bar").size_full().px(12).gap(8).items_center().bg(t.background).text_color(t.foreground);
+    const all = terminals(), devs = this.devs(all), tab = this.inTab(), lead = this.leadOf(tab);
+    const roles = this.ready && !this.settingsError ? this.roles() : null;
+    const title = h_flex().id("claudex-title").gap(7).items_center().flex_none()
+      .child(image("mods/claudex/claudex.svg").size(16).flex_none())
+      .child(div().text_size(13.5).font_semibold().child("Claudex"));
+    const install = this.install;
+    if (install?.version) {
+      const { version, commit, dirty, mode } = install;
+      const date = commitDate(install.commit_date);
+      const text = `v${version}${commit ? ` · ${commit}` : ""}${dirty ? "*" : ""}`;
+      const tip = [`Claudex ${version}`, commit && `commit ${commit}${date ? ` (${date})` : ""}`, mode && `${mode} install`];
+      title.child(div().text_size(10.5).text_color(t.dim).tooltip(tip.filter(Boolean).join(" · ")).child(text));
+    }
+    const issue = this.settingsError || this.toolError || (this.statusMissing && `Cannot run claudex-status. Check python3 and ${toolPath("claudex-status")}`);
+    const notice = issue || this.notice;
+    const roleText = roles ? `${ENGINE_NAME[roles.lead.engine]} leads · ${ENGINE_NAME[roles.dev.engine]} devs` : "";
+    return root
+      .child(title)
+      .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(base(this.folder())))
+      .when(Boolean(roleText), (el) => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`· ${roleText}`)))
+      .child(div().flex_1())
+      .when(Boolean(notice), (el) => el.child(div().id("claudex-notice").max_w(380).truncate().text_size(11.5).text_color(issue ? t.ansi1 : t.ansi3).tooltip(notice)
+        .cursor_pointer().on_click((_e, cx) => { this.notice = null; cx.notify(); }).child(notice)))
+      .when(Boolean(this.building), (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Setting up…")))
+      .child(div().text_size(11.5).text_color(t.dim).child(devCounts(devs)))
+      .when(Boolean(lead?.program?.shell), (el) => el.child(this.btn(t, "claudex-start", "Start lead",
+        roles ? this.leadSummary(roles.lead) : "Reload settings and try again", (cx) => this.startLead(cx))))
+      .child(this.btn(t, "claudex-swap", this.swapArmed && Date.now() - this.swapArmed < 4000 ? "Click again: swap" : "⇄ Swap",
+        "Swap roles: the dev engine becomes the lead and the other way round (the lead restarts).", (cx) => this.swapRoles(cx),
+        Boolean(this.swapArmed && Date.now() - this.swapArmed < 4000)))
+      .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort and mode of the lead and the devs.", () => this.openSettings()))
+      .child(h_flex().id("claudex-files").h(24).px(8).flex_none().items_center().rounded(6).cursor_pointer().text_size(12)
+        .border_1().border_color(this.filesWanted() ? t.accent : t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
+        .tooltip("Show or hide the Files column (changed files and line counts)").on_click((_e, cx) => this.toggleFiles(cx)).child("Files"))
+      .child(this.btn(t, "claudex-layout", "Layout", "Recreate missing panes and set the sizes again.", (cx) => this.ensure(true, cx)));
+  }
+
+  // The team banner's bottom border aligns with Herdr's divider under the lead.
+  leadHeight() { return shared(`claudex.headH.${this.space()?.id}`) || 64; }
+  teamHeight() { return this.leadHeight() + 2; }
+
+  renderDevs(t, devs, status, team, defaultEngine) {
+    const root = v_flex().id("claudex-devs").size_full().min_h(0).overflow_hidden()
+      .bg(t.background).text_color(t.foreground).text_size(12)
+      .child(team);
+    const addr = this.shownDev(), height = this.leadHeight();
+    const card = (dev, opened) => this.devBanner(t, dev, status?.[dev.address], defaultEngine, opened).h(height);
+    if (addr) {
+      // Keep Back available until the feed detaches, even if the terminal just exited.
+      const dev = devs.find((d) => d.address === addr) || { address: addr };
+      return root.child(card(dev, true));
+    }
+    if (!devs.length) return root.child(v_flex().p(16).gap(6)
+      .child(div().font_semibold().child("No dev running."))
+      .child(div().text_color(t.dim).child("Ask the lead (left) to hand work to devs with claudex-dev. They show up here, live.")));
+    const attached = new Set(panes().map((p) => p.terminal));
+    const list = v_flex().id("claudex-dev-list").flex_1().min_h(0).overflow_y_scrollbar();
+    for (const d of devs) {
+      const taken = attached.has(d.address), age = devAge(d);
+      const tip = [devLabel(d), age && `Time since start: ${age}`, taken ? "Already open in its own pane" : "Show terminal"];
+      list.child(card(d, false).border_b_1().border_color(t.border).tooltip(tip.filter(Boolean).join("\n"))
+        .when(!taken, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.pickDev(d.address))));
+    }
+    return root.child(list);
+  }
+
+  addEngine(t, row, engine, acc) {
+    row.child(engine ? this.engineBadge(t, engine).tooltip(badgeTip(engine, acc)) : this.pill(t, "—"));
+    if (acc) row.child(this.accountPill(t, acc));
+  }
+
+  addMultiAccount(t, row) {
+    const tip = "Multiple account devs are on: each dev may run on another account or engine. Not recommended: see Settings > Devs.";
+    // Choose black or white ink by relative luminance: themes use different reds.
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const c = parseInt(t.ansi1.slice(i, i + 2), 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    const ink = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? "#000000" : "#ffffff";
+    row.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).text_size(11).font_semibold()
+      .bg(t.ansi1).text_color(ink).tooltip(tip).child("⚠ MULTI"))
+      .child(this.pill(t, "multi user", t.ansi1, tip).flex_none());
+  }
+
+  devBanner(t, dev, st, defaultEngine, opened) {
+    const width = this.headW ?? Infinity, engine = st?.engine || dev.labels?.[ENGINE] || defaultEngine;
+    const tint = ENGINE_TINT[engine], title = devLabel(dev);
+    const state = stateOf(dev) || st?.state;
+    const label = state === "working" ? "working" : state === "blocked" ? "waiting for the lead" : "idle";
+    const place = st?.place || { cwd: dev.foreground?.cwd || dev.cwd };
+    const root = banner(t, `claudex-dev-${dev.address}`).w_full().flex_none();
+    if (tint) root.bg(tint + "14");
+    const row = bannerLine();
+    if (opened) row.child(this.btn(t, "claudex-back", "← Devs", "Back to all devs", () => this.pickDev(null)));
+    row.child(h_flex().flex_none().px(7).h(18).rounded_full().text_size(11).font_semibold()
+        .bg(tint || t.foreground).text_color(tint ? BADGE_INK : t.background)
+        .when(Boolean(engine), (el) => el.tooltip(badgeTip(engine, st?.account))).child("DEV"))
+      .child(div().min_w(0).truncate().font_semibold().tooltip(title).child(title))
+      .child(div().min_w(0).truncate().when(this.stacked !== false && width >= 360, (el) => el.flex_none())
+        .text_color(state === "blocked" ? t.ansi3 : t.dim).tooltip(label).child(label));
+    if (dev.name && dev.name !== title) row.child(div().min_w(0).truncate().text_color(t.dim).tooltip(dev.name).child(dev.name));
+    if (place.cwd && width >= 360) row.child(this.placeLabel(t, place));
+    if (width >= 540) this.addEngine(t, row, engine, st?.account);
+    return this.finishBanner(t, root, row, "dev", st && { ...st, engine, state });
+  }
+
+  renderHead(t) {
+    const slot = props()?.slot === "feed" ? "feed" : "lead", team = slot === "feed";
+    const pub = live.get(this.space()?.id)?.batch || {};
+    const roles = this.ready && !this.settingsError ? this.roles() : null;
+    const devs = team ? this.devs(terminals()) : null;
+    const multi = team && roles?.dev.multi_account?.enabled === true; // roles() requires a non-blank ack_at
+    let st = team ? null : pub.status?.[pub.lead];
+    if (team && roles) {
+      // The configured account's usage only represents the team in single-account mode.
+      const R = roles.dev, prof = !multi && pub.account === R.account && pub.profile?.engine === R.engine ? pub.profile : null;
+      st = { engine: R.engine, account: prof?.account, mode: R.mode, limits: multi ? [] : prof?.limits,
+        place: pub.status?.[pub.lead]?.place || { cwd: this.folder() } };
+    }
+    const root = banner(t, `claudex-head-${slot}`)
+      .when(team, (el) => el.w_full().h(this.teamHeight()).flex_none().border_b_1().border_color(t.border))
+      .when(!team, (el) => el.size_full())
+      .on_size_change((size, cx) => {
+        if (!team) {
+          const key = `claudex.headH.${this.space()?.id}`;
+          if (Math.abs((shared(key) || 0) - size.height) > 1) setShared(key, size.height);
+        }
+        const two = (team ? this.leadHeight() : size.height) >= 45;
+        if (Math.abs((this.headW ?? -100) - size.width) > 8 || two !== this.stacked) {
+          this.headW = size.width; this.stacked = two; cx.notify();
+        }
+      });
+    const row = bannerLine();
+    const engine = st?.engine || (team ? roles?.dev.engine : roles?.lead.engine);
+    if (multi) this.addMultiAccount(t, row);
+    else this.addEngine(t, row, engine, st?.account);
+    row.child(div().flex_none().font_semibold().child(team ? "Devs" : "Lead"));
+    if (team) row.child(div().flex_none().text_color(t.dim).child(devCounts(devs, true)));
+    if (!team && !st && this.ready) row.child(div().text_color(t.dim).truncate().child("Waiting for the lead's first status…"));
+    if (st?.place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, st.place));
+    const head = this.finishBanner(t, root, row, slot, st && { ...st, engine });
+    return team ? this.renderDevs(t, devs, pub.status, head, engine) : head;
+  }
+
+  // Short banners share one line. Narrow ones drop skill/tokens, then the 2nd limit, then cost/limits, then effort.
+  finishBanner(t, root, row, slot, st) {
+    if (!st) return root.child(row);
+    const width = this.headW ?? Infinity, stacked = this.stacked ?? true;
+    const w = stacked ? width : width - (slot === "lead" ? 230 : 270);
+    const figures = stacked ? bannerLine() : row;
+    const engine = st.engine, team = slot === "feed";
+    const codex = engine === "codex";
+    const ctx = st.context || {};
+    const pct = ctx.percent ?? (ctx.used && ctx.window ? (100 * ctx.used) / ctx.window : null);
+    const access = this.accessOf(st);
+    const limits = (codex || team ? ["week"] : ["5h", "week"])
+      .map((label) => st.limits?.find((l) => l.label === label && Number.isFinite(l.percent)))
+      .filter(Boolean).slice(0, w < 440 ? 0 : w < 540 ? 1 : 2);
+    const tk = st.tokens;
+    if (team) {
+      if (stacked) figures.min_h(18); // Reserve the second line even when no pills fit.
+    } else {
+      const model = st.model_label || st.model || "default model";
+      figures.child(stateDot(t, engine, st.state))
+        .when(w >= 80, (el) => el.child(div().min_w(0).truncate().tooltip(model).child(model)))
+        .when(Boolean(st.effort) && w >= 360, (el) => el.child(codex
+          ? this.pill(t, `reasoning: ${st.effort}`, null, "Reasoning effort (model_reasoning_effort)")
+          : this.pill(t, `effort: ${st.effort}`, null, "Effort (/effort)")));
+    }
+    figures.when(Boolean(access) && w >= 240, (el) => el.child(this.pill(t, cut(access.label, 34), access.danger ? t.ansi1 : null, access.tip)))
+      .when(pct != null && w >= 150, (el) => el.child(h_flex().flex_none().gap(4).items_center().tooltip(`Context: ${tok(ctx.used)} / ${tok(ctx.window)} tokens`)
+        .child(this.meter(t, pct)).child(div().text_color(t.dim).child(`${Math.round(pct)}%`))))
+      .when(!codex && st.cost_usd != null && w >= 440, (el) => el.child(div().flex_none().text_color(t.dim)
+        .tooltip("Session cost, as Claude Code reports it").child(money(st.cost_usd))))
+      .children(limits.map((l) => this.limitChip(t, l)))
+      .when(st.limits == null && w >= 440 && (engine === "claude" || team), (el) => el.child(div().flex_none().text_color(t.dim)
+        .tooltip(team ? "No usage recorded yet for this account: it shows after its first session"
+          : slot === "dev" ? "No usage limits reported for this dev yet"
+          : "Restart the lead from Claudex to see its usage limits").child("limits: n/a")))
+      .when(codex && Boolean(tk?.total) && w >= 640, (el) => el.child(div().flex_none().text_color(t.dim)
+        .tooltip(`Session tokens: input ${tok(tk.input)} (cached ${tok(tk.cached)}), output ${tok(tk.output)}`).child(`${tok(tk.total)} tok`)))
+      .when(!codex && Boolean(st.skill) && w >= 640, (el) => el.child(this.skillPill(t, st.skill, st.state === "working")));
+    if (slot !== "dev") row.child(div().flex_1())
+      .child(h_flex().id(`claudex-gear-${slot}`).flex_none().px(6).h(20).items_center().rounded(5).cursor_pointer().text_color(t.dim)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Settings")
+        .on_click(() => this.openSettings())
+        .child("⚙"));
+    return root.child(row).when(stacked, (el) => el.child(figures));
+  }
+
+  accountSelect(t, role, R) {
+    const choices = this.accountChoices(role, R), menu = this.accountMenus[role];
+    const id = `s-${role}-account`, open = this.openAccount === role;
+    const selected = choices.findIndex((a) => a.value === (R.account || ""));
+    const current = choices[selected], active = choices[menu.index] ? menu.index : selected;
+    const toggle = (show, cx) => {
+      this.openAccount = show ? role : null;
+      if (show) {
+        menu.index = selected;
+        menu.scroll.scroll_to_item(selected);
+        menu.list.focus();
+      } else menu.trigger.focus();
+      cx.notify();
+    };
+    const choose = (a, cx) => { R.account = a.value; toggle(false, cx); };
+    const trigger = h_flex().id(`${id}-trigger`).track_focus(menu.trigger).tab_stop(true)
+      .w_full().min_w(0).h(24).px(8).gap(6).items_center().rounded(6).border_1()
+      .border_color(open || menu.trigger.is_focused() ? t.accent : t.border).cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip(`${current.label} · ${current.tip}`)
+      .on_click((_e, cx) => { cx.stop_propagation(); toggle(!open, cx); })
+      .child(div().flex_1().min_w(0).truncate().child(current.label))
+      .child(div().flex_none().text_color(t.dim).child("▾"));
+    const popup = Popup.new(`${id}-popup`, trigger).w_full().min_w(0).anchor("bottom_left");
+    if (open) {
+      const list = v_flex().id(`${id}-list`).role("list_box").track_focus(menu.list)
+        .w(Math.min(340, (this.sw || 372) - 32)).max_h(228).p(4).rounded(8).shadow_md()
+        .bg(t.popover ?? t.background).border_1().border_color(t.border)
+        .track_scroll(menu.scroll).overflow_y_scrollbar().on_scroll_wheel((_e, cx) => cx.stop_propagation())
+        .on_mouse_down_out((_e, cx) => toggle(false, cx))
+        .on_key_down((e, cx) => {
+          if (e.key !== "up" && e.key !== "down") return;
+          cx.stop_propagation();
+          menu.index = (active + (e.key === "up" ? -1 : 1) + choices.length) % choices.length;
+          menu.scroll.scroll_to_item(menu.index);
+          cx.notify();
+        });
+      choices.forEach((a, i) => list.child(v_flex().id(`${id}-${i}`).role("list_box_option").aria_selected(i === selected)
+        .flex_none().px(8).py(5).rounded(5).cursor_pointer().tooltip(`${a.label} · ${a.tip}`)
+        .when(i === active, (el) => el.aria_active_descendant().bg(t.selected)).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); choose(a, cx); })
+        .child(div().truncate().text_color(i === selected ? t.accent : t.foreground).child(a.label))
+        .child(div().truncate().text_size(11).text_color(t.dim).child(a.tip))));
+      popup.content(list);
+    }
+    return Select.new(id).accessibility_label(`${role} account`).open(open)
+      .track_focus(menu.trigger).content_focus_handle(menu.list)
+      .on_open_change(toggle).on_confirm((_e, cx) => choose(choices[active], cx)).child(popup);
+  }
+
+  devCheckbox(t, id, label, checked, change) {
+    return Checkbox.new(id).accessibility_label(label).checked(checked)
+      .on_change((value, cx) => { change(value); cx.notify(); })
+      .child(h_flex().gap(8).items_center().cursor_pointer()
+        .child(h_flex().flex_none().size(16).rounded(4).border_1().border_color(checked ? t.accent : t.dim)
+          .items_center().justify_center().when(checked, (el) => el.bg(t.accent).text_color(t.background).child("✓")))
+        .child(div().min_w(0).child(label)));
+  }
+
+  multiAccountSettings(t, dev) {
+    const acknowledged = Boolean(dev.multi_account?.ack_at), enabled = acknowledged && dev.multi_account.enabled === true;
+    const ackLabel = "I have read and understood", allowLabel = "Allow multiple account devs";
+    const warning = [
+      "Running devs on several accounts can breach Anthropic's and OpenAI's terms. Both forbid getting around usage",
+      "limits or restrictions, and a personal Claude plan is for non-commercial use. Accounts can be limited or closed.",
+      "Only use this for a one-off task that needs another account's own setup, such as its browser. You use it at your",
+      "own risk: Claudex and its authors are not responsible.",
+    ].join(" ");
+    const check = this.devCheckbox(t, "s-dev-multi-ack", ackLabel, acknowledged, (checked) => {
+      dev.multi_account = checked ? { enabled: false, ack_at: new Date().toISOString() } : { enabled: false };
+    });
+    const allow = Switch.new("s-dev-multi-allow").accessibility_label(allowLabel).checked(enabled).disabled(!acknowledged)
+      .on_change((checked, cx) => {
+        if (!dev.multi_account?.ack_at) return;
+        dev.multi_account.enabled = checked;
+        cx.notify();
+      })
+      .child(h_flex().gap(8).items_center().when(acknowledged, (el) => el.cursor_pointer())
+        .child(h_flex().flex_none().w(30).h(16).p(2).rounded_full().bg(enabled ? t.accent : t.dim)
+          .when(enabled, (el) => el.justify_end()).child(div().size(12).rounded_full().bg(t.background)))
+        .child(div().min_w(0).child(allowLabel)));
+    return v_flex().gap(8)
+      .child(v_flex().gap(6).p(10).rounded(6).border_1().border_color(t.ansi1)
+        .when(/^#[0-9a-f]{6}$/i.test(t.ansi1), (el) => el.bg(t.ansi1 + "14"))
+        .child(div().font_semibold().text_color(t.ansi1).child("Multiple account devs (not recommended)"))
+        .child(div().text_size(12).child(warning)))
+      .child(check)
+      .child(div().id("s-dev-multi-row")
+        .when(!acknowledged, (el) => el.opacity(0.5).tooltip("Tick 'I have read and understood' first"))
+        .child(allow));
+  }
+
+  // The settings popup: engines, models, effort, mode and account for the lead and the devs of this project.
+  // Header and footer stay put; the body scrolls, with the two role blocks side by side when the dialog is wide enough.
+  chooseEngine(role, engine) {
+    if (role.engine === engine) return;
+    role.engine = engine;
+    role.model = role.account = "";
+    if (!this.efforts(engine).includes(role.effort)) role.effort = "";
+  }
+  renderSettings(t) {
+    const P = props() || {};
+    const root = v_flex().id("claudex-settings").size_full().min_h(0).overflow_hidden().bg(t.popover ?? t.background).text_color(t.foreground).text_size(12.5)
+      .on_size_change((s, cx) => { if (Math.abs((this.sw || 0) - s.width) > 4) { this.sw = s.width; cx.notify(); } });
+    if (!this.ready) return root.child(div().p(16).text_color(t.dim).child("Loading…"));
+    if (this.settingsError) return root.child(div().p(16).text_color(t.ansi1).child(this.settingsError))
+      .child(this.btn(t, "s-close", "Close", "Close without saving", () => closeOverlay(P.overlay)));
+    this.draftBase ??= this.roles();
+    this.draft ??= JSON.parse(JSON.stringify(this.draftBase));
+    const D = this.draft, wide = (this.sw || 0) >= 760;
+    D.dev.lead_as_dev ??= true;
+    const choice = (id, label, on, click, tip) => h_flex().id(id).px(9).h(24).flex_none().max_w_full().items_center().rounded(6).cursor_pointer()
+      .border_1().border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.dim).hover((s) => s.bg(t.hover))
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .on_click((_e, cx) => { click(); cx.notify(); }).child(div().min_w(0).truncate().child(label));
+    const line = (label, items) => h_flex().gap(8).items_start()
+      .child(h_flex().w(92).h(24).flex_none().items_center().text_color(t.dim).child(label))
+      .child(h_flex().flex_1().min_w(0).flex_wrap().gap(6).children(items));
+    const block = (role) => {
+      const R = D[role];
+      const terms = this.termsFor(R.engine), modes = this.modeChoices(R.engine), efforts = this.efforts(R.engine);
+      return v_flex().gap(8).p(12).rounded(8).border_1().border_color(t.border).when(wide, (el) => el.flex_1().min_w(0))
+        .child(div().font_semibold().child(role === "lead" ? "Lead (you talk to it)" : "Devs (driven by the lead)"))
+        .child(line("Engine", ENGINES.map((e) => choice(`s-${role}-e-${e}`, ENGINE_NAME[e], R.engine === e, () => this.chooseEngine(R, e)))))
+        .child(line("Model", this.models(R.engine).map((m) => choice(`s-${role}-m-${m || "def"}`, m || "default", R.model === m, () => { R.model = m; }))))
+        .child(line(terms.effort, efforts.map((e) => choice(`s-${role}-f-${e || "def"}`, e || "default", R.effort === e, () => { R.effort = e; }))))
+        .child(line(terms.mode, modes.map((m) => choice(`s-${role}-o-${m.value}`, m.label, R.mode === m.value, () => { R.mode = m.value; }, m.tip))))
+        .child(line("Account", [div().w_full().min_w(0).child(this.accountSelect(t, role, R))]))
+        // The permission is stored with the devs (dev.lead_as_dev, read by claudex-dev) but shown under the lead.
+        .when(role === "lead", (el) => el
+          .child(this.devCheckbox(t, "s-dev-lead-as-dev", "Lead can also be dev", D.dev.lead_as_dev,
+            (checked) => { D.dev.lead_as_dev = checked; }))
+          .child(div().text_size(12).text_color(t.dim)
+            .child(D.dev.engine === R.engine ? "Both roles use the same engine. Devs use their own account."
+              : `The lead may also start devs on its own engine and account (${ENGINE_NAME[R.engine]}).`)))
+        .when(role === "dev", (el) => el.child(this.multiAccountSettings(t, R)));
+    };
+    const save = (restart) => (cx) => {
+      cx.spawn(async (cx) => {
+        try {
+          await this.saveRoles(D);
+          if (restart) setShared("claudex.restart", { space: (props() || {}).space, at: Date.now() });
+          closeOverlay((props() || {}).overlay);
+        } catch (e) { this.error = String(e?.message ?? e); cx.notify(); }
+      });
+    };
+    const notes = [
+      "Restarting tries to resume the conversation with the same engine and account.",
+      "Changing either, or a failed resume, starts a new conversation.",
+      "Devs use these settings at their next start.",
+      "Models: add yours under \"models\" in data/claudex/config.json.",
+    ].join(" ");
+    return root
+      .child(h_flex().id("s-head").flex_none().h(46).px(16).gap(8).items_center().border_b_1().border_color(t.border)
+        .child(image("mods/claudex/claudex.svg").size(18).flex_none())
+        .child(div().flex_none().text_size(15).font_semibold().child("Claudex settings"))
+        .child(div().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(`· ${base(this.folder())}`))
+        .child(div().flex_1())
+        .child(h_flex().id("s-close").flex_none().px(7).h(24).items_center().rounded(6).cursor_pointer().text_color(t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close without saving")
+          .on_click(() => closeOverlay(P.overlay)).child("✕")))
+      .child(div().id("s-body").flex_1().min_h(0).overflow_y_scrollbar()
+        .child(v_flex().p(16).gap(12)
+          .child((wide ? h_flex().items_start() : v_flex()).gap(12).child(block("lead")).child(block("dev")))
+          .child(div().text_size(11.5).text_color(t.dim).child(notes))))
+      .child(h_flex().id("s-foot").flex_none().px(16).py(10).gap(8).items_center().border_t_1().border_color(t.border)
+        .child(div().id("s-error").flex_1().min_w(0).truncate().text_color(t.ansi1)
+          .when(Boolean(this.error), (el) => el.tooltip(this.error).child(this.error)))
+        .child(this.btn(t, "s-cancel", "Cancel", "Close without saving", () => closeOverlay(P.overlay)))
+        .child(this.btn(t, "s-save", "Save", "Save; the lead keeps running as it is", save(false)))
+        .child(this.btn(t, "s-apply", "Save and restart lead", "Save, then restart the lead with these settings", save(true), true)));
+  }
+}

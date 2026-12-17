@@ -1,0 +1,177 @@
+# Claudex
+
+A Herdr tab where one coding agent leads and others work for it. The lead (Claude Code or Codex) runs in the
+left half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code or Codex,
+each in its own Git worktree), answers their questions, reviews and integrates on your go. The right half lists
+the project's devs live, with their state and usage, and shows a dev's own terminal when you click it. A Files
+column on the far right shows what changed in each worktree and the project's tickets. A thin bar on top holds the
+roles, the dev counts and the controls.
+
+![Claudex](preview.png)
+
+## What you see
+
+The tab has four regions; every pane is a copy of the `claudex` mod except the two terminals.
+
+1. **Bar** (full width, top; Herdr's minimum height + 46px). Left to right: `claudex.svg` at 16px, **Claudex**
+   13.5px semibold, `v0.1.0 · <commit>` 10.5px dim (`*` after the commit when the install had local changes;
+   hover: commit date and copy or link install), the project folder name 12px dim, `· Claude leads · Codex devs`
+   11.5px dim. Then a spacer, a notice when there is one (11.5px, max 380px, `ansi3` for information, `ansi1` for an
+   error; click to dismiss), `N devs · W working · B waiting` 11.5px dim, and buttons 24px high, 6px radius,
+   12px text: **Start lead** (only while the lead pane holds a bare shell), **⇄ Swap**, **Settings**, **Files**
+   (accent border while the column is shown), **Layout**. While panes are created the bar shows the loader
+   instead: `claudex.svg` 40px, "Setting up Claudex…" 15px, the phase ("Creating panes…", "Sizing panes…",
+   "Balancing columns…") and a 240×5px progress bar in the theme accent.
+2. **Lead column** (left half). On top, the header pane named `🧑‍💼 Tech Lead Dev` (minimum + 72px), then the
+   lead's terminal. The header has one or two lines, 11.5px:
+   - line 1: engine badge (`Claude` on `#D97757` or `Codex` on `#4E8DEB`, ink `#101722`, 18px high, 11px
+     semibold), account pill (accent border; the account's email or folder name), **Lead**, `repo · branch` dim
+     (a `worktree` tag in a linked worktree; hover: the path), and a ⚙ gear on the right that opens Settings;
+   - line 2: a 7px state dot, the model name, `effort: high` (Claude) or `reasoning: high` (Codex) pill, the
+     access pill (`Bypass permissions`, `Full access`… with an `ansi1` border when nothing is asked), a 46×6px
+     context meter (`ansi2` up to 60%, `ansi3` to 85%, `ansi1` above) with its percent, the session cost
+     (`$1.60`, Claude only), usage bars `5h` and `week` (Claude) or `week` (Codex): 38×7px tracks showing what is
+     left, colored on a green→red sweep, then the token total (Codex) or a `skill: <name>` pill (Claude, `ansi5`
+     tint, a spinning gear while working). Narrow headers drop the skill and tokens first, then the second
+     usage bar, then cost and usage, then effort.
+3. **Devs column** (right half, same width as the lead's, balanced in terminal columns). On top, the header pane
+   named `🧑‍💻 Dev Team`: a banner laid out like the lead's, for the dev role as Settings will start it (engine,
+   account, **Devs**, `N · W working · B waiting`, access, the account's last known week usage), with a red
+   `⚠ MULTI` badge and a `multi user` pill instead of the engine when multiple account devs are on. Below it,
+   either the dev list or one dev:
+   - **list**: one card per live dev of the project, newest first, as tall as the lead header, tinted with its
+     engine color at alpha `0x14`: a `DEV` badge (engine color, rounded), the task title (semibold), the state
+     (`working`, `waiting for the lead` in `ansi3`, or `idle`), the terminal name, `repo · branch`, the engine
+     badge and account. With no dev: "No dev running." and a hint to ask the lead.
+   - **one dev**: its card with a **← Devs** button, then the bottom pane (named `Claudex · <task>`) shows that
+     dev's live terminal. With the list shown, that bottom pane is shrunk to its minimum, 12px above the
+     window's bottom edge, and holds a blank, silent shell.
+4. **Files column** (optional, far right, full height under the bar, minimum + 320px, pane `Claudex files`). A
+   32px header with two segments, **Files** and **`N | Tickets`** (open tickets), and a ⟳ refresh.
+   - **Files**: a 26px line `Git <repo> · <branch>` (`Git` in the accent; a `worktree` tag off the main
+     checkout), one chip per worktree (`Main · <branch>`, then each branch without
+     its `claudex/` prefix) carrying small tags of the devs working there (6px dot, green `#4ade80` while
+     working), `Since <branch>` / `Uncommitted` for a dev worktree, `Changed` / `All`, a total line
+     (`12 files · +340 −25`), and the files: name, folder dim, `+n` in `ansi2`, `−n` in `ansi1`, and a status
+     letter (M `ansi3`, A `ansi2`, D `ansi1`, R `ansi6`, U conflict in `ansi9`). Outside Git, a plain tree of the folder.
+   - **Tickets**: `N open`, **Done** (include completed) and **+ New**; one row per ticket: `NOW` badge
+     (accent), `T-n`, title (struck through when done), status pill (`todo`, `doing` accent, `review` `ansi3`,
+     `done`), `paused` pill; assignee segments **Lead / Dev / You**, the dev's name with its engine dot and
+     activity; **Edit**, **Pause/Resume**, **Close/Reopen**, **Force now**; a blinking `dispatching` (`ansi3`)
+     or a dim `not sent`; the age (`5 min ago`, `Dec 8`).
+
+Overlays: **Settings** is a dialog (72% × 86% of the window): `Claudex settings · <folder>` header 46px, two
+blocks side by side from 760px wide ("Lead (you talk to it)", "Devs (driven by the lead)"), each with Engine,
+Model, Effort/Reasoning, Permissions/Approvals and Account rows of 24px choice chips; the Lead block also has
+the **Lead can also be dev** checkbox, the Devs block the red-bordered "Multiple account devs (not recommended)"
+warning, an "I have read and understood" checkbox and an "Allow multiple account devs" switch; footer
+**Cancel**, **Save**, **Save and restart lead** (`ansi3`). The **editor** is a 1100×760 window: the file, a
+status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and **Save  Ctrl+S** when edited.
+
+## How it behaves
+
+- **Agent states**, for the lead dot, dev cards and ticket rows: working = the dot in the engine color
+  (`#D97757` Claude, `#4E8DEB` Codex) pulsing opacity 0.4 → 1 every 1.2 s; blocked = `waiting for the lead`
+  in `ansi3` (dot `ansi3`); idle and done = dim dot, `idle`. Headers refresh every 4 s from `claudex-status`.
+- **Opening**: palette → **Claudex**, or New tab → **Claudex**. One Claudex tab per space: opening it again
+  selects the existing tab. In a remote space it shows "Claudex needs a local space. Remote spaces are not
+  supported." The first open builds the layout (one pane action per 150 ms step) and focuses the lead.
+- **The lead pane** runs a shell that stays when the agent quits; the agent starts in the space's folder with
+  the playbook as its system prompt (Claude) or first message (Codex) and `mods/claudex/bin` first on its PATH.
+  **Start lead** types the lead command back into that shell.
+- **Dev cards**: click one to show its terminal in the bottom-right pane; **← Devs**, picking another, or the
+  dev exiting brings the list back. A dev already open in a pane of its own is not clickable.
+- **⇄ Swap**: first click turns it into `Click again: swap` (`ansi3`) for 4 s; the second click exchanges the
+  lead and dev roles (engine, account, model, effort, mode) and restarts the lead.
+- **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
+  1.5 s, resuming its conversation (`claude --resume` / `codex resume`) when the engine and account folder are
+  unchanged, else starting a new one. Devs take new settings at their next start.
+- **Files** toggles the column (remembered per project). **Layout** recreates missing panes and sets the sizes
+  again. Closing the Files pane by hand hides it the same way.
+- **Files column**: click a worktree chip or a dev tag to show that worktree; click a file to open it in the
+  editor. Git is polled every 10 s and on folder changes; the ticket count every 2 s.
+- **Editor**: Ctrl+S saves, Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, `Aa` = match case), Ctrl+G goes
+  to `42` or `42:7`, Esc closes the bar. A file changed on disk reloads silently, or shows **Reload (discard my
+  changes)** / **Overwrite with my version** when you have edits. Files over 1 MB and binary files are refused.
+- **Tickets**: **+ New** (title, detail, assign to Lead / Dev / You), **Edit**, the assignee segments, **Pause**
+  (interrupts the ticket's dev; **Resume** continues it), **Close** / **Reopen**, **Force now** (`NOW`). Each
+  action you take is delivered to the lead as one line typed into its terminal (`Claudex: the user added T-3:
+  "…"`), once the lead has been idle for 1.5 s. `dispatching` blinks (opacity 0.3 → 1, 0.9 s) while a ticket
+  waits for the lead to pick it up or for its dev to start. A ticket that arrived with the project files (a
+  clone, a pull) shows `not sent` and is never delivered.
+
+## Built from
+
+The mod folder is `mods/claudex/` and is self-contained for the mod itself: its tools in `mods/claudex/bin/` are
+Python scripts called by absolute path (`python3 <appHome>/mods/claudex/bin/<tool>`), the lead gets that `bin/`
+first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `claude-lead-prompt.md`,
+`codex-lead-prompt.md`). A full install also needs `./install.sh` from the repository (see Watch out).
+
+- **No layout file**: the mod builds its own tab with `pane.split` / `pane.swap` / `pane.resize` / `pane.rename`
+  from the bar pane, and recognises its panes by name (`🧑‍💼 Tech Lead Dev`, `🧑‍💻 Dev Team`, `Claudex files`)
+  or, for the two terminals, by a unique marker passed as `bash -c`'s `$0`.
+- **Mod copies**, told apart by `props`: `{}` launcher (palette / New tab, opens or selects the real tab then
+  closes itself); `{space, folder}` main (the bar, the layout, the 4 s status poll, ticket delivery);
+  `{…, part: "head", slot: "lead" | "feed"}` the two headers; `{…, part: "settings"}` the dialog;
+  `{…, part: "files"}` the Files column (`files.js`, `tickets.js`, Git parsers in `gitstat.js`);
+  `{…, part: "editor", file, root}` the editor window (`editor.js`). `terms.js` holds each engine's words.
+- **`mod.json`**: `place: "none"`, one palette entry → `tab.new {mod: "claudex", name: "Claudex"}`.
+- **herdr functions**: `exec`, `hc`, `run`, `panes`, `spaces`, `terminals`, `focused`, `props`, `theme`,
+  `readTextFile`, `writeTextFile` (expected-text guarded), `watchFolder`, `shared` / `setShared`,
+  `openOverlay` / `closeOverlay`, `nextCommand`, `localStorage`.
+- **Commands**: `tab.new`, `tab.select`, `tab.close`, `pane.split`, `pane.swap`, `pane.resize`, `pane.rename`,
+  `pane.focus`, `pane.zoom`, `pane.close`, `terminal.show`.
+- **Programs it runs**: `python3` (its tools: `claudex-status` for the headers, `claudex-accounts` for the
+  Account lists, `claudex-statusline` as Claude Code's status line, `claudex-ticket` for the Tickets view),
+  `git` (read-only), `sh`, `grep`, `test`, `mkdir`, `mktemp`, `bash`, `hc send` / `hc keys` / `hc interrupt` /
+  `hc get`, and `claude` or `codex` in the lead pane. The lead itself runs `claudex-dev` (starts devs as
+  herdr-core terminals without a pane, labelled `claudex.role=dev`, `claudex.task`, `claudex.engine`,
+  `claudex.lead`, `claudex.project`), `claudex-ticket` and `claudex-restart-lead`.
+- **Files it reads and writes**: `<appHome>/data/claudex/` (`config.json`, `state.json`, `install.json`,
+  `restart.json`, `ticket-queue.json`), the project's `.claudex/` (`tickets.json`, `learned.md`, `runs/`,
+  `worktrees/`), project files through the editor, and `~/.claude*` / `~/.codex*` (session status, usage,
+  account email; tokens are never read out).
+- **Art**: `claudex.svg` (bar, loader, Settings, New tab icon), `gear.svg` (the spinning skill gear).
+- **Keys**: the section `"mod:claudex": {"ctrl-s": "claudex.save", "ctrl-f": "claudex.find", "ctrl-g":
+  "claudex.goto", "f3": "claudex.find-next", "shift-f3": "claudex.find-prev"}`.
+
+## Watch out
+
+- **Tell the person before adding it**: it runs programs (`exec`, `hc`: Python tools, Git, the agents, typing
+  into terminals), reads and writes files outside its folder (the project, `~/.claude*`, `~/.codex*`,
+  `data/claudex/`), and starts agents with no approvals and no sandbox by default (Settings can switch each role
+  to the engine's default approvals). It makes no network request of its own (the agents do).
+- **Copying `mods/claudex/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
+  clone of the repository: it installs the Claude Code skill (`~/.claude/skills/claudex/`), the **New tab >
+  Claudex** entry in `programs.json`, the `mod:claudex` keys in `keys.json`, and optional copies of the tools in
+  `~/.local/bin` (`--no-bin` skips them). Auto-update Git hooks are opt-in (`--hooks`). Everything it writes is
+  listed in `data/claudex/install.json`; `./install.sh --uninstall` removes it. Without the skill a Claude lead
+  falls back to reading `mods/claudex/lead/LEAD.md`.
+- **Requirements**: `git`, `python3` ≥ 3.9, Claude Code and/or the Codex CLI (both roles may use the same engine),
+  and `hc` (installed with Herdr). `install.sh` checks Herdr, `hc`, `git` and Python before it changes anything;
+  the bar names a missing Claudex tool or a `python3` that cannot run.
+- **Platforms**: Linux tested. macOS should work but is untested (`claudex-status` falls back to `ps` where
+  Linux reads `/proc`). Windows only through WSL, untested. **Local spaces only**: remote spaces are refused.
+- **The name `claudex` is hard-coded** (`mods/claudex/` paths, `tab.new {mod: "claudex"}`, tool paths,
+  `programs.json` icon). If the name is taken, renaming the folder means renaming every one of those.
+- **Layout rules learnt the hard way**: one pane action per timer turn; `pane.resize` moves the *nearest* border,
+  so only the bar (down from its top), the lead and the feed (their top border is their header's) and the lead's
+  right border are resized; a missing pane is split off a neighbour and swapped into place; nothing is done to a
+  tab that is not on screen. The applied layout is stamped `claudex-6` in `localStorage`: change it to re-apply.
+- **Codex needs `--no-daemon` and the inline TUI** (`-c tui.alternate_screen="never"`) inside Herdr: Claudex adds
+  both to every Codex it starts.
+- **Usage limits**: a Claude session not started by Claudex shows `limits: n/a` until restarted from Claudex.
+- **Multiple account devs** are off by default and carry a terms-of-service warning in Settings.
+
+## Done when
+
+- `herdr-app check mods/claudex` passes and `./install.sh` finishes with `data/claudex/install.json` written.
+- Palette → **Claudex** opens one tab per space; opening it again selects the same tab.
+- The bar, both headers, the lead terminal, the Devs list and the Files column appear; the lead pane starts the
+  chosen engine and its header fills (model, access, context) within a few seconds.
+- `claudex-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
+  pulsing dot; clicking it shows the dev's terminal; **← Devs** returns to the list.
+- **⇄ Swap** clicked twice within 4 s swaps the engines in the bar and restarts the lead.
+- Files lists a changed file with `+`/`−` counts; clicking it opens the editor; Ctrl+S saves it.
+- **+ New** in Tickets delivers `Claudex: the user added T-n: "…"` to the idle lead.
+- `python3 -m pytest -q tests` and `node --test tests/*.mjs` pass in the repository.

@@ -1,0 +1,1250 @@
+"""Tests of bin/claudex-dev: names, state, settings, argv per engine/mode, labels, start/ask/wait/reply on a fake hc."""
+import importlib.machinery
+import importlib.util
+import json
+import shlex
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parent.parent / "mods" / "claudex" / "bin" / "claudex-dev"
+_loader = importlib.machinery.SourceFileLoader("claudex_dev", str(_PATH))
+_spec = importlib.util.spec_from_loader("claudex_dev", _loader)
+cd = importlib.util.module_from_spec(_spec)
+sys.modules["claudex_dev"] = cd  # dataclasses look their module up
+_loader.exec_module(cd)
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("selftest", "cx-selftest"),
+    ("cx-selftest", "cx-selftest"),
+    ("Fix Login/Bug", "cx-fix-login-bug"),
+    ("a" * 40, "cx-" + "a" * 29),
+    ("verify-codex-B12-very-long-0034", "cx-verify-codex-b12-very-long-00"),
+])
+def test_term_name(name, expected):
+    """Names are cx-prefixed, lowercase, at most 32 chars, never ending on a dash."""
+    got = cd.term_name(name)
+    assert got == expected
+    assert len(got) <= 32 and not got.endswith("-")
+
+
+def test_term_name_empty():
+    """A name with nothing usable is refused."""
+    with pytest.raises(ValueError):
+        cd.term_name("///")
+
+
+@pytest.mark.parametrize("info, expected", [
+    (None, "gone"),
+    ({"status": {"state": "working"}}, "working"),
+    ({"status": {"state": "idle"}}, "idle"),
+    ({"records": {"x": {"state": "blocked"}}}, "blocked"),
+    ({}, "starting"),
+])
+def test_state(info, expected):
+    """The dev state comes from the agent status, then the records."""
+    assert cd.state(info) == expected
+
+
+def _git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_project_root_main_and_worktree(tmp_path):
+    """A worktree's project is its main checkout; outside git it is the folder itself."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo)
+    _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x", cwd=repo)
+    _git("worktree", "add", "-q", str(repo / ".wt" / "one"), "-b", "one", cwd=repo)
+    assert cd.project_root(str(repo)) == str(repo.resolve())
+    assert cd.project_root(str(repo / ".wt" / "one")) == str(repo.resolve())
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert cd.project_root(str(plain)) == str(plain.resolve())
+
+
+
+
+@pytest.mark.parametrize("info, expected", [
+    ({"status": {"state": "error"}}, "error"),
+    ({"status": {"state": "done"}, "records": {"x": {"state": "blocked"}}}, "done"),
+])
+def test_state_more(info, expected):
+    """error is reported as is; the agent status wins over records."""
+    assert cd.state(info) == expected
+
+
+# ---------------------------------------------------------------- settings
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    """Isolated config.json / state.json, no env overrides, no claudex-statusline."""
+    monkeypatch.setattr(cd, "CONFIG", tmp_path / "config.json")
+    monkeypatch.setattr(cd, "STATE", tmp_path / "state.json")
+    monkeypatch.delenv("CLAUDEX_CODEX", raising=False)
+    monkeypatch.delenv("CLAUDEX_CLAUDE", raising=False)
+    monkeypatch.setattr(cd, "statusline_command", lambda: "")
+
+    def write(config=None, state=None):
+        if config is not None:
+            (tmp_path / "config.json").write_text(json.dumps(config))
+        if state is not None:
+            (tmp_path / "state.json").write_text(json.dumps(state))
+    return types.SimpleNamespace(write=write, root=str(tmp_path / "work" / "app"), tmp=tmp_path)
+
+
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+def test_base_command_precedence(settings, monkeypatch, engine):
+    """Env, then project, then the longest rule, then the top-level value, then the bare CLI."""
+    root, tmp = settings.root, settings.tmp
+    assert cd.base_command(engine, root) == [engine]
+    settings.write(config={
+        engine: f"{engine} --global",
+        "rules": [{"prefix": str(tmp), engine: f"{engine} --short"},
+                  {"prefix": str(tmp / "work"), engine: f"{engine} --long"},
+                  {"prefix": str(tmp / "work"), "other": "x"}],
+    })
+    assert cd.base_command(engine, root) == [engine, "--long"]
+    assert cd.base_command(engine, "/elsewhere") == [engine, "--global"]
+    assert cd.base_command(engine, str(tmp) + "-sibling") == [engine, "--global"]  # a prefix is a folder, not text
+    settings.write(config={"projects": {root + "/": {engine: f"mise {engine} --x 'a b'"}}})
+    assert cd.base_command(engine, root) == ["mise", engine, "--x", "a b"]
+    monkeypatch.setenv(cd.ENV_OVERRIDE[engine], f"{engine} --env")
+    assert cd.base_command(engine, root) == [engine, "--env"]
+
+
+def test_env_override_is_per_engine(settings, monkeypatch):
+    """$CLAUDEX_CODEX does not touch Claude devs, and the other way round."""
+    monkeypatch.setenv("CLAUDEX_CODEX", "codex --env")
+    assert cd.base_command("claude", settings.root) == ["claude"]
+    monkeypatch.setenv("CLAUDEX_CLAUDE", "claude --env")
+    assert cd.base_command("claude", settings.root) == ["claude", "--env"]
+    assert cd.base_command("codex", settings.root) == ["codex", "--env"]
+
+
+def test_bad_settings_fall_back(settings):
+    """Unreadable settings never stop a dispatch: the defaults are used."""
+    (settings.tmp / "config.json").write_text("{nope")
+    (settings.tmp / "state.json").write_text("[1, 2]")
+    spec = cd.resolve_spec(settings.root)
+    assert (spec.engine, spec.model, spec.effort, spec.mode, spec.base) == ("codex", "", "", "yolo", ["codex"])
+
+
+def test_resolve_spec_precedence(settings):
+    """flags > state.json dev > config.json roles > defaults."""
+    root = settings.root
+    settings.write(config={"roles": {"lead": "codex", "dev": "claude"}, "claude": "claude --cfg"})
+    spec = cd.resolve_spec(root)
+    assert (spec.engine, spec.mode, spec.base) == ("claude", "yolo", ["claude", "--cfg"])
+    settings.write(state={"projects": {root: {"lead": {"engine": "claude"},
+                                              "dev": {"engine": "codex", "model": "gpt-x", "effort": "high",
+                                                      "mode": "safe"}}}})
+    spec = cd.resolve_spec(root)
+    assert (spec.engine, spec.model, spec.effort, spec.mode) == ("codex", "gpt-x", "high", "safe")
+    spec = cd.resolve_spec(root, model="gpt-y", effort="low", mode="yolo")
+    assert (spec.engine, spec.model, spec.effort, spec.mode) == ("codex", "gpt-y", "low", "yolo")
+    # another engine by flag: the state's model and effort belonged to Codex, the mode still applies
+    spec = cd.resolve_spec(root, engine="claude")
+    assert (spec.engine, spec.model, spec.effort, spec.mode, spec.base) == ("claude", "", "", "safe",
+                                                                            ["claude", "--cfg"])
+    # state of another project is ignored
+    assert cd.resolve_spec("/other").engine == "claude"
+
+
+def test_resolve_spec_rejects_unknown(settings):
+    """Unknown engines and modes are refused."""
+    with pytest.raises(ValueError):
+        cd.resolve_spec(settings.root, engine="gemini")
+    with pytest.raises(ValueError):
+        cd.resolve_spec(settings.root, mode="wild")
+
+
+# ---------------------------------------------------------------- argv
+
+
+def _spec(engine, base=None, **kw):
+    return cd.DevSpec(engine=engine, base=base or [engine], **kw)
+
+
+def test_codex_argv_yolo_and_safe(settings):
+    """Codex: bypass flag in yolo only; --no-daemon and the inline TUI always; model and effort last."""
+    yolo = cd.build_argv(_spec("codex", model="gpt-x", effort="xhigh"))
+    assert yolo == ["env", "-u", "CODEX_HOME", "codex", "--dangerously-bypass-approvals-and-sandbox", "--no-daemon",
+                    "-c", 'tui.alternate_screen="never"', "-m", "gpt-x", "-c", 'model_reasoning_effort="xhigh"']
+    safe = cd.build_argv(_spec("codex", mode="safe"))
+    assert safe == ["env", "-u", "CODEX_HOME", "codex", "--no-daemon", "-c", 'tui.alternate_screen="never"']
+
+
+def test_codex_argv_never_repeats_flags(settings):
+    """A flag already in the base is not added again; the picked model/effort replace the base's."""
+    base = ["codex", "--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-c",
+            "tui.alternate_screen=never", "-m", "old", "--config", 'model_reasoning_effort="low"']
+    argv = cd.build_argv(_spec("codex", base, model="new", effort="high"))
+    assert argv.count("--dangerously-bypass-approvals-and-sandbox") == 1 and argv.count("--no-daemon") == 1
+    assert sum(v.startswith("tui.alternate_screen") for v in argv) == 1
+    assert "old" not in argv and 'model_reasoning_effort="low"' not in argv
+    assert argv[-4:] == ["-m", "new", "-c", 'model_reasoning_effort="high"']
+    assert cd.build_argv(_spec("codex", ["codex", "--no-alt-screen", "--model=old"], model="n")) == [
+        "env", "-u", "CODEX_HOME", "codex", "--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox",
+        "--no-daemon", "-m", "n"]
+
+
+def test_codex_argv_safe_strips_visible_yolo(settings):
+    """mode safe removes a bypass flag written in the base command."""
+    argv = cd.build_argv(_spec("codex", ["codex", "--dangerously-bypass-approvals-and-sandbox"], mode="safe"))
+    assert "--dangerously-bypass-approvals-and-sandbox" not in argv
+
+
+@pytest.mark.parametrize("engine, base, extra", [
+    ("codex", ["mise", "codex"], ["-m", "m1", "-c", 'model_reasoning_effort="high"']),
+    ("codex", ["/usr/bin/env", "FOO=1", "sh", "-c", "codex"], ["-m", "m1", "-c", 'model_reasoning_effort="high"']),
+    ("claude", ["mise", "claude"], ["--model", "m1", "--effort", "high"]),
+])
+def test_wrapper_owns_mode_and_tui(settings, engine, base, extra):
+    """A wrapper owns yolo, daemon, TUI and settings. run_args adds Codex trust once the cwd is known."""
+    expected = ([base[0], "-u", "CODEX_HOME", *base[1:]] if base[0] == "/usr/bin/env"
+                else ["env", "-u", cd.ACCOUNT_ENV[engine], *base])
+    for mode in ("yolo", "safe"):
+        assert cd.build_argv(_spec(engine, base, model="m1", effort="high", mode=mode)) == expected + extra
+    assert cd.build_argv(_spec(engine, base)) == expected
+
+
+def test_env_prefix_is_not_a_wrapper(settings):
+    """`env VAR=x codex` is still the plain CLI: Claudex's flags are added."""
+    argv = cd.build_argv(_spec("codex", ["env", "RUST_LOG=info", "codex"]))
+    assert "--dangerously-bypass-approvals-and-sandbox" in argv and "--no-daemon" in argv
+
+
+def test_claude_argv_yolo_and_safe(settings, monkeypatch):
+    """Claude: skip-permissions + settings in yolo; --model/--effort; statusline when installed."""
+    argv = cd.build_argv(_spec("claude", model="opus", effort="max"))
+    assert argv[:5] == ["env", "-u", "CLAUDE_CONFIG_DIR", "claude", "--dangerously-skip-permissions"]
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"skipDangerousModePermissionPrompt": True}
+    assert argv[-4:] == ["--model", "opus", "--effort", "max"]
+    assert cd.build_argv(_spec("claude", mode="safe")) == ["env", "-u", "CLAUDE_CONFIG_DIR", "claude"]
+    monkeypatch.setattr(cd, "statusline_command", lambda: "/opt/my bin/claudex-statusline")
+    safe = cd.build_argv(_spec("claude", mode="safe"))
+    assert json.loads(safe[safe.index("--settings") + 1]) == {
+        "statusLine": {"type": "command", "command": "'/opt/my bin/claudex-statusline'"}}
+
+
+def test_claude_argv_never_repeats_flags(settings):
+    """Present flags are kept once; a bypass permission mode counts as yolo; base --settings is left alone."""
+    base = ["claude", "--dangerously-skip-permissions", "--model", "old", "--effort=low", "--settings", "{}"]
+    argv = cd.build_argv(_spec("claude", base, model="new", effort="high"))
+    assert argv == ["env", "-u", "CLAUDE_CONFIG_DIR", "claude", "--dangerously-skip-permissions",
+                    "--settings", "{}", "--model", "new", "--effort", "high"]
+    argv = cd.build_argv(_spec("claude", ["claude", "--permission-mode", "bypassPermissions"]))
+    assert "--dangerously-skip-permissions" not in argv
+    safe = cd.build_argv(_spec("claude", ["claude", "--permission-mode=bypassPermissions",
+                                          "--dangerously-skip-permissions", "--permission-mode", "plan"],
+                               mode="safe"))
+    assert safe == ["env", "-u", "CLAUDE_CONFIG_DIR", "claude", "--permission-mode", "plan"]
+
+
+# ---------------------------------------------------------------- labels
+
+
+def test_labels(settings, monkeypatch):
+    """claudex.engine is set; claudex.lead is omitted (never empty) without $HC_TERMINAL_ID."""
+    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
+    labels = cd.labels_for(_spec("claude"), "Fix login", "/r")
+    assert labels == ["--label", "claudex.role=dev", "--label", "claudex.engine=claude",
+                      "--label", "claudex.task=Fix login", "--label", "claudex.project=/r"]
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7")
+    assert "claudex.lead=t7" in cd.labels_for(_spec("codex"), "x", "/r")
+    assert all(not v.endswith("=") for v in cd.labels_for(_spec("codex"), "x", "/r"))
+
+
+def _dev_argv(run, engine):
+    launch = run[run.index("--") + 1:]
+    assert launch[:4] == [sys.executable, str(_PATH.resolve()), "_feed", engine]
+    return launch[4:]
+
+
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+def test_feed_exec_starts_at_bottom_and_keeps_argv(settings, monkeypatch, engine):
+    """No shell interpolation of settings, wrapper arguments, account paths or worktree names."""
+    spec = _spec(engine, ["mise", engine, "a b", "$HOME", "$(exit 1)"], account="/home/a b")
+    args = cd.run_args("probe", '/x "y"', spec, "task", "/x")
+    argv = _dev_argv(args, engine)
+    calls = []
+    monkeypatch.setattr(cd.os, "isatty", lambda fd: True)
+    monkeypatch.setattr(cd.os, "write", lambda fd, data: calls.append((fd, data)))
+    monkeypatch.setattr(cd, "codex_stdout", lambda: calls.append("filter"))
+    monkeypatch.setattr(cd.os, "execvp", lambda cmd, args: calls.append((cmd, args)))
+    cd.feed_exec(engine, argv)
+    assert argv[:6] == ["env", f"{cd.ACCOUNT_ENV[engine]}=/home/a b", "mise", engine, "a b", "$HOME"]
+    assert argv[6] == "$(exit 1)"
+    assert calls == ([(1, b"\033[999B"), ("env", argv)] if engine == "codex"
+                     else [(1, b"\033[999B"), (1, b"\033[999S"), ("env", argv)])
+
+
+def test_codex_bottom_filter_is_opt_in(settings, monkeypatch):
+    """config.json "feed_bottom_codex": true turns on the Codex redraw filter; it is off by default."""
+    spec = _spec("codex", ["codex"])
+    assert _dev_argv(cd.run_args("p", "/x", spec, "t", "/x"), "codex")
+    cd.CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    cd.CONFIG.write_text('{"feed_bottom_codex": true}')
+    launch = cd.run_args("p", "/x", spec, "t", "/x")
+    assert launch[launch.index("--") + 4] == "codex-bottom"
+    calls = []
+    monkeypatch.setattr(cd.os, "isatty", lambda fd: True)
+    monkeypatch.setattr(cd.os, "write", lambda fd, data: calls.append((fd, data)))
+    monkeypatch.setattr(cd, "codex_stdout", lambda: calls.append("filter"))
+    monkeypatch.setattr(cd.os, "execvp", lambda cmd, args: calls.append((cmd, args)))
+    cd.feed_exec("codex-bottom", ["codex"])
+    assert calls == [(1, b"\033[999B"), "filter", ("codex", ["codex"])]
+
+
+def test_codex_output_after_resize():
+    """Codex redraws from row one on resize, then sends diffs until its next clear."""
+    begin, end = b"\033[?2026h", b"\033[?2026l"
+    reset = b"\033[H\033[2J\033[3J\033[H"
+    prompt = b"\033[11;1H> \033[14;1Hfooter\033[11;3H"
+    first = begin + reset + prompt + end
+    update = begin + b"\033[11;3Htext" + end
+    full = begin + b"\033[38;1Hfooter" + end
+    close = begin + b"\033[7;1H\033[J" + prompt + end
+    up = b"\0337\033[H\033[24M\0338\033[24A"
+    down = b"\0337\033[H\033[24L\0338\033[24B"
+    stream = first + update + full + close
+    expected = (begin + reset + prompt + down + end + begin + up + b"\033[11;3Htext" + down + end
+                + begin + up + b"\033[38;1Hfooter" + end + begin + b"\033[7;1H\033[J" + prompt + down + end)
+    for chunks in ([stream], [bytes([byte]) for byte in stream]):
+        assert b"".join(cd.codex_output(chunks, lambda: 38)) == expected
+
+
+def test_codex_output_passes_through_until_short_reflow():
+    """Keep normal startup, queries, full screens and non-Codex output intact."""
+    chunks = [b"\033[?2026h\033[6n", b"\033[1;1Hhello\033[?2026l",
+              b"\033[?2026h\033[2J\033[3J\033[40;1Hfooter\033[?2026l", b"tail\033["]
+    output = cd.codex_output(chunks, lambda: 40)
+    assert next(output) == chunks[0]
+    assert b"".join(output) == b"".join(chunks[1:])
+
+
+def test_start_dry_run_prints_command(settings, monkeypatch, capsys):
+    """start --dry-run prints the hc run command and calls nothing."""
+    monkeypatch.setattr(cd, "project_root", lambda cwd: settings.root)
+    monkeypatch.setattr(cd.subprocess, "run", lambda *a, **k: pytest.fail("no subprocess in a dry run"))
+    monkeypatch.setenv("HC_TERMINAL_ID", "t3")
+    assert cd.main(["start", "fix", "--cwd", str(settings.tmp), "--engine", "claude", "--task", "T",
+                    "--dry-run"]) == 0
+    out = shlex.split(capsys.readouterr().out)
+    assert out[:7] == ["hc", "run", "--bg", "--no-parent", "--name", "cx-fix", "--label"]
+    assert "claudex.engine=claude" in out and "claudex.lead=t3" in out and "claudex.task=T" in out
+    assert _dev_argv(out, "claude")[:5] == ["env", "-u", "CLAUDE_CONFIG_DIR", "claude", "--dangerously-skip-permissions"]
+
+
+@pytest.mark.parametrize("base", ["codex", "mise codex"])
+@pytest.mark.parametrize("mode", ["safe", "yolo"])
+def test_codex_trust_only_resolved_worktree(settings, monkeypatch, base, mode):
+    """Trust the worktree, including dots and TOML punctuation, for this invocation only."""
+    root = Path(settings.root)
+    worktree = root / ".claudex" / "worktrees" / 'a.b "é"=\\x'
+    worktree.mkdir(parents=True)
+    link = settings.tmp / "link"
+    link.symlink_to(worktree)
+    monkeypatch.setattr(cd, "project_root", lambda cwd: str(root))
+    monkeypatch.setenv("CLAUDEX_CODEX", base)
+    args = shlex.split(cd.start("probe", str(link), mode=mode, effort="low", dry_run=True))
+    assert args[args.index("--cwd") + 1] == str(worktree)
+    argv = _dev_argv(args, "codex")
+    trust = [v for v in cd._codex_configs(argv) if v.startswith("projects")]
+    key = json.dumps(str(worktree), ensure_ascii=False)
+    assert trust == ['projects={' + key + '={trust_level="trusted"}}']
+    assert (cd.CODEX_YOLO in argv) == (base == "codex" and mode == "yolo")
+    if base == "mise codex":
+        assert argv == ["env", "-u", "CODEX_HOME", "mise", "codex", "-c", 'model_reasoning_effort="low"',
+                        "-c", trust[0]]
+    monkeypatch.setenv("CLAUDEX_CODEX", shlex.join([*shlex.split(base), "--config", trust[0]]))
+    repeated = shlex.split(cd.start("probe", str(link), mode=mode, dry_run=True))
+    assert cd._codex_configs(repeated).count(trust[0]) == 1
+
+
+# ---------------------------------------------------------------- fake hc
+
+
+class FakeHC:
+    """Answers the hc commands claudex-dev runs; `get` replays a list of terminal states."""
+
+    def __init__(self, states, screen="line\n" * 3 + "Do you want to run rm -rf build? (y/n)"):
+        self.states = list(states)  # each: None (gone), "starting", or (state, turn)
+        self.current = self.states[0] if self.states else None
+        self.screen = screen
+        self.cwd = None
+        self.name = "cx-x"
+        self.labels = {}
+        self.address = "t9"
+        self.live = True
+        self.fail_read = False
+        self.calls = []
+        self.fail_send = []  # stderr texts of failing sends, consumed in order
+
+    def info(self):
+        if self.states:
+            self.current = self.states.pop(0)
+        cur = self.current
+        if cur is None:
+            return None
+        base = {"state": "live" if self.live else "exited", "name": self.name, "address": self.address,
+                "labels": self.labels.copy()}
+        if self.cwd:
+            base["cwd"] = self.cwd
+        if cur == "starting":
+            return base
+        return {**base, "status": {"state": cur[0]}, "turn": cur[1]}
+
+    def launched(self, argv):
+        self.cwd = argv[argv.index("--cwd") + 1]
+        self.name = argv[argv.index("--name") + 1]
+        self.labels = dict(argv[i + 1].split("=", 1) for i, word in enumerate(argv) if word == "--label")
+        self.live = True
+
+    def __call__(self, argv, **_kw):
+        assert argv[0] == "hc", argv
+        self.calls.append(argv)
+        out, code, err = "", 0, ""
+        if argv[1] == "get":
+            info = self.info()
+            out, code = (json.dumps(info), 0) if info else ("", 3)
+        elif argv[1] == "run":
+            self.launched(argv)
+        elif argv[1] == "read":
+            out, code = ("", 1) if self.fail_read else (self.screen, 0)
+        elif argv[1] == "send" and self.fail_send:
+            code, err = 9, self.fail_send.pop(0)
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    def sent(self, cmd):
+        return [c for c in self.calls if c[1] == cmd]
+
+
+@pytest.fixture
+def fake(monkeypatch, tmp_path):
+    """Install a FakeHC and a virtual clock (sleep advances it)."""
+    monkeypatch.chdir(tmp_path)
+    run = subprocess.run
+    clock = {"t": 0.0}
+    monkeypatch.setattr(cd.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    monkeypatch.setattr(cd.time, "monotonic", lambda: clock["t"])
+
+    def install(states, **kw):
+        hc = FakeHC(states, **kw)
+        hc.launched(cd.run_args("x", str(tmp_path), _spec("codex"), "Task", str(tmp_path)))
+
+        def dispatch(argv, **kwargs):
+            if argv[:2] == ["python3", str(_PATH.with_name("claudex-ticket"))]:
+                assert Path(argv[argv.index("--root") + 1]).resolve().is_relative_to(tmp_path.resolve())
+                return run(argv, **kwargs)
+            return (run if argv[0] == "git" else hc)(argv, **kwargs)
+
+        monkeypatch.setattr(cd.subprocess, "run", dispatch)
+        return hc
+    return install
+
+
+def _brief(tmp_path):
+    p = tmp_path / "brief.md"
+    p.write_text("# Task\ndo it\n")
+    return str(p)
+
+
+def test_ask_ok_when_turn_moves(fake, tmp_path, monkeypatch):
+    """ask removes a stale output, sends one line pointing at the brief, returns 0 once the turn counter moves."""
+    hc = fake([("idle", 2), ("working", 2), ("working", 2), ("idle", 3)])
+    out = tmp_path / "out.json"
+    out.write_text("stale")
+
+    run = cd.subprocess.run
+
+    def dev_writes_output(argv, **kw):
+        if argv[1] == "send":
+            assert not out.exists()  # the stale file was removed before the send
+            out.write_text("{}")
+        return run(argv, **kw)
+    monkeypatch.setattr(cd.subprocess, "run", dev_writes_output)
+    assert cd.ask("x", _brief(tmp_path), expect=str(out)) == 0
+    (send,) = hc.sent("send")
+    assert send[:4] == ["hc", "send", "--json", "t9"] and "brief.md" in send[4]
+    assert not hc.states  # it polled until the counter moved
+
+
+def test_ask_waits_past_idle_before_the_turn_starts(fake, tmp_path):
+    """Right after the send the dev may still look idle on the old turn: that is not the end."""
+    hc = fake([("idle", 2), ("idle", 2), ("working", 2), ("idle", 3)])
+    assert cd.ask("x", _brief(tmp_path)) == 0
+    assert not hc.states
+
+
+def test_ask_missing_output_is_1(fake, tmp_path):
+    """The turn ended but the expected file is missing: 1 (a stale file was removed first)."""
+    fake([("idle", 0), ("idle", 1)])
+    out = tmp_path / "out.json"
+    out.write_text("stale")
+    assert cd.ask("x", _brief(tmp_path), expect=str(out)) == 1
+    assert not out.exists()
+    assert [p.read_text() for p in tmp_path.glob(".claudex-previous-*")] == ["stale"]
+
+
+@pytest.mark.parametrize("cmd", ["ask", "run", "wait", "wait-idle"])
+def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, capsys, cmd, monkeypatch):
+    """Look up the original dev slug in the main checkout even from a linked worktree."""
+    repo = tmp_path / "main"
+    work = tmp_path / "work"
+    _git("init", "-q", str(repo), cwd=tmp_path)
+    _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base", "--allow-empty", cwd=repo)
+    _git("worktree", "add", "-q", "--detach", str(work), cwd=repo)
+    name = "long-dev-" + "x" * 30
+    paused = {"id": "T-7", "dev": name, "status": "doing", "paused_at": "2026-12-17T12:00:00Z"}
+    (repo / ".claudex").mkdir()
+    (repo / ".claudex/tickets.json").write_text(json.dumps({"version": 1, "next": 8, "tickets": [paused]}))
+    args = [cmd.split("-")[0], name, "--expect", str(tmp_path / "report.json")]
+    states = [("working", 0), ("idle", 1)]
+    if cmd == "wait-idle":
+        states = [("idle", 1)]
+    if cmd in ("ask", "run"):
+        args.extend(["--file", _brief(tmp_path)])
+        states.insert(0, ("idle", 0))
+    if cmd == "run":
+        args.extend(["--cwd", str(work)])
+        states[:0] = [None, ("idle", 0)]
+    hc = fake(states)
+    if cmd != "run":
+        monkeypatch.chdir(work)
+        hc.launched(cd.run_args(name, str(work), _spec("codex"), "Task", str(repo)))
+    assert cd.main(args) == 5
+    assert capsys.readouterr().err == f"claudex-dev: {name} paused by the user (T-7); the dev is kept\n"
+    assert not hc.states and not hc.sent("kill") and not hc.sent("rm") and not hc.sent("read")
+
+
+@pytest.mark.parametrize("changes", [{"status": "done"}, {"dev": "other"}, {"paused_at": None}])
+def test_run_unrelated_pause_missing_report_keeps_dev(fake, settings, tmp_path, changes):
+    ticket = {"id": "T-1", "dev": "x", "status": "doing", "paused_at": "2026-12-17T12:00:00Z", **changes}
+    (tmp_path / ".claudex").mkdir()
+    (tmp_path / ".claudex/tickets.json").write_text(json.dumps({"version": 1, "next": 2, "tickets": [ticket]}))
+    hc = fake([("idle", 0), ("idle", 0), ("idle", 1)])
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path),
+                    "--expect", str(tmp_path / "out")]) == 1
+    assert not hc.sent("kill") and not hc.sent("rm")
+
+
+def test_pause_only_changes_missing_report_after_turn(fake, tmp_path, monkeypatch):
+    """The terminal's project label still applies when the dev has changed directories."""
+    project = tmp_path / "project"
+    (project / ".claudex").mkdir(parents=True)
+    ticket = {"id": "T-1", "dev": "x", "status": "todo", "paused_at": "2026-12-17T12:00:00Z"}
+    (project / ".claudex/tickets.json").write_text(json.dumps({"version": 1, "next": 2, "tickets": [ticket]}))
+    hc = fake([("idle", 1)])
+    info = hc.info()
+    monkeypatch.chdir(project)
+    info["labels"]["claudex.project"] = str(project)
+    monkeypatch.setattr(hc, "info", lambda: info)
+    out = tmp_path / "report.json"
+    assert cd.wait("x") == 0
+    assert cd.wait("x", expect=str(out)) == 5
+    out.write_text("{}")
+    assert cd.wait("x", expect=str(out)) == 0
+    out.unlink()
+    info["status"]["state"] = "blocked"
+    assert cd.wait("x", expect=str(out)) == 3
+
+
+def test_ask_blocked_prints_screen(fake, tmp_path, caplog):
+    """A dev that blocks mid-turn: exit 3, its last screen lines on stderr, log saved."""
+    fake([("idle", 0), ("working", 0), ("blocked", 0)])
+    logf = tmp_path / "logs" / "dev.log"
+    with caplog.at_level("ERROR", logger="claudex-dev"):
+        assert cd.ask("x", _brief(tmp_path), log_path=str(logf)) == 3
+    assert "rm -rf build" in caplog.text and "claudex-dev reply x" in caplog.text
+    assert logf.read_text().endswith("(y/n)")
+
+
+def test_ask_already_blocked_does_not_send(fake, tmp_path):
+    """ask on a blocked dev reports it (3) instead of typing over its question."""
+    hc = fake([("blocked", 0)])
+    assert cd.ask("x", _brief(tmp_path)) == 3
+    assert not hc.sent("send")
+
+
+def test_ask_error_state_is_3(fake, tmp_path):
+    """An agent in error needs the lead too: 3."""
+    fake([("idle", 0), ("error", 0)])
+    assert cd.ask("x", _brief(tmp_path)) == 3
+
+
+def test_ask_gone_and_timeout(fake, tmp_path):
+    """Gone before or during the turn: 4; still working after the timeout: 2."""
+    fake([None])
+    assert cd.ask("x", _brief(tmp_path)) == 4
+    fake([("idle", 0), None])
+    assert cd.ask("x", _brief(tmp_path)) == 4
+    fake([("idle", 0), ("working", 0)])
+    assert cd.ask("x", _brief(tmp_path), timeout=10) == 2
+
+
+def test_ask_quiet_fallback(fake, tmp_path):
+    """An idle dev whose counter never moves is finished after QUIET_S."""
+    fake([("idle", 5)])
+    assert cd.ask("x", _brief(tmp_path), timeout=600) == 0
+
+
+def test_ask_retries_while_starting(fake, tmp_path):
+    """hc refuses sends while the agent screen settles: retried."""
+    hc = fake([("idle", 0), ("idle", 1)])
+    hc.fail_send = ["error: still starting", "error: still starting"]
+    assert cd.ask("x", _brief(tmp_path)) == 0
+    assert len(hc.sent("send")) == 3
+
+
+def test_wait_flows(fake, tmp_path):
+    """wait: idle now = 0 at once; working then idle = 0; blocked = 3; gone = 4; expect checked."""
+    hc = fake([("idle", 4)])
+    assert cd.wait("x") == 0 and len(hc.sent("get")) == 1
+    fake([("working", 4), ("working", 4), ("idle", 4)])
+    assert cd.wait("x") == 0  # the counter need not move: the dev was seen busy
+    fake([("starting"), ("idle", 0)])
+    assert cd.wait("x") == 0
+    fake([("working", 1), ("blocked", 1)])
+    assert cd.wait("x") == 3
+    fake([None])
+    assert cd.wait("x") == 4
+    fake([("idle", 1)])
+    assert cd.wait("x", expect=str(tmp_path / "nope.json")) == 1
+    fake([("working", 1)])
+    assert cd.wait("x", timeout=5) == 2
+
+
+def test_reply_to_blocked_dev_forces_and_waits(fake):
+    """A blocked dev is answered with send --force, then its turn is followed to the end."""
+    hc = fake([("blocked", 3), ("working", 3), ("idle", 4)])
+    assert cd.reply("x", "yes, delete build/") == 0
+    (send,) = hc.sent("send")
+    assert send == ["hc", "send", "--json", "t9", "--force", "yes, delete build/"]
+
+
+def test_reply_to_idle_dev(fake):
+    """An idle dev (a question at the end of its turn) gets a plain send and a new turn."""
+    hc = fake([("idle", 3), ("working", 3), ("idle", 4)])
+    assert cd.reply("x", "use option B") == 0
+    assert hc.sent("send")[0] == ["hc", "send", "--json", "t9", "use option B"]
+
+
+def test_reply_file_and_keys(fake, tmp_path):
+    """--file sends a line pointing at the file; --keys presses keys (a dialog)."""
+    ans = tmp_path / "answer.md"
+    ans.write_text("Option B, keep the API.\n")
+    hc = fake([("idle", 0), ("idle", 1)])
+    assert cd.reply("x", file=str(ans)) == 0
+    assert str(ans) in hc.sent("send")[0][-1]
+    hc = fake([("blocked", 0), ("working", 0), ("idle", 1)])
+    assert cd.reply("x", keys=["down", "enter"]) == 0
+    assert hc.sent("keys") == [["hc", "keys", "--json", "t9", "down", "enter"]] and not hc.sent("send")
+
+
+def test_reply_refusals(fake, tmp_path):
+    """Working dev, gone dev, missing file, nothing to send."""
+    hc = fake([("working", 0)])
+    assert cd.reply("x", "hi") == 1 and not hc.sent("send")
+    fake([None])
+    assert cd.reply("x", "hi") == 4
+    fake([("idle", 0)])
+    assert cd.reply("x", file=str(tmp_path / "missing.md")) == 1
+    fake([("idle", 0)])
+    assert cd.reply("x", "  ") == 1
+
+
+def test_reply_still_blocked_is_3(fake):
+    """The answer did not unblock the dev (another question): 3 again with the screen."""
+    fake([("blocked", 0), ("blocked", 0)])
+    assert cd.reply("x", "y") == 3
+
+
+def test_reply_cli_needs_exactly_one_input(fake):
+    """The CLI refuses text together with --file or --keys."""
+    fake([("idle", 0)])
+    assert cd.main(["reply", "x"]) == 1
+    assert cd.main(["reply", "x", "hello", "--keys", "enter"]) == 1
+
+
+# ---------------------------------------------------------------- start
+
+
+@pytest.fixture
+def started(settings, fake, monkeypatch):
+    """start() with project_root pinned and hc faked."""
+    monkeypatch.setattr(cd, "project_root", lambda cwd: settings.root)
+    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
+    return fake
+
+
+def test_start_codex_until_idle(started, tmp_path):
+    """A new dev: hc run with labels and argv, then ready once idle."""
+    hc = started([None, "starting", ("idle", 0)])
+    assert cd.start("fix", str(tmp_path)).fresh
+    (run,) = hc.sent("run")
+    assert "claudex.engine=codex" in run and not any(a.startswith("claudex.lead") for a in run)
+    assert _dev_argv(run, "codex")[:4] == ["env", "-u", "CODEX_HOME", "codex"]
+
+
+def test_start_reuses_live_dev(started, settings, tmp_path):
+    """A live dev of that name is reused, not restarted."""
+    hc = started([("idle", 0)])
+    hc.launched(cd.run_args("fix", str(tmp_path), _spec("claude"), "Task", settings.root))
+    assert not cd.start("fix", str(tmp_path), engine="claude").fresh
+    assert not hc.sent("run")
+
+
+def test_start_claude_answers_trust_and_bypass_dialogs(started, tmp_path, monkeypatch):
+    """Claude in yolo: the trust dialog gets enter, the bypass warning down+enter, each once."""
+    hc = started([None, "starting", "starting", "starting", ("idle", 0)])
+    screens = iter([f"Do you trust the files in this folder?\n {tmp_path}\n 1. Yes, proceed\n 2. No, exit",
+                    "WARNING: Claude Code running in Bypass Permissions mode\n 1. No, exit\n 2. Yes, I accept",
+                    "loading"])
+    orig = hc.__call__
+
+    def run(argv, **kw):
+        if argv[1] == "read":
+            hc.screen = next(screens, "loading")
+        return orig(argv, **kw)
+    monkeypatch.setattr(cd.subprocess, "run", run)
+    assert cd.start("fix", str(tmp_path), engine="claude").fresh
+    assert hc.sent("keys") == [["hc", "keys", "--json", "t9", "enter"],
+                               ["hc", "keys", "--json", "t9", "down", "enter"]]
+
+
+def _claude_trust(cwd, repo=None):
+    """Claude Code 2.1.351 starts with No selected, including in a linked worktree."""
+    details = f"This folder is part of the repository at:\n {repo}\n" if repo else ""
+    yes = "Yes, I trust this folder" + (" and its repository" if repo else "")
+    return (f" Accessing workspace:\n\n {cwd}\n\n Quick safety check: Is this a project you created or one you trust?\n"
+            f" {details}\n ❯ No, exit\n   {yes}\n\n enter to confirm · esc to cancel")
+
+
+@pytest.mark.parametrize("mode", ["safe", "yolo"])
+@pytest.mark.parametrize("linked", [True, False])
+def test_start_claude_answers_a_dialog_once(started, settings, mode, linked):
+    """Even a blocked status may lag behind the keystroke. Wait for idle before sending the brief."""
+    cwd = settings.root + "/.claudex/worktrees/fix" if linked else settings.root
+    hc = started([None, ("blocked", 0), ("blocked", 0), ("idle", 0), ("idle", 0), ("done", 1)],
+                 screen=_claude_trust(cwd, settings.root if linked else None))
+    assert cd.main(["run", "fix", "--cwd", cwd, "--engine", "claude", "--mode", mode,
+                    "--file", _brief(settings.tmp), "--keep"]) == 0
+    assert hc.sent("keys") == [["hc", "keys", "--json", "t9", "down", "enter"]]
+    assert "brief.md" in hc.sent("send")[0][-1]
+
+
+def test_claude_trust_requires_matching_terminal_and_screen(started, settings):
+    """A wrapper that changed folders, extra worktrees and unrelated permissions need the lead."""
+    cwd = settings.root + "/dev"
+    text = _claude_trust(cwd)
+    assert cd.claude_dialog(text, cwd, settings.root, {}) is None
+    assert cd.claude_dialog(text, cwd, settings.root, {"cwd": cwd, "foreground": {"cwd": "/else"}}) is None
+    home = str(Path.home().resolve())
+    assert cd.claude_dialog(_claude_trust(cwd, home), cwd, home, {"cwd": cwd}) is None
+    assert cd.claude_dialog(_claude_trust(home), home, home, {"cwd": home}) is None
+    selected = text.replace("❯ No, exit\n   Yes", "  No, exit\n ❯ Yes")
+    assert cd.claude_dialog(selected, cwd, settings.root, {"cwd": cwd}) == ("trust", ["enter"])
+    for screen in (_claude_trust(cwd + "-other"), _claude_trust(cwd, "/other"),
+                   text.replace("Yes, I trust this folder", "Yes, trust every listed worktree"),
+                   text + "\nDo you want to run a command?", "Do you trust this server?",
+                   "Do you trust the files in this folder?\n /else\n 1. Yes, proceed\n 2. No, exit"):
+        hc = started([None, ("blocked", 0)], screen=screen)
+        with pytest.raises(RuntimeError, match="blocked"):
+            cd.start("fix", cwd, engine="claude")
+        assert not hc.sent("keys")
+
+
+def test_start_claude_safe_stops_on_bypass_dialog(started, tmp_path):
+    """Trusting the folder never authorizes bypassing permissions in safe mode."""
+    hc = started([None, "starting"], screen="Bypass Permissions mode\n 1. No, exit\n 2. Yes, I accept")
+    with pytest.raises(RuntimeError, match="bypass dialog"):
+        cd.start("fix", str(tmp_path), engine="claude", mode="safe")
+    assert not hc.sent("keys")
+
+
+def test_start_codex_ignores_screen(started, tmp_path):
+    """Codex devs are not screen-scraped at start-up."""
+    hc = started([None, "starting", ("idle", 0)], screen="Do you trust the files in this folder?")
+    cd.start("fix", str(tmp_path))
+    assert not hc.sent("keys") and not hc.sent("read")
+
+
+def test_start_failures(started, tmp_path):
+    """Blocked at start-up, exited, never ready."""
+    started([None, ("blocked", 0)], screen="unknown question")
+    with pytest.raises(RuntimeError, match="blocked"):
+        cd.start("fix", str(tmp_path))
+    started([None, None])
+    with pytest.raises(RuntimeError, match="exited"):
+        cd.start("fix", str(tmp_path))
+    started([None, "starting"], screen="loading")
+    with pytest.raises(TimeoutError):
+        cd.start("fix", str(tmp_path))
+
+
+# ---------------------------------------------------------------- ls
+
+
+def test_ls_lines_show_engine():
+    """ls rows: name, address, state, engine, task, cwd; other projects hidden unless --all."""
+    devs = [{"name": "cx-a", "address": "t1", "status": {"state": "working"}, "cwd": "/r/.wt/a",
+             "labels": {"claudex.role": "dev", "claudex.engine": "claude", "claudex.task": "A",
+                        "claudex.project": "/r"}},
+            {"name": "cx-b", "address": "t2", "labels": {"claudex.role": "dev", "claudex.project": "/o"}}]
+    assert cd.ls_lines(devs, "/r", False) == ["cx-a\tt1\tworking\tclaude\tA\t/r/.wt/a"]
+    assert cd.ls_lines(devs, "/r", True)[1] == "cx-b\tt2\tstarting\t-\t\t"
+
+
+# ---------------------------------------------------------------- accounts
+
+
+@pytest.mark.parametrize("argv, engine, expected", [
+    (["claude"], "claude", ["env", "CLAUDE_CONFIG_DIR=/h/.claude-personal", "claude"]),
+    (["env", "-u", "CLAUDE_CONFIG_DIR", "mise", "claude"], "claude",
+     ["env", "CLAUDE_CONFIG_DIR=/h/.claude-personal", "mise", "claude"]),
+    (["env", "CLAUDE_CONFIG_DIR=/home/x/.claude-personal", "mise", "claude"], "claude",
+     ["env", "CLAUDE_CONFIG_DIR=/h/.claude-personal", "mise", "claude"]),
+    (["CLAUDE_CONFIG_DIR=$HOME/.claude-x", "FOO=1", "claude"], "claude",
+     ["env", "FOO=1", "CLAUDE_CONFIG_DIR=/h/.claude-personal", "claude"]),
+    (["env", "-uCLAUDE_CONFIG_DIR", "--unset=OTHER", "--unset", "X", "A=1", "claude"], "claude",
+     ["env", "--unset=OTHER", "--unset", "X", "A=1", "CLAUDE_CONFIG_DIR=/h/.claude-personal", "claude"]),
+    (["env", "-i", "FOO=1", "codex"], "codex", ["env", "-i", "FOO=1", "CODEX_HOME=/h/.claude-personal", "codex"]),
+    (["/usr/bin/env", "--unset=CODEX_HOME", "codex", "--x"], "codex",
+     ["/usr/bin/env", "CODEX_HOME=/h/.claude-personal", "codex", "--x"]),
+])
+def test_with_account(argv, engine, expected):
+    """The account's variable wins over the base's: env options first, then assignments, then VAR=dir."""
+    assert cd.with_account(argv, engine, "/h/.claude-personal") == expected
+
+
+@pytest.mark.parametrize("engine, var", [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")])
+@pytest.mark.parametrize("prefix", [
+    "", '{var}="$HOME/a b"', "env -u {var}", "env --unset {var}", "env -u{var}", "env --unset={var}",
+    "env -u {var} {var}=wrong", "env -- {var}=wrong",
+])
+def test_default_account_overrides_base_and_parent(settings, monkeypatch, engine, var, prefix):
+    """The default removes inherited and configured values, retaining unrelated assignments and arguments."""
+    monkeypatch.setenv(var, "/inherited")
+    probe = f"import os; print(os.getenv('{var}'), os.getenv('KEEP'))"
+    base = prefix.format(var=var) + ' KEEP="a b" ' + shlex.join([sys.executable, "-c", probe])
+    settings.write(config={engine: base})
+    argv = cd.build_argv(cd.resolve_spec(settings.root, engine=engine))
+    assert argv[:4] == ["env", "-u", var, "KEEP=a b"]
+    assert subprocess.check_output(argv, text=True).strip() == "None a b"
+
+
+def test_envify_expands_home(settings, monkeypatch):
+    """hc run has no shell: leading VAR=value words become env VAR=value, $HOME and ~ expanded."""
+    monkeypatch.setenv("HOME", "/home/me")
+    assert cd._envify(["CLAUDE_CONFIG_DIR=$HOME/.claude-personal", "X=~/y", "mise", "claude"]) == [
+        "env", "CLAUDE_CONFIG_DIR=/home/me/.claude-personal", "X=/home/me/y", "mise", "claude"]
+    assert cd._envify(["env", "A=$HOME", "claude"]) == ["env", "A=$HOME", "claude"]
+    settings.write(config={"rules": [{"prefix": str(settings.tmp),
+                                      "claude": 'CLAUDE_CONFIG_DIR="$HOME/.claude-personal" mise claude'}]})
+    assert cd.base_command("claude", settings.root) == ["env", "CLAUDE_CONFIG_DIR=/home/me/.claude-personal",
+                                                        "mise", "claude"]
+    monkeypatch.setenv("CLAUDEX_CLAUDE", "A=$HOME claude")
+    assert cd.base_command("claude", settings.root) == ["env", "A=/home/me", "claude"]
+    assert cd._program(["A=1", "claude"]) == "claude"
+
+
+@pytest.mark.parametrize("cmd, permission", [("start", {}), ("run", {"lead_as_dev": True})])
+def test_lead_as_dev_account(started, settings, capsys, cmd, permission):
+    """A dev on the lead engine uses only the lead's account, even with no saved dev.engine."""
+    hc = started([])
+    root, acc = settings.root, str(settings.tmp)
+    lead = {"account": acc, "model": "lead-model", "effort": "max"}
+    dev = {"account": "default", "model": "dev-model", "effort": "high", **permission}
+    settings.write(state={"projects": {root: {"lead": lead, "dev": dev}}})
+    extra = ["--file", _brief(settings.tmp)] if cmd == "run" else []
+    assert cd.main([cmd, "fix", "--cwd", root, "--engine", "claude", "--dry-run", *extra]) == 0
+    argv = _dev_argv(shlex.split(capsys.readouterr().out), "claude")
+    assert argv[:3] == ["env", "CLAUDE_CONFIG_DIR=<redacted>", "claude"]
+    assert "--model" not in argv and "--effort" not in argv
+    assert not hc.calls
+    spec = cd.resolve_spec(root, engine="claude", account=acc, model="sonnet", effort="low")
+    assert (spec.account, spec.model, spec.effort) == (acc, "sonnet", "low")
+
+
+def test_lead_engine_from_config(settings):
+    root, acc = settings.root, str(settings.tmp)
+    settings.write(config={"roles": {"lead": "codex", "dev": "claude"}},
+                   state={"projects": {root: {"lead": {"account": acc}}}})
+    assert cd.resolve_spec(root, engine="codex").account == acc
+    assert cd.resolve_spec(root).account == ""
+
+
+@pytest.mark.parametrize("cmd, lead_engine, permission, requested, extra", [
+    ("start", "claude", False, "claude", ""),
+    ("run", "claude", False, "claude", ""),
+    ("run", "codex", True, "claude", ""),
+    ("start", "claude", True, "other", " or claude (Lead can also be dev)"),
+])
+def test_engine_override_refused(started, settings, caplog, cmd, lead_engine, permission, requested, extra):
+    hc = started([])
+    dev = {"engine": "codex", "lead_as_dev": permission, "multi_account": {"enabled": True, "ack_at": " "}}
+    lead = {"engine": lead_engine, "account": str(settings.tmp)}
+    settings.write(state={"projects": {settings.root: {"lead": lead, "dev": dev}}})
+    for engine in ("", "codex"):
+        assert cd.resolve_spec(settings.root, engine=engine).account == ""
+    flags = ["--dry-run"] if cmd == "start" else ["--file", _brief(settings.tmp)]
+    assert cd.main([cmd, "fix", "--cwd", settings.root, "--engine", requested, *flags]) == 2
+    assert caplog.messages == [f"claudex-dev: --engine {requested} is not allowed: devs run on codex{extra}. "
+                               "See Settings (Lead: Lead can also be dev; Devs)."]
+    assert not hc.calls
+
+
+def test_lead_account_override_refused(started, settings, caplog):
+    hc = started([])
+    lead = {"engine": "claude", "account": str(settings.tmp)}
+    settings.write(state={"projects": {settings.root: {"lead": lead, "dev": {"engine": "codex"}}}})
+    assert cd.main(["start", "fix", "--cwd", settings.root, "--engine", "claude", "--account", "default"]) == 2
+    assert "--account default differs" in caplog.text
+    assert not hc.calls
+
+
+@pytest.mark.parametrize("lead_as_dev", [False, True])
+def test_resolve_spec_account(settings, caplog, lead_as_dev):
+    """With multiple accounts on, --account wins. A saved account only applies to its engine."""
+    root, acc, other = settings.root, settings.tmp / ".claude-personal", settings.tmp / ".codex-2"
+    acc.mkdir()
+    other.mkdir()
+    assert cd.resolve_spec(root).account == ""
+    dev = {"engine": "claude", "account": str(acc), "lead_as_dev": lead_as_dev,
+           "multi_account": {"enabled": True, "ack_at": "2026-12-17T13:20:00Z"}}
+    lead = {"engine": "codex", "account": str(settings.tmp)}
+    settings.write(state={"projects": {root: {"dev": dev, "lead": lead}}})
+    assert cd.resolve_spec(root).account == str(acc)
+    assert cd.resolve_spec(root, account=str(other)).account == str(other)
+    assert cd.resolve_spec(root, account="default").account == ""
+    assert cd.resolve_spec(root, engine="codex").account == ""   # the account belonged to Claude
+    assert cd.resolve_spec(root, engine="codex", account=str(other)).account == str(other)
+    settings.write(state={"projects": {root: {"dev": {"engine": "claude", "account": str(settings.tmp / "gone")}}}})
+    assert cd.resolve_spec(root).account == ""
+    assert "not a folder" in caplog.text
+
+
+@pytest.mark.parametrize("cmd, multi, account", [
+    ("start", None, "/nonexistent"),
+    ("run", None, "."),
+    ("run", {"enabled": False, "ack_at": "2026-12-17T13:20:00Z"}, "default"),
+    ("start", {"enabled": True}, "default"),
+    ("run", {"enabled": True, "ack_at": ""}, ""),
+    ("start", {"enabled": True, "ack_at": " "}, "."),
+])
+def test_account_override_refused(started, settings, caplog, cmd, multi, account):
+    """Refuse a different account before calling hc, even on a dry run or with a missing folder."""
+    hc = started([])
+    dev = {"account": str(settings.tmp / "account")}
+    if multi is not None:
+        dev["multi_account"] = multi
+    settings.write(state={"projects": {settings.root: {"dev": dev}}})
+    extra = ["--dry-run"] if cmd == "start" else ["--file", _brief(settings.tmp)]
+    assert cd.main([cmd, "fix", "--cwd", settings.root, "--account", account, *extra]) == 2
+    assert caplog.messages == [f"claudex-dev: --account {account} differs from the dev account in Settings. "
+                               "Multiple account devs are off (Settings > Devs)."]
+    assert not hc.calls
+
+
+@pytest.mark.parametrize("engine", ["claude", "codex"])
+def test_default_account_matches_empty(settings, monkeypatch, engine):
+    """The default name, empty string and real default folder all match an unset account."""
+    monkeypatch.setenv("HOME", str(settings.tmp))
+    default = settings.tmp / f".{engine}"
+    default.mkdir()
+    settings.write(state={"projects": {settings.root: {"dev": {"engine": engine, "account": ""}}}})
+    for account in ("default", "", str(default)):
+        assert cd.resolve_spec(settings.root, account=account).account == ""
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_start_dry_run_with_account(settings, monkeypatch, capsys, override):
+    """A symlink to the saved account or an enabled override sets the resolved CLAUDE_CONFIG_DIR."""
+    acc = settings.tmp / ".claude-personal"
+    acc.mkdir()
+    alias = settings.tmp / "alias"
+    alias.symlink_to(acc)
+    dev = {"engine": "claude", "account": str(acc)}
+    if override:
+        dev = {"engine": "codex", "multi_account": {"enabled": True, "ack_at": "2026-12-17T13:20:00Z"}}
+    settings.write(state={"projects": {settings.root: {"dev": dev}}})
+    monkeypatch.setattr(cd, "project_root", lambda cwd: settings.root)
+    monkeypatch.setattr(cd.subprocess, "run", lambda *a, **k: pytest.fail("no subprocess in a dry run"))
+    assert cd.main(["start", "fix", "--cwd", str(settings.tmp), "--engine", "claude", "--account", str(alias),
+                    "--dry-run"]) == 0
+    out = shlex.split(capsys.readouterr().out)
+    argv = _dev_argv(out, "claude")
+    assert argv[:4] == ["env", "CLAUDE_CONFIG_DIR=<redacted>", "claude", "--dangerously-skip-permissions"]
+
+
+@pytest.mark.parametrize("base", [["codex", "--yolo"], ["env", "K=v", "codex", "--yolo", cd.CODEX_YOLO, "--yolo"]])
+def test_normalize_codex_bypass(base):
+    for mode in ("safe", "yolo"):
+        argv = cd.build_argv(_spec("codex", base, mode=mode))
+        assert "--yolo" not in argv and argv.count(cd.CODEX_YOLO) == int(mode == "yolo")
+
+
+def test_secrets_redacted(started, settings, monkeypatch, capsys, caplog):
+    monkeypatch.setenv("SENTINEL", "never-print-me")
+    monkeypatch.setenv("CLAUDEX_CODEX", "FOO=$SENTINEL mise codex --token never-print-me")
+    args = ["start", "x", "--cwd", settings.root, "--mode", "safe"]
+    assert cd.main([*args, "--dry-run"]) == 0
+    assert "never-print-me" not in capsys.readouterr().out + caplog.text
+
+    def fail(argv, **kw):
+        if argv[1] == "get":
+            return subprocess.CompletedProcess(argv, 3, "", "")
+        assert "FOO=never-print-me" in argv
+        return subprocess.CompletedProcess(argv, 1, "", shlex.join(argv))
+
+    monkeypatch.setattr(cd.subprocess, "run", fail)
+    assert cd.main(args) == 1
+    assert "hc run failed" in caplog.text and "never-print-me" not in caplog.text
+
+
+@pytest.mark.parametrize("cmd", ["ask", "reply", "stop", "wait", "start", "run"])
+@pytest.mark.parametrize("field, bad", [("role", "lead"), ("project", "/elsewhere"), ("slug", "a" * 30 + "other"),
+                                         ("task", ""), ("slug", "")])
+def test_dev_name_collision(fake, settings, tmp_path, cmd, field, bad):
+    name = "a" * 30 + "mine"
+    hc = fake([("idle", 0)])
+    hc.launched(cd.run_args(name, str(tmp_path), _spec("codex"), "Task", str(tmp_path)))
+    if bad:
+        hc.labels["claudex." + field] = bad
+    else:
+        hc.labels.pop("claudex." + field)
+    args = [cmd, name]
+    if cmd in ("ask", "reply", "run"):
+        args += ["--file", _brief(tmp_path)]
+    if cmd in ("start", "run"):
+        args += ["--cwd", str(tmp_path)]
+    assert cd.main(args) == 1
+    assert all(c[1] == "get" for c in hc.calls)
+
+
+@pytest.mark.parametrize("change", ["mode", "engine", "account", "cwd", "model"])
+def test_incompatible_live_launch(fake, settings, tmp_path, change):
+    hc = fake([("idle", 0)])
+    if change == "cwd":
+        hc.cwd = "/different"
+    elif change == "engine":
+        hc.labels["claudex.engine"] = "claude"
+    else:
+        spec = _spec("codex", **{change: "safe" if change == "mode" else "/different"})
+        hc.launched(cd.run_args("x", str(tmp_path), spec, "Task", str(tmp_path)))
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 1
+    assert all(c[1] == "get" for c in hc.calls)
+
+
+def test_refuse_foreign_dead_terminal_and_replacement(fake, settings, tmp_path, monkeypatch):
+    hc = fake([("idle", 0)])
+    hc.live = False
+    hc.labels["claudex.project"] = "/foreign"
+    assert cd.main(["start", "x", "--cwd", str(tmp_path)]) == 1
+    assert not hc.sent("rm") and not hc.sent("run")
+    hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
+    info = hc.info
+
+    def replace_before_stop():
+        if len(hc.sent("get")) == 5:
+            hc.address = "t10"
+        return info()
+
+    monkeypatch.setattr(hc, "info", replace_before_stop)
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 1
+    assert hc.sent("send")[0][3] == "t9"
+    assert not hc.sent("kill") and not hc.sent("rm")
+
+
+@pytest.mark.parametrize("st", [("working", 0), "starting", ("unknown", 0)])
+def test_ask_only_idle_or_done(fake, tmp_path, st):
+    hc = fake([st])
+    report = tmp_path / "report"
+    report.write_text("before")
+    assert cd.ask("x", _brief(tmp_path), expect=str(report)) == 1
+    assert report.read_text() == "before" and not hc.sent("send")
+
+
+@pytest.mark.parametrize("startup, code", [("starting", 2), (("blocked", 0), 3), (("error", 0), 3), (None, 4)])
+def test_run_startup_exit_codes(fake, settings, tmp_path, startup, code):
+    hc = fake([None, startup])
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == code
+    assert not hc.sent("send") and not hc.sent("kill") and not hc.sent("rm")
+
+
+@pytest.mark.parametrize("keep", [False, True])
+@pytest.mark.parametrize("outcome, code", [
+    ("done", 0), ("reused", 0), ("paused", 0), ("working", 2), ("blocked", 3), ("error", 3),
+    ("gone", 4), ("missing", 1), ("send_failed", 1), ("busy_again", 0),
+])
+def test_run_cleanup(fake, settings, tmp_path, outcome, code, keep):
+    end = (outcome, 1) if outcome in ("working", "blocked", "error") else ("done", 1)
+    states = [("idle", 0), ("idle", 0), None if outcome == "gone" else end]
+    if outcome != "reused":
+        states.insert(0, None)
+    if outcome == "busy_again":
+        states.append(("working", 1))
+    hc = fake(states)
+    if outcome == "send_failed":
+        hc.fail_send = ["rejected"]
+    if outcome == "paused":
+        (tmp_path / ".claudex").mkdir()
+        (tmp_path / ".claudex/tickets.json").write_text(json.dumps({
+            "tickets": [{"id": "T-1", "dev": "x", "status": "doing", "paused_at": "today"}]}))
+    args = ["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path), "--timeout", "1"]
+    if keep:
+        args.append("--keep")
+    if outcome == "missing":
+        args += ["--expect", "report"]
+    assert cd.main(args) == code
+    if outcome == "done" and not keep:
+        assert hc.sent("kill") == [["hc", "kill", "--json", "t9"]]
+        assert hc.sent("rm") == [["hc", "rm", "--json", "t9"]]
+    else:
+        assert not hc.sent("kill") and not hc.sent("rm")
+
+
+@pytest.mark.parametrize("outcome, code", [("report", 0), ("missing", 1), ("gone", 4)])
+def test_run_moves_only_matching_doing_tickets_to_review(fake, settings, tmp_path, monkeypatch, outcome, code):
+    repo, work = tmp_path / "main", tmp_path / "work"
+    _git("init", "-q", str(repo), cwd=tmp_path)
+    _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base", "--allow-empty", cwd=repo)
+    _git("worktree", "add", "-q", "--detach", str(work), cwd=repo)
+    name = "long-dev-" + "x" * 30
+    fields = [(name, "doing"), (name + "-other", "doing"), (name, "todo"),
+              (name, "review"), (name, "done"), (name, "doing")]
+    tickets = [{"id": f"T-{i}", "dev": dev, "status": status, "history": []}
+               for i, (dev, status) in enumerate(fields, 1)]
+    store = repo / ".claudex/tickets.json"
+    store.parent.mkdir()
+    store.write_text(json.dumps({"version": 1, "next": 7, "tickets": tickets}))
+    report = tmp_path / "report.json"
+    fake([None, ("idle", 0), ("idle", 0), None if outcome == "gone" else ("done", 1)])
+    if outcome == "report":
+        monkeypatch.setattr(cd, "send_line", lambda *_: report.write_text("{}"))
+    assert cd.main(["run", name, "--cwd", str(work), "--file", _brief(tmp_path), "--expect", str(report)]) == code
+    result = json.loads(store.read_text())["tickets"]
+    assert result[1:5] == tickets[1:5]
+    for item in (result[0], result[5]):
+        assert item["status"] == "review"
+        assert item["history"] == [{"at": item["updated_at"], "by": "lead", "field": "status",
+                                    "from": "doing", "to": "review"}]
+
+
+def test_run_succeeds_even_if_ticket_list_fails(fake, settings, tmp_path):
+    (tmp_path / ".claudex").mkdir()
+    store = tmp_path / ".claudex/tickets.json"
+    store.write_text("invalid")
+    hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 0
+    assert hc.sent("kill") and store.read_text() == "invalid"
+
+
+@pytest.mark.parametrize("task, title", [([], "Fix CLI"), (["--task", "Explicit"], "Explicit")])
+def test_run_first_heading(fake, settings, tmp_path, task, title):
+    hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
+    (tmp_path / "brief").write_text("<!-- note -->\n\n## Fix CLI ##\n# Later")
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", "brief", *task]) == 0
+    assert hc.labels["claudex.task"] == title
+
+
+@pytest.mark.parametrize("cmd", ["ask", "reply"])
+@pytest.mark.parametrize("kind", ["parent", "link", "input", "hardlink", "same", "send"])
+def test_protect_report_and_input(fake, tmp_path, cmd, kind):
+    hc = fake([("idle", 0), ("done", 1)])
+    brief = _brief(tmp_path)
+    (tmp_path / "real").mkdir()
+    (tmp_path / "alias").symlink_to(tmp_path / "real")
+    victim = tmp_path / "real/report"
+    victim.write_text("previous")
+    report = victim
+    if kind == "parent":
+        report = tmp_path / "alias/report"
+    if kind == "link":
+        report = tmp_path / "linked"
+        report.symlink_to(victim)
+    if kind == "input":
+        report = Path(brief)
+    if kind == "hardlink":
+        report = tmp_path / "hardlink"
+        report.hardlink_to(brief)
+    if kind == "send":
+        hc.fail_send = ["rejected"]
+    args = [cmd, "x", "--file", brief, "--expect", str(report)]
+    if kind == "same":
+        args += ["--log", str(report)]
+    assert cd.main(args) == 1
+    assert bool(hc.sent("send")) == (kind == "send")
+    assert Path(brief).read_text() == "# Task\ndo it\n" and victim.read_text() == "previous"
+    assert not list(victim.parent.glob(".claudex-previous-*"))
+
+
+@pytest.mark.parametrize("kind", ["parent", "link", "read", "empty", "write", "input", "ok"])
+def test_private_atomic_log(fake, tmp_path, kind, monkeypatch):
+    hc = fake([("idle", 0), ("done", 1)])
+    brief = _brief(tmp_path)
+    folder = tmp_path / "real"
+    folder.mkdir()
+    target = folder / "history"
+    target.write_text("previous")
+    path = target
+    if kind == "link":
+        path = tmp_path / "link"
+        path.symlink_to(target)
+    if kind == "parent":
+        (tmp_path / "link").symlink_to(folder)
+        path = tmp_path / "link/history"
+    if kind == "read":
+        hc.fail_read = True
+    if kind == "empty":
+        hc.screen = ""
+    if kind == "input":
+        path = Path(brief)
+    if kind == "write":
+        monkeypatch.setattr(cd.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    assert cd.main(["ask", "x", "--file", brief, "--log", str(path)]) == (0 if kind == "ok" else 1)
+    assert not list(folder.glob(".claudex-log-*"))
+    assert Path(brief).read_text() == "# Task\ndo it\n"
+    if kind == "ok":
+        assert target.read_text() == hc.screen and target.stat().st_mode & 0o777 == 0o600
+    else:
+        assert target.read_text() == "previous"
+
+
+def test_concurrent_creator_cannot_take_launch(fake, settings, tmp_path, monkeypatch):
+    hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
+    launched = hc.launched
+
+    def other_launch(argv):
+        launched(argv)
+        hc.labels["claudex.instance"] = "different-invocation"
+
+    monkeypatch.setattr(hc, "launched", other_launch)
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 1
+    assert not hc.sent("send") and not hc.sent("kill") and not hc.sent("rm")
+
+
+def test_failed_send_preserves_concurrent_report(fake, tmp_path, monkeypatch):
+    hc = fake([("idle", 0)])
+    hc.fail_send = ["rejected"]
+    report = tmp_path / "report"
+    report.write_text("before")
+    run = cd.subprocess.run
+
+    def concurrent_write(argv, **kwargs):
+        if argv[1] == "send":
+            report.write_text("concurrent")
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(cd.subprocess, "run", concurrent_write)
+    assert cd.main(["ask", "x", "--file", _brief(tmp_path), "--expect", str(report)]) == 1
+    assert report.read_text() == "concurrent"
+    assert [p.read_text() for p in tmp_path.glob(".claudex-previous-*")] == ["before"]

@@ -1,0 +1,6 @@
+__pycache__/
+.pytest_cache/
+mods/claudex/gpui-kit.d.ts
+mods/claudex/herdr.d.ts
+/.claudex/
+/.remember/

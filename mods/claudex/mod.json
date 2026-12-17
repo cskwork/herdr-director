@@ -1,0 +1,11 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Claudex: a lead agent and its dev agents (Claude Code × Codex)",
+      "command": "tab.new",
+      "args": { "mod": "claudex", "name": "Claudex" },
+      "words": "claudex claude codex lead dev agents feed live pair"
+    }
+  ]
+}

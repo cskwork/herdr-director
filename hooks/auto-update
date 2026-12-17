@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Claudex auto-update hook
+# Installed only by ./install.sh --hooks (opt-in), removed by --no-hooks or --uninstall. Git runs all three hooks
+# at the worktree root. The original hook gets its arguments and stdin first, and its exit status is kept.
+status=0
+if [ -x "$0.pre-claudex" ]; then
+  "$0.pre-claudex" "$@"
+  status=$?
+fi
+case "${0##*/}" in
+  post-checkout) [ "${3:-}" = 1 ] || exit "$status" ;;
+  post-rewrite) cat >/dev/null ;;  # drain any unread commit mappings
+esac
+[ "${CLAUDEX_NO_AUTO_UPDATE:-}" = 1 ] && exit "$status"
+
+# Reinstall only when this checkout's user turned it on, say what changed, and never run an installer (or hook)
+# that differs from the one they last ran themselves: that one is pointed out and left to them.
+# Messages go to fd 3 (Git's stderr); the installer's own output is dropped.
+update() {
+  local gitdir state format previous mode tools head rc changed summary paths
+  gitdir="$(git rev-parse --absolute-git-dir)" || return 1
+  state="$gitdir/claudex-install"
+  [ -f "$state" ] || return 0
+  IFS= read -r -d '' format < "$state" || format=
+  if [ "$format" != claudex-hooks-2 ]; then
+    echo "Claudex: auto-update is now opt-in; run ./install.sh --hooks to keep it, or --no-hooks." >&3
+    return 0
+  fi
+  {
+    IFS= read -r -d '' format &&
+    IFS= read -r -d '' previous &&
+    IFS= read -r -d '' mode &&
+    IFS= read -r -d '' tools &&
+    IFS= read -r -d '' HERDR_APP_HOME &&
+    IFS= read -r -d '' CLAUDEX_BIN &&
+    IFS= read -r -d '' CLAUDE_SKILLS
+  } < "$state" || return 1
+  head="$(git rev-parse HEAD)" || return 1
+  paths=(install.sh VERSION hooks mods/claudex skill/SKILL.md)
+  # Compare with the last successful install, including after a skipped or failed update.
+  git diff --quiet "$previous" "$head" -- "${paths[@]}"
+  rc=$?
+  [ "$rc" = 0 ] && return 0
+  if [ "$rc" != 1 ]; then
+    echo "Claudex: auto-update could not compare ${previous:0:7} with HEAD; run ./install.sh to update by hand." >&3
+    return 0
+  fi
+  if ! git diff --quiet "$previous" "$head" -- install.sh hooks; then
+    echo "Claudex: install.sh or hooks/ changed since your last install, so nothing was run. Review" \
+      "\`git diff ${previous:0:7} ${head:0:7} -- install.sh hooks\`, then run ./install.sh." >&3
+    return 0
+  fi
+  changed="$(git diff --name-only "$previous" "$head" -- "${paths[@]}")"
+  summary="$(printf '%s\n' "$changed" | head -n 3 | paste -sd, - | sed 's/,/, /g')"
+  [ "$(printf '%s\n' "$changed" | wc -l)" -gt 3 ] && summary="$summary, …"
+  echo "Claudex: updating the install (${previous:0:7}..${head:0:7}: $summary)." >&3
+  export HERDR_APP_HOME CLAUDEX_BIN CLAUDE_SKILLS
+  if [ "$tools" = no ]; then ./install.sh "$mode" --no-bin; else ./install.sh "$mode"; fi
+}
+
+update 3>&2 </dev/null >/dev/null 2>&1 ||
+  echo "Claudex: auto-update failed; rerun ./install.sh with your install options for details." >&2
+exit "$status"

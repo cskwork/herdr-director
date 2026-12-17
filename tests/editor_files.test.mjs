@@ -1,0 +1,423 @@
+// Run with node --test tests/editor_files.test.mjs. Only Python and files under a temporary app home are real.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as git from "../mods/claudex/gitstat.js";
+
+// Inject Herdr's bare imports without installing packages or touching the live mod.
+function load(name, part, imports) {
+  const source = readFileSync(new URL("../mods/claudex/" + name + ".js", import.meta.url), "utf8");
+  const body = source.replace(/^import {.*$/gm, "").replace(/^export /gm, "");
+  return Function(...Object.keys(imports), body + "\nreturn " + part)(...Object.values(imports));
+}
+
+function ui() {
+  const labels = [], clicks = new Map(), lists = [], heights = new Map();
+  const tooltips = [], loops = [];
+  let settingsCalls = 0, inRow = false;
+  function element() {
+    let id;
+    const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (method === "id") id = args[0];
+      if (method === "h") heights.set(id, args[0]);
+      if (method === "on_size_change") args[0]({ height: 600 }, { notify() {} });
+      if (method === "when" && args[0]) args[1](el);
+      if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
+      if (method === "tooltip") tooltips.push(args[0]);
+      if (method === "loop") loops.push(args[0]);
+      if (method === "on_click" || method === "on_item_click") {
+        assert.equal(inRow, false, "lazy rows cannot register handlers");
+        clicks.set(id, args[0]);
+      }
+      return el;
+    } });
+    return el;
+  }
+  const imports = {
+    div: element, v_flex: element, h_flex: element, Editor: { new: element }, Scrollbar: { vertical: element },
+    v_virtual_list(id, count, height, key, draw) {
+      lists.push({ count, height, key, draw(start, end) {
+        inRow = true;
+        try { return draw({ start, end }); } finally { inRow = false; }
+      } });
+      return element().id(id);
+    },
+    settings() { settingsCalls++; return { font_family: "Test", zoom: 1.5 }; },
+    theme: () => ({}), shared: () => false, home: () => "/home", props: () => ({}),
+  };
+  return { imports, labels, clicks, lists, heights, tooltips, loops, settingsCalls: () => settingsCalls };
+}
+
+function fixture(t) {
+  const dir = mkdtempSync(tmpdir() + "/claudex-test-"), file = dir + "/__proto__", drafts = dir + "/data/claudex/drafts";
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(file, "disk");
+  const tasks = [], cx = { notify() {}, stop_propagation() {}, spawn(fn) { tasks.push(fn(cx)); } };
+  async function flush() { while (tasks.length) await tasks.shift(); }
+  const view = ui(), controls = {};
+  const read = path => existsSync(path) ? readFileSync(path, "utf8") : null;
+  const EditorPart = load("editor", "EditorPart", {
+    ...view.imports, appHome: () => dir, closeOverlay: id => { controls.closed = id; },
+    exec: async (cmd, args) => {
+      assert.equal(cmd, "python3");
+      if (controls.stat && args[2].includes("os.stat(")) return controls.stat;
+      return { code: 0, stdout: execFileSync(cmd, args, { maxBuffer: 8 << 20 }).toString() };
+    },
+    readTextFile: async path => read(path),
+    writeTextFile: async (path, text, expected) => {
+      if (path === file) await controls.beforeSave?.();
+      else {
+        assert.ok(path.startsWith(drafts + "/"));
+        await controls.beforeDraft?.();
+      }
+      if (read(path) !== expected) throw Error("stale snapshot");
+      writeFileSync(path, text);
+    },
+    EditorState: { new: ({ value }) => ({
+      value: () => value, on(_, fn) { this.change = fn; }, release() {},
+      type(text) { value = text; this.change(null, cx); },
+    }) },
+  });
+  async function open(path = file) {
+    const editor = new EditorPart();
+    editor.follow = () => {};
+    editor.findInput = { release() {} };
+    editor.overlay = "overlay";
+    editor.open(path, cx);
+    await flush();
+    return editor;
+  }
+  async function click(editor, id) {
+    view.clicks.clear();
+    editor.render();
+    assert.ok(view.clicks.has(id), id);
+    view.clicks.get(id)({}, cx);
+    await flush();
+  }
+  return { file, drafts, controls, cx, open, flush, click, view, read, names: () => readdirSync(drafts) };
+}
+
+test("portable size check separates missing, command, permission, oversize and binary errors", async t => {
+  const { open, file, controls } = fixture(t);
+  assert.equal((await open(file + ".missing")).error, "File not found");
+  writeFileSync(file, "é".repeat(500001));
+  assert.match((await open()).error, /Too large/);
+  writeFileSync(file, "a\0b");
+  assert.match((await open()).error, /Binary/);
+  for (const [result, message] of [
+    [{ code: 1, stderr: "PermissionError: Permission denied" }, /Permission denied/],
+    [{ code: 127, stderr: "" }, /python3 exited/], [{ code: 0, stdout: "?" }, /Invalid file size/],
+  ]) {
+    controls.stat = result;
+    assert.match((await open()).error, message);
+  }
+});
+
+test("checkpoint while dirty, final edit on host close, recovery, failed save and retry", async t => {
+  const { open, file, names, drafts, cx, controls, view, read, flush, click } = fixture(t);
+  const a = await open();
+  assert.equal(a.lang, "text");
+  a.code.type("first");
+  await flush();
+  assert.equal(statSync(drafts).mode & 0o777, 0o700);
+  assert.equal(statSync(drafts + "/" + names()[0]).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(read(drafts + "/" + names()[0])).text, "first");
+  a.code.type("latest");
+  await a.close();
+  assert.equal(names().length, 1);
+  const b = await open();
+  b.command("save", null, cx);
+  await flush();
+  assert.equal(read(file), "disk");
+  await b.close(); // dismissing the prompt also preserves the draft
+  const c = await open();
+  await click(c, "cxe-recover");
+  assert.equal(c.code.value(), "latest");
+  controls.beforeSave = () => { throw Error("Permission denied"); };
+  c.save(cx);
+  await flush();
+  c.statusBar({});
+  assert.ok(view.labels.some(label => /^Failed: .*Permission denied/.test(label)));
+  assert.equal(c.dirty, true);
+  assert.equal(names().length, 1);
+  controls.beforeSave = null;
+  c.save(cx);
+  await flush();
+  assert.equal(c.saveError, null);
+  assert.equal(c.dirty, false);
+  assert.equal(read(file), "latest");
+  assert.deepEqual(names(), []);
+});
+
+test("changed disk on reopen requires explicit overwrite, even with Ctrl+S", async t => {
+  const { open, file, names, cx, read, flush, click } = fixture(t);
+  const a = await open();
+  a.code.type("mine");
+  await flush();
+  await a.close();
+  writeFileSync(file, "theirs");
+  const b = await open();
+  await click(b, "cxe-recover");
+  assert.equal(b.conflict, true);
+  assert.equal(b.base, "disk");
+  b.save(cx);
+  await flush();
+  assert.equal(read(file), "theirs");
+  await click(b, "cxe-force");
+  assert.equal(read(file), "mine");
+  assert.deepEqual(names(), []);
+});
+
+test("discard from prompt, pending switch, undo and confirmed Close clear only this file", async t => {
+  const { open, file, names, controls, cx, flush, click } = fixture(t);
+  const other = file + ".txt";
+  writeFileSync(other, "other");
+  const a = await open();
+  a.code.type("mine");
+  await flush();
+  await a.close();
+  const b = await open(other);
+  assert.equal(b.recovery, false);
+  b.code.type("temp");
+  await flush();
+  assert.equal(names().length, 2);
+  b.request(file, null, cx);
+  await click(b, "cxe-pend-drop");
+  assert.equal(names().length, 1);
+  await click(b, "cxe-discard");
+  assert.equal(b.code.value(), "disk");
+  assert.deepEqual(names(), []);
+  b.code.type("temp");
+  await flush();
+  b.code.type("disk");
+  await flush();
+  assert.deepEqual(names(), []);
+  b.code.type("temp");
+  b.closeEditor(cx);
+  await flush();
+  assert.equal(names().length, 1);
+  b.closeEditor(cx);
+  await flush();
+  assert.equal(controls.closed, "overlay");
+  await b.close();
+  assert.deepEqual(names(), []);
+});
+
+test("edits during Save survive as a draft against the newly saved text, including large files", async t => {
+  const { open, file, controls, cx, flush, click } = fixture(t);
+  const big = "é".repeat(400000);
+  writeFileSync(file, big);
+  const a = await open();
+  a.code.type(big + "1");
+  controls.beforeSave = () => a.code.type(big + "2");
+  a.save(cx);
+  await flush();
+  await a.close();
+  const b = await open();
+  await click(b, "cxe-recover");
+  assert.equal(b.conflict, false);
+  assert.equal(b.code.value(), big + "2");
+  assert.equal(b.base, big + "1");
+});
+
+test("a host close during an unfinished checkpoint keeps the newest revision", async t => {
+  const { open, flush, controls, click } = fixture(t);
+  const a = await open();
+  let resume;
+  controls.beforeDraft = () => new Promise(resolve => { resume = resolve; });
+  a.code.type("old");
+  controls.beforeDraft = null;
+  a.code.type("new");
+  await a.close();
+  resume();
+  await flush();
+  const b = await open();
+  await click(b, "cxe-recover");
+  assert.equal(b.code.value(), "new");
+});
+
+test("draft write failure is visible and a retry protects the edit", async t => {
+  const { open, cx, controls, flush, view, names } = fixture(t);
+  const a = await open();
+  controls.beforeDraft = () => { throw Error("No space"); };
+  a.code.type("mine");
+  await flush();
+  a.render();
+  assert.ok(view.labels.some(label => /Draft failed.*No space/.test(label)));
+  assert.equal(a.code.value(), "mine");
+  controls.beforeDraft = null;
+  a.backup(cx);
+  await flush();
+  assert.equal(a.draftError, null);
+  assert.equal(names().length, 1);
+});
+
+test("undo while a checkpoint runs clears the obsolete draft", async t => {
+  const { open, names, flush } = fixture(t);
+  const a = await open();
+  a.code.type("transient");
+  a.code.type("disk");
+  await flush();
+  assert.deepEqual(names(), []);
+});
+
+test("stale Save then open stays put until explicit reload and never writes the waiting file", async t => {
+  const { open, file, read, names, cx, flush, click } = fixture(t);
+  const a = await open(), other = file + ".txt";
+  writeFileSync(other, "untouched");
+  a.code.type("mine");
+  await flush();
+  writeFileSync(file, "external");
+  a.request(other, null, cx);
+  await click(a, "cxe-pend-save");
+  assert.equal(a.conflict, true);
+  assert.equal(a.file, file);
+  assert.equal(names().length, 1);
+  await click(a, "cxe-reload");
+  assert.equal(a.code.value(), "external");
+  assert.deepEqual(names(), []);
+  assert.equal(read(other), "untouched");
+});
+
+test("Tickets switches from dispatching to a static dev stopped pill on the first poll at two minutes", () => {
+  const { imports, labels, tooltips, loops } = ui();
+  const ticket = { id: "T-1", status: "doing", assignee: "dev", dev: "fix", updated_at: "2026-12-17T12:00:00Z" };
+  let now = Date.parse(ticket.updated_at) + 119500;
+  const TicketsPart = load("tickets", "TicketsPart", { ...imports, Date: class extends Date { static now() { return now; } } });
+  const part = new TicketsPart("/repo"), live = new Map();
+  part.items = part.open = [ticket];
+  part.lastAt = now;
+  const render = () => {
+    labels.length = tooltips.length = loops.length = 0;
+    part.render({}, imports.div, live);
+    return labels.filter(label => ["dispatching", "dev stopped"].includes(label));
+  };
+  assert.deepEqual(render(), ["dispatching"]);
+  assert.deepEqual(loops, ["opacity"]);
+  let redraws = 0;
+  const cx = { notify() { redraws++; } };
+  part.poll(cx);
+  assert.equal(redraws, 0);
+  now += 500;
+  part.poll(cx);
+  assert.equal(redraws, 1);
+  assert.deepEqual(render(), ["dev stopped"]);
+  assert.deepEqual(loops, []);
+  assert.ok(tooltips.includes("Its dev is not running. Ask the lead, or move the ticket to review or todo."));
+  part.poll(cx);
+  assert.equal(redraws, 1);
+  for (const updated of [undefined, "invalid", new Date(now + 60000).toISOString()]) {
+    ticket.updated_at = updated;
+    assert.deepEqual(render(), ["dev stopped"]);
+  }
+  ticket.updated_at = new Date(now - 120000).toISOString();
+  live.set("cx-fix", { state: "idle" });
+  assert.deepEqual(render(), []);
+  ticket.updated_at = new Date(now).toISOString();
+  assert.deepEqual(render(), []);
+});
+
+test("Ticket notification and pause rules take precedence over a missing dev", () => {
+  const { imports, labels } = ui();
+  const TicketsPart = load("tickets", "TicketsPart", imports);
+  const part = new TicketsPart("/repo");
+  const ticket = { status: "doing", assignee: "dev", dev: "fix", updated_at: "2000-01-01T00:00:00Z" };
+  const badges = changes => {
+    labels.length = 0;
+    part.row({}, { ...ticket, ...changes }, imports.div, new Map());
+    return labels.filter(label => ["dispatching", "dev stopped"].includes(label));
+  };
+  for (const notify_lead of ["new", "now", "reopen"]) {
+    assert.deepEqual(badges({ notify_lead, notify_queued: true }), ["dispatching"]);
+    assert.deepEqual(badges({ notify_lead, notify_queued: true, paused_at: ticket.updated_at }), []);
+  }
+  assert.deepEqual(badges({ status: "done", notify_lead: "close", notify_queued: true }), ["dispatching"]);
+  for (const changes of [{ paused_at: ticket.updated_at }, { status: "review" }, { assignee: "lead" }, { dev: null }])
+    assert.deepEqual(badges(changes), []);
+});
+
+function files(exec) {
+  const view = ui(), opened = [];
+  const FilesPart = load("files", "FilesPart", {
+    ...git, fileState: git.stateOf, ...view.imports, exec, openEditor: path => opened.push(path),
+  });
+  const part = new FilesPart({ folder: () => "/repo" });
+  Object.assign(part, { sel: "/repo", mainPath: "/repo", worktrees: [{ path: "/repo" }], tickets: {}, ready: true });
+  return { part, opened, ...view };
+}
+
+test("Git names colliding with Object.prototype remain ordinary files and directories", async () => {
+  const names = ["__proto__", "constructor", "toString", "hasOwnProperty"];
+  for (const name of names) {
+    assert.equal(git.parseNameStatusZ("R100\0old\0" + name + "\0")[name], "R");
+    assert.equal(git.parseCounts(name + ":12")[name], 12);
+    assert.deepEqual(git.parseNumstatZ("3\t4\t" + name + "\0")[name], { a: 3, d: 4 });
+  }
+  const { part } = files(async (cmd, args) => {
+    assert.equal(cmd, "git");
+    if (args.includes("--name-status")) return { code: 1 };
+    const stdout = args.includes("--numstat") ? names.map(name => "3\t4\t" + name + "/f\0").join("") + "1\t2\t__proto__\0" : "";
+    return { code: 0, stdout };
+  });
+  const data = await part.measure("/repo", { path: "/repo" });
+  assert.equal(data.byRel.get("__proto__").code, "M");
+  assert.deepEqual(data.sum, { files: 5, a: 13, d: 18, bin: 0 });
+  for (const name of names) {
+    assert.deepEqual(data.dirLines[name], { a: 3, d: 4 });
+    assert.equal(data.dirStates[name], "modified");
+    assert.equal(Object.hasOwn(({})[name], "a"), false);
+  }
+  assert.equal(Object.hasOwn(Object.prototype, "d"), false);
+});
+
+test("Changed draws only visible rows, uses one font lookup, ignores deleted and stale clicks", () => {
+  const { part, opened, clicks, lists, settingsCalls, labels } = files();
+  const items = Array.from({ length: 2100 }, (_, i) => ({ rel: "file" + i, a: 1, code: i ? "M" : "D" }));
+  part.stats = { root: part.sel, items, sum: git.totals(items) };
+  part.render();
+  const list = lists[0];
+  assert.equal(list.count, 2000);
+  assert.equal(list.height, 24);
+  assert.equal(labels.includes("file0"), false);
+  assert.equal(list.draw(1, 21).length, 20);
+  assert.equal(settingsCalls(), 1);
+  assert.ok(labels.includes("file20") && !labels.includes("file21"));
+  const click = clicks.get("cxf-changed");
+  click(list.key(0));
+  click(list.key(17));
+  part.sel = "/another";
+  click(list.key(18));
+  assert.deepEqual(opened, ["/repo/file17"]);
+});
+
+test("All reuses flattened paths across redraws and refreshes on folder toggles and loaded entries", async () => {
+  const { part, opened, clicks, lists, heights, settingsCalls } = files(async () => ({ code: 0, stdout: "f\0new\0" }));
+  part.local = true;
+  part.treeRoot = part.sel;
+  const dirs = Array.from({ length: 10 }, (_, i) => ({ name: "d" + i, dir: true }));
+  part.entries.set("", dirs);
+  for (const { name } of dirs) {
+    part.folders.add(name);
+    part.entries.set(name, Array.from({ length: 499 }, (_, i) => ({ name: "f" + i, dir: false })));
+  }
+  part.render();
+  const flat = part.treeRowsCache;
+  part.render();
+  assert.equal(part.treeRowsCache, flat);
+  assert.equal(lists[1].count, 5000);
+  assert.equal(heights.get("cxf-tree"), 400);
+  assert.equal(lists[1].draw(5, 15).length, 10);
+  assert.equal(settingsCalls(), 2);
+  const click = clicks.get("cxf-tree");
+  click(lists[1].key(1));
+  assert.deepEqual(opened, ["/repo/d0/f0"]);
+  click(lists[1].key(0), { notify() {} });
+  part.render();
+  assert.equal(lists[2].count, 4501);
+  await part.loadFolder("d1", part.sel);
+  part.render();
+  assert.equal(lists[3].count, 4003);
+  assert.equal(lists[3].key(2), "fd1/new");
+});

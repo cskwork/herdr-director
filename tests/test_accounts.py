@@ -1,0 +1,224 @@
+"""Tests of bin/claudex-accounts: discovery, emails, labels, config extras, robustness, no token ever printed."""
+import base64
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parent.parent / "mods" / "claudex" / "bin" / "claudex-accounts"
+_loader = importlib.machinery.SourceFileLoader("claudex_accounts", str(_PATH))
+_spec = importlib.util.spec_from_loader("claudex_accounts", _loader)
+ca = importlib.util.module_from_spec(_spec)
+sys.modules["claudex_accounts"] = ca
+_loader.exec_module(ca)
+
+SECRET = "sk-very-secret-refresh-token"
+
+
+def _jwt(claims: dict) -> str:
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")  # noqa: E731
+    return f"{enc({'alg': 'none'})}.{enc(claims)}.c2lnbmF0dXJl"
+
+
+def _claude(folder: Path, email=None, creds=True):
+    folder.mkdir(parents=True, exist_ok=True)
+    if creds:
+        (folder / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": SECRET}}))
+    if email:
+        (folder / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": email}}))
+
+
+def _codex(folder: Path, claims=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    tokens = {"access_token": SECRET, "refresh_token": SECRET}
+    if claims is not None:
+        tokens["id_token"] = _jwt(claims)
+    (folder / "auth.json").write_text(json.dumps({"tokens": tokens}))
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A fake $HOME and $HERDR_APP_HOME."""
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("HERDR_APP_HOME", str(tmp_path / "app"))
+    return h
+
+
+def _run(home_dir: Path) -> tuple[dict, str]:
+    env = {**os.environ, "HOME": str(home_dir)}
+    res = subprocess.run([sys.executable, str(_PATH)], capture_output=True, text=True, env=env, check=False)
+    assert res.returncode == 0
+    return json.loads(res.stdout), res.stdout
+
+
+def test_discovery_and_exclusion(home):
+    """Default always first; .claude-*/.codex-* folders need a marker file; files and other names are skipped."""
+    _claude(home / ".claude", creds=False)
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "me@work.com"}}))
+    _claude(home / ".claude-personal", "me@example.com")
+    _claude(home / ".claude_b", creds=True)
+    (home / ".claude-empty").mkdir()                      # no marker: skipped
+    (home / ".claude.json.backup").write_text("{}")      # a file: skipped
+    _claude(home / ".claudette", "x@y.z")                 # not .claude[-_.]: skipped
+    (home / ".codex-2").mkdir()
+    (home / ".codex-2" / "config.toml").write_text("")
+    (home / ".codexx").mkdir()
+    accounts = ca.claude_accounts(str(home), {})
+    assert [(a["dir"], a["label"], a["default"]) for a in accounts] == [
+        (str(home / ".claude"), "me@work.com", True),
+        (str(home / ".claude-personal"), "me@example.com", False),
+        (str(home / ".claude_b"), "claude_b", False),
+    ]
+    codex = ca.codex_accounts(str(home), {})
+    assert [(a["dir"], a["label"], a["email"], a["default"]) for a in codex] == [
+        (str(home / ".codex"), "default", None, True),   # listed even when missing
+        (str(home / ".codex-2"), "codex-2", None, False),
+    ]
+
+
+def test_claude_default_email_locations(home):
+    """Default: ~/.claude.json first, then ~/.claude/.claude.json; other folders: <dir>/.claude.json only."""
+    _claude(home / ".claude", "inner@x.com")
+    assert ca.claude_email(str(home / ".claude"), str(home)) == "inner@x.com"
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "outer@x.com"}}))
+    assert ca.claude_email(str(home / ".claude"), str(home)) == "outer@x.com"
+    _claude(home / ".claude-w")
+    assert ca.claude_email(str(home / ".claude-w"), str(home)) is None  # ~/.claude.json is not its file
+
+
+def test_codex_email_from_id_token(home):
+    """The email claim, else the profile claim; a broken token gives None."""
+    _codex(home / ".codex", {"email": "dev@openai.test"})
+    assert ca.codex_email(str(home / ".codex")) == "dev@openai.test"
+    _codex(home / ".codex-p", {"https://api.openai.com/profile": {"email": "p@openai.test"}})
+    assert ca.codex_email(str(home / ".codex-p")) == "p@openai.test"
+    (home / ".codex-bad").mkdir()
+    (home / ".codex-bad" / "auth.json").write_text(json.dumps({"tokens": {"id_token": "a.!!!.c"}}))
+    assert ca.codex_email(str(home / ".codex-bad")) is None
+    assert ca.codex_email(str(home / "nowhere")) is None
+
+
+def test_config_extras(home):
+    """config.json accounts.<engine> folders are listed when they exist, even without a marker file."""
+    (home / "work-claude").mkdir()
+    cfg = {"accounts": {"claude": ["~/work-claude", "~/gone", 3], "codex": "nope"}}
+    dirs = [a["dir"] for a in ca.claude_accounts(str(home), cfg)]
+    assert dirs == [str(home / ".claude"), str(home / "work-claude")]
+    assert len(ca.codex_accounts(str(home), cfg)) == 1
+
+
+def test_duplicate_labels_are_disambiguated(home):
+    """Two folders on the same account: 'label (folder)'."""
+    _claude(home / ".claude", "same@x.com")
+    _claude(home / ".claude-2", "same@x.com")
+    labels = [a["label"] for a in ca.claude_accounts(str(home), {})]
+    assert labels == ["same@x.com (claude)", "same@x.com (claude-2)"]
+
+
+def test_symlink_to_default_is_the_default(home):
+    """A folder that resolves to ~/.claude is not listed twice."""
+    _claude(home / ".claude", "a@b.c")
+    (home / ".claude-link").symlink_to(home / ".claude")
+    assert len(ca.claude_accounts(str(home), {})) == 1
+
+
+def test_cli_output_never_contains_tokens(home):
+    """The JSON lists accounts and emails, never a token or the id_token itself."""
+    _claude(home / ".claude", "a@b.c")
+    _codex(home / ".codex", {"email": "c@d.e", "secret": SECRET})
+    _codex(home / ".codex-2", {"email": "f@g.h"})
+    (home.parent / "app" / "data" / "claudex").mkdir(parents=True)
+    (home.parent / "app" / "data" / "claudex" / "config.json").write_text(
+        json.dumps({"accounts": {"codex": [str(home / ".codex-2")]}}))
+    data, raw = _run(home)
+    assert SECRET not in raw and "eyJ" not in raw
+    assert [a["label"] for a in data["codex"]] == ["c@d.e", "f@g.h"]
+    assert set(data["claude"][0]) == {"dir", "label", "email", "default"}
+
+
+def test_garbage_files_still_valid_json(home):
+    """Broken JSON, a non-object, binary bytes, a bad config: still exit 0 with valid JSON."""
+    (home / ".claude").mkdir()
+    (home / ".claude.json").write_bytes(b"\xff\xfe\x00garbage")
+    (home / ".claude-x").mkdir()
+    (home / ".claude-x" / ".claude.json").write_text("[1, 2]")
+    (home / ".codex").mkdir()
+    (home / ".codex" / "auth.json").write_text('{"tokens": {"id_token": 42}}')
+    (home / ".codex-y").mkdir()
+    (home / ".codex-y" / "auth.json").write_text("{nope")
+    (home.parent / "app" / "data" / "claudex").mkdir(parents=True)
+    (home.parent / "app" / "data" / "claudex" / "config.json").write_text('{"accounts": [1]}')
+    data, _ = _run(home)
+    assert [a["label"] for a in data["claude"]] == ["default", "claude-x"]
+    assert [a["label"] for a in data["codex"]] == ["default", "codex-y"]
+
+
+@pytest.mark.parametrize("tool", ["accounts", "status", "statusline", "open", "restart-lead"])
+def test_help_and_usage_without_side_effects(home, tool, tmp_path):
+    _claude(Path.home() / ".claude", "private@example.org")
+    marker = tmp_path / "called"
+    for name in ("herdr-app", "hc"):
+        stub = tmp_path / name
+        stub.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        stub.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", HC_TERMINAL_ID="t4",
+               CLAUDEX_USER_STATUSLINE=f"touch '{marker}'")
+    for flag, exit_code in [("-h", 0), ("--help", 0), ("--invalid", 2)]:
+        result = subprocess.run([_PATH.with_name("claudex-" + tool), flag], input="{}", env=env,
+                                text=True, capture_output=True, timeout=5)
+        assert result.returncode == exit_code and "usage:" in result.stdout + result.stderr
+        assert "private@example.org" not in result.stdout + result.stderr
+        assert not marker.exists() and not (tmp_path / "app/data/claudex/restart.json").exists()
+
+
+def test_restart_is_atomic_private_and_portable(home, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    root = Path(os.environ["HERDR_APP_HOME"]) / "data/claudex"
+    root.mkdir(exist_ok=True, parents=True)
+    victim = tmp_path / "victim"
+    victim.write_text("unchanged")
+    (root / "restart.json.tmp").symlink_to(victim)
+    terminals = [f't"{i}\\\n' for i in range(10)]
+    before = time.time_ns() // 1_000_000
+
+    def request(term):
+        subprocess.run([_PATH.with_name("claudex-restart-lead"), term], check=True, capture_output=True)
+        data = json.loads((root / "restart.json").read_text())
+        assert data["terminal"] in terminals and before <= data["at"] <= time.time_ns() // 1_000_000
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(request, terminals))
+    assert victim.read_text() == "unchanged"
+    assert (root / "restart.json").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("menu, panes, after, close", [
+    (False, ["t4"], ["t4"], False), (True, ["t4", "t5"], ["t4"], False),
+    (True, ["t4"], ["t4", "t5"], False), (True, ["t4"], ["t5"], False), (True, ["t4"], ["t4"], True),
+])
+def test_open_only_closes_verified_launcher(monkeypatch, menu, panes, after, close):
+    import runpy
+    calls = []
+    opened = runpy.run_path(str(_PATH.with_name("claudex-open")))
+    monkeypatch.setenv("HC_TERMINAL_ID", "t4")
+    monkeypatch.setattr(sys, "argv", ["claudex-open"] + (["--menu"] if menu else []))
+    monkeypatch.setattr(opened["time"], "sleep", lambda _: None)
+
+    def run(args, **kw):
+        calls.append(args)
+        terms = after if len(calls) > 1 else panes
+        tab = {"id": "test", "terminals": [{"terminal": t} for t in terms]}
+        return subprocess.CompletedProcess(args, 0, json.dumps({"spaces": [{"tabs": [tab]}]}))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert opened["main"]() == 0
+    assert sum("tab.new" in c for c in calls) == 1
+    assert sum("tab.close" in c for c in calls) == int(close)
