@@ -687,6 +687,23 @@ def claude_snapshot(addr: str, created_ms: object, pid: int | None = None) -> di
     return snap
 
 
+def _claude_reported_effort(data: dict) -> str | None:
+    """Effort reported by a statusline snapshot or a session file."""
+    effort = data.get("effort")
+    return _effort(_dict(effort).get("level")) or _effort(effort) or _effort(data.get("effortLevel"))
+
+
+def _claude_settings_effort(settings: dict, model_id: str | None) -> str:
+    """Prefer the exact model, then its base ID without a context suffix such as [1m]."""
+    models = _dict(settings.get("modelSettings"))
+    if isinstance(model_id, str) and model_id:
+        for key in (model_id, re.sub(r"\s*\[\d+[km]\]$", "", model_id, flags=re.I)):
+            level = _effort(_dict(models.get(key)).get("effortLevel"))
+            if level:
+                return level
+    return _effort(settings.get("effortLevel")) or "default"
+
+
 def claude_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cache: Cache) -> dict:
     """Status of a Claude Code terminal."""
     st = empty_status()
@@ -699,10 +716,15 @@ def claude_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cac
 
     session_id = snap.get("session_id") if isinstance(snap.get("session_id"), str) else None
     transcript = snap.get("transcript_path") if isinstance(snap.get("transcript_path"), str) else None
-    if config and pid and not session_id:
+    snap_effort = _claude_reported_effort(snap)
+    sess = {}
+    if config and pid and (not session_id or not snap_effort or not snap.get("model")):
         sess = _read_json(config / "sessions" / f"{pid}.json")
-        if isinstance(sess.get("sessionId"), str):
-            session_id = sess["sessionId"]
+        file_id = sess.get("sessionId")
+        if not isinstance(file_id, str) or not file_id or (session_id and file_id != session_id):
+            sess = {}
+        elif not session_id:
+            session_id = file_id
             cwd = sess.get("cwd") if isinstance(sess.get("cwd"), str) else cwd
     if config and session_id and not transcript:
         transcript = claude_transcript_for(config, session_id, cwd)
@@ -712,15 +734,16 @@ def claude_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cac
 
     model = _dict(snap.get("model"))
     model_id = model.get("id") if isinstance(model.get("id"), str) else (snap["model"] if isinstance(snap.get("model"), str) else None)
-    model_id = model_id or tr.get("model") or _flag_value(argv, "--model") or (
+    session_model = sess.get("model") if isinstance(sess.get("model"), str) else None
+    model_id = model_id or tr.get("model") or _flag_value(argv, "--model") or session_model or (
         settings.get("model") if isinstance(settings.get("model"), str) else None)
     st["model"] = model_id
     st["model_label"] = model.get("display_name") if isinstance(model.get("display_name"), str) else claude_label(model_id)
 
-    # Effort: statusline JSON, transcript (per-turn effort / last /effort), --effort, settings (ccstatusline's order).
-    snap_effort = _dict(snap.get("effort"))
-    st["effort"] = (_effort(snap_effort.get("level")) or _effort(tr.get("effort")) or _effort(_flag_value(argv, "--effort"))
-                    or _effort(settings.get("effortLevel")))
+    st["effort"] = (snap_effort or _effort(tr.get("effort")) or _effort(_flag_value(argv, "--effort"))
+                    or _claude_reported_effort(sess))
+    if not st["effort"] and config:
+        st["effort"] = _claude_settings_effort(settings, model_id)
 
     # Mode: the last permission-mode the transcript recorded, else the statusline JSON, else the launch flags.
     perm = tr.get("permission_mode") or snap.get("permission_mode") or _dict(snap.get("permissions")).get("mode")
