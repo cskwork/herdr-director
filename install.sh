@@ -283,7 +283,9 @@ for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_P
     prev = recorded.get(name, before)
     prev = prev if isinstance(prev, dict) else {}
     if action == "install":
-        created[name] = created.get(name) is True and not p.is_symlink()
+        # Older uninstallers left an empty object. Check the original document before merging.
+        adopt = raw is not None and not doc and p.is_file()
+        created[name] = not p.is_symlink() and (created.get(name) is True or adopt)
         if entry is not None and not isinstance(entry, dict):
             notes.append(f"  {p}: {key} is not an object; left as it is")
             json_rec[name] = {}
