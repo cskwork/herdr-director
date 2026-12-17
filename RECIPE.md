@@ -85,7 +85,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **The lead pane** runs a shell that stays when the agent quits; the agent starts in the space's folder with
   the playbook as its system prompt (Claude) or first message (Codex) and `mods/claudex/bin` first on its PATH.
   **Start lead** types the lead command back into that shell.
-- **Dev cards**: click one to show its terminal in the bottom-right pane; **← Devs**, picking another, or the
+- **Dev cards**: click a live one to show its terminal in the bottom-right pane; **← Devs**, picking another, or the
   dev exiting brings the list back. A dev already open in a pane of its own is not clickable.
 - **⇄ Swap**: first click turns it into `Click again: swap` (`ansi3`) for 4 s; the second click exchanges the
   lead and dev roles (engine, account, model, effort, mode) and restarts the lead.

@@ -41,6 +41,7 @@ git clone https://github.com/leo-kling/herdr-claudex.git && cd herdr-claudex && 
    > Have a dev add a short overview to README.md. Check it against the code and show me the changes before merging.
 
 4. Click the dev’s card on the right to watch it work. Select its branch in **Files** to inspect changes.
+   Once the dev has finished, its card shows **in review**: click it to open the branch in **Files**.
 5. After the lead reviews the work, ask for revisions or approve the merge in the **lead terminal**.
 
    > Merge the README change locally. Don’t push.
