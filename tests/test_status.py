@@ -147,6 +147,64 @@ def test_claude_without_snapshot_uses_session_file_and_transcript(env):
     assert st["cost_usd"] is None and st["limits"] is None
 
 
+@pytest.mark.parametrize("model, overrides, expected", [
+    ("claude-opus-5-5", {"claude-opus-5-5": {"effortLevel": "high"}}, "high"),
+    ("claude-opus-5-5[1m]", {"claude-opus-5-5": {"effortLevel": "high"}}, "high"),
+    ("claude-opus-5-5[1m]", {"claude-opus-5-5": {"effortLevel": "high"},
+                             "claude-opus-5-5[1m]": {"effortLevel": "low"}}, "low"),
+    ("claude-sonnet-4-5", {"claude-opus-5-5": {"effortLevel": "high"}}, "xhigh"),
+    ("claude-opus-5-5", {"claude-opus-5-5": None}, "xhigh"),
+    ("claude-opus-5-5", [], "xhigh"),
+])
+def test_claude_effort_from_snapshot_model(env, model, overrides, expected):
+    """Without reported effort, use the running model even if the configured model differs."""
+    _claude_term(env)
+    config = env["home"] / ".claude"
+    config.mkdir()
+    (config / "settings.json").write_text(json.dumps({
+        "model": "opus", "effortLevel": "xhigh", "modelSettings": overrides,
+    }))
+    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "t1.json").write_text(json.dumps({"model": {"id": model}, "saved_at": time.time()}))
+    assert _run_status("t1")["t1"]["effort"] == expected
+
+
+def test_claude_effort_before_first_turn(env):
+    _claude_term(env)
+    assert _run_status("t1")["t1"]["effort"] == "default"
+    config = env["home"] / ".claude"
+    (config / "sessions").mkdir(parents=True)
+    (config / "settings.json").write_text(json.dumps({
+        "effortLevel": "xhigh", "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
+    }))
+    session = config / "sessions" / "101.json"
+    data = {"sessionId": "current", "model": "claude-opus-5-5"}
+    session.write_text(json.dumps(data))
+    assert _run_status("t1")["t1"]["effort"] == "high"
+    session.write_text(json.dumps({**data, "effortLevel": "medium"}))
+    assert _run_status("t1")["t1"]["effort"] == "medium"
+    _claude_term(env, argv=["claude", "--effort", "max"])
+    assert _run_status("t1")["t1"]["effort"] == "max"
+
+
+def test_claude_effort_only_from_matching_session(env):
+    _claude_term(env)
+    config = env["home"] / ".claude"
+    (config / "sessions").mkdir(parents=True)
+    (config / "sessions" / "101.json").write_text(json.dumps({"sessionId": "current", "effort": "medium"}))
+    (config / "settings.json").write_text(json.dumps({"effortLevel": "xhigh"}))
+    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir.mkdir(parents=True)
+    snap = snap_dir / "t1.json"
+    snap.write_text(json.dumps({"session_id": "other", "saved_at": time.time()}))
+    assert _run_status("t1")["t1"]["effort"] == "xhigh"
+    snap.write_text(json.dumps({"session_id": "current", "saved_at": time.time()}))
+    assert _run_status("t1")["t1"]["effort"] == "medium"
+    snap.write_text(json.dumps({"session_id": "current", "saved_at": time.time(), "effort": {"level": "low"}}))
+    assert _run_status("t1")["t1"]["effort"] == "low"
+
+
 def test_claude_transcript_is_parsed_incrementally(env):
     """A second call only reads what was appended (the cached offset moves) and keeps the totals right."""
     cache = cs.Cache()

@@ -437,6 +437,10 @@ verified against rollout metadata. Otherwise require a single plausible rollout 
 (with 120 seconds of slack). Missing or ambiguous matches leave the session ID and rollout fields unknown.
 Status cache and snapshot writes use private, unique files in the destination directory and atomic replacement.
 
+- Claude `effort` comes from the statusline snapshot, then the transcript (per-turn effort or a local
+  `/effort` or `/model` change), then `--effort`, then the matching `sessions/<pid>.json` file.
+  With a known account, fall back to `modelSettings[model].effortLevel` (try the exact ID first, then
+  remove a context suffix such as `[1m]`), top-level `effortLevel`, then `default`.
 - `mode`: `yolo` (Claude `bypassPermissions`, Codex never-ask + no sandbox) or `safe`; kept for compatibility. The
   headers show the engine's own terms from the next three fields.
 - `permission_mode` (Claude; `null` for Codex or when unknown): the raw Claude Code permission mode, from the
