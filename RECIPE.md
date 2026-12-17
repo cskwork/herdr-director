@@ -88,8 +88,9 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
   1.5 s, resuming its conversation (`claude --resume` / `codex resume`) when the engine and account folder are
   unchanged, else starting a new one. Devs take new settings at their next start.
-- **Files** toggles the column (remembered per project). **Layout** recreates missing panes and sets the sizes
-  again. Closing the Files pane by hand hides it the same way.
+- **Files** toggles the column (remembered per project). Closing the Files pane by hand also hides it.
+  **Layout** recreates missing panes and resets the sizes. A large change in window width or height resets
+  the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
 - **Files column**: click a worktree chip or a dev tag to show that worktree; click a file to open it in the
   editor. Git is polled every 10 s and on folder changes; the ticket count every 2 s.
 - **Editor**: Ctrl+S saves, Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, `Aa` = match case), Ctrl+G goes
@@ -156,11 +157,14 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   Linux reads `/proc`). Windows only through WSL, untested. **Local spaces only**: remote spaces are refused.
 - **The name `claudex` is hard-coded** (`mods/claudex/` paths, `tab.new {mod: "claudex"}`, tool paths,
   `programs.json` icon). If the name is taken, renaming the folder means renaming every one of those.
-- **Layout rules learnt the hard way**: one pane action per timer turn; `pane.resize` moves the *nearest* border,
-  so only the bar (down from its top), the lead and the feed (their top border is their header's) and the lead's
-  right border are resized; a missing pane is split off a neighbour and swapped into place. Setup waits for
-  the Claudex tab to be active and the window to be visible (`window()?.visible` must not be `false`).
-  The applied layout is stamped `claudex-6` in `localStorage`: change it to re-apply.
+- **Layout rules learnt the hard way**. One pane action per timer turn. `pane.resize` moves the *nearest* border,
+  so sizing moves the bar's bottom edge, the lead and feed terminals' top edges, the Files column's left edge
+  and the lead's right edge. Setup splits missing panes off a neighbour and swaps them into place as needed.
+  It waits for the active tab and a visible window (`window()?.visible` must not be `false`). Automatic sizing
+  also waits for a complete, unzoomed layout and any build to finish. It checks GPUI's window viewport against
+  its size when sizing began (the first measurement on a restored tab). A change of at least 120 px on either
+  axis triggers another pass after 600 ms without a change. The layout stamp in `localStorage` is `claudex-6`.
+  Changing the stamp in the mod reapplies the layout.
 - **Codex needs `--no-daemon` and the inline TUI** (`-c tui.alternate_screen="never"`) inside Herdr: Claudex adds
   both to every Codex it starts.
 - **Usage limits**: a Claude session not started by Claudex shows `limits: n/a` until restarted from Claudex.
