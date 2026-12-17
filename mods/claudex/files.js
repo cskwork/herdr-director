@@ -11,7 +11,7 @@ import { h_flex, v_flex, v_virtual_list, Scrollbar } from "gpui-base";
 import { exec, props, settings, terminals, theme, watchFolder } from "herdr";
 import { READ, EMPTY_TREE, RANK, parseWorktrees, parseNumstatZ, parseNameStatusZ, parseStatusZ, parseCounts, totals, devWorktree, stateOf as fileState } from "./gitstat.js";
 import { openEditor } from "./editor.js";
-import { TicketsPart } from "./tickets.js";
+import { TicketsPart, ticketCommand } from "./tickets.js";
 
 const VIEW_KEY = "claudex.files.view";      // localStorage: { "<abs folder>": { sel, filter, base } }
 const PER_FOLDER = 500, TOTAL = 5000;       // "All" tree limits
@@ -47,7 +47,26 @@ async function directory(path) {
   return out;
 }
 
+async function worktreeList(folder) {
+  const wt = await exec("env", ["LC_ALL=C", "git", ...READ, "worktree", "list", "--porcelain"], { cwd: folder, timeout: 10000 });
+  const list = wt.code === 0 ? parseWorktrees(wt.stdout).filter((w) => !w.bare && !w.prunable) : [];
+  return { wt, list };
+}
+
 export class FilesPart {
+  // Use the column's existing polls. With Files hidden, read only the board and, for reviews, the Git list.
+  static async reviewCards(files, folder) {
+    const tickets = files ? (files.tickets?.error ? [] : files.tickets?.open || [])
+      : JSON.parse(await ticketCommand(["board", "--root", folder, "--done", "0"])).tickets;
+    const reviews = tickets.filter((t) => t.status === "review" && typeof t.dev === "string" && t.dev
+      && typeof t.title === "string" && /^T-\d+$/.test(t.id));
+    if (!reviews.length) return [];
+    const list = files ? files.worktrees : (await worktreeList(folder)).list;
+    const branches = new Set(list.slice(1).map((w) => w.branch));
+    return reviews.map(({ id, title, dev }) => ({ id, title, dev, branch: `claudex/${dev}` }))
+      .filter((card) => branches.has(card.branch));
+  }
+
   constructor(view) {
     this.view = view;
     this.worktrees = []; this.mainPath = null; this.sel = null;
@@ -61,12 +80,13 @@ export class FilesPart {
     this.tabKey = `claudex.files.tab.${this.view.space()?.id || props()?.space || this.view.folder()}`;
     this.showTickets = localStorage.getItem(this.tabKey) === "tickets";
     this.loadView();
-    this.refresh(cx);
+    if (!this.followReview(cx)) this.refresh(cx);
     cx.timer.every(500, (cx) => {
       if (this.closed) return;
       const on = this.view.onScreen(), back = on && this.wasOff;
       this.wasOff = !on;
       if (!on) { this.cancelWatch(); return; }
+      if (this.followReview(cx)) return;
       this.tickets?.poll(cx);
       const now = Date.now();
       if (back || (this.dirtyAt && now - this.dirtyAt >= DEBOUNCE_MS) || (!this.loading && now - this.lastAt >= POLL_MS)) { this.refresh(cx); return; }
@@ -78,8 +98,22 @@ export class FilesPart {
 
   async close() {
     this.closed = true;
+    const state = this.view.reviewState();
+    if (state?.files === this) delete state.files;
     this.tickets?.closeForm();
     this.cancelWatch();
+  }
+
+  followReview(cx) {
+    const state = this.view.reviewState();
+    if (!state) return false;
+    state.files = this;
+    if (!state.branch) return false;
+    this.reviewBranch = state.branch;
+    delete state.branch;
+    if (this.showTickets) this.switchTab(false, cx);
+    else this.refresh(cx);
+    return true;
   }
 
   switchTab(tickets, cx) {
@@ -112,6 +146,7 @@ export class FilesPart {
     localStorage.setItem(VIEW_KEY, JSON.stringify(all));
   }
   select(path, cx) {
+    this.reviewBranch = null;
     if (path !== this.sel) {
       this.sel = path; this.stats = null; this.saveView();
       this.refresh(cx);
@@ -175,10 +210,9 @@ export class FilesPart {
     const folder = this.view.folder();
     cx.spawn(async (cx) => {
       try {
-        const wt = await exec("env", ["LC_ALL=C", "git", ...READ, "worktree", "list", "--porcelain"], { cwd: folder, timeout: 10000 });
+        const { wt, list } = await worktreeList(folder);
         if (this.closed) return;
         // Git lists the main checkout first, even when the space itself is inside a linked worktree.
-        const list = wt.code === 0 ? parseWorktrees(wt.stdout).filter((w) => !w.bare && !w.prunable) : [];
         const main = list[0];
         this.worktrees = list; this.mainPath = main?.path || null;
         this.local = wt.code !== 0 && /not a git repository/i.test(wt.stderr);
@@ -197,6 +231,11 @@ export class FilesPart {
           this.tickets = new TicketsPart(project);
         }
         if (this.view.onScreen()) this.tickets.poll(cx);
+        if (this.reviewBranch) {
+          const target = list.find((w) => w !== main && w.branch === this.reviewBranch);
+          if (target) { this.sel = target.path; this.stats = null; this.saveView(); }
+          this.reviewBranch = null;
+        }
         if (!list.some((w) => w.path === this.sel)) this.sel = devWorktree(folder, list) || project;
         if (this.local) this.stats = null;
         if (this.showTickets) return;

@@ -181,6 +181,7 @@ export default class Claudex extends View {
     cx.spawn(async (cx) => { await this.loadSettings(); if (this.part === "main") await this.loadPrompts(); this.ready = true; cx.notify(); });
     if (this.part === "settings") { this.draft = null; this.loadAccounts(cx); return; }
     if (this.part === "head") {
+      if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollReviewCards(cx));
       // The status batch from main refreshes the figures; saved settings (roles, multiple account devs) are re-read here.
       this.settingsRev = shared("claudex.settings.rev") || 0;
       cx.timer.every(500, (cx) => {
@@ -807,6 +808,32 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return all.filter((t) => t.labels?.[ROLE] === "dev" && localTerminal(t) && ours(t))
       .sort((a, b) => (b.created_ms || 0) - (a.created_ms || 0));
   }
+
+  // The feed header can be rebuilt while opening Files. Keep the click with the space until Files takes it.
+  reviewState() {
+    const data = live.get(this.spaceId);
+    return data && (data.review ??= {});
+  }
+  pollReviewCards(cx) {
+    if (this.readingReviews || !this.onScreen()) return;
+    const state = this.reviewState();
+    if (!state) return;
+    this.readingReviews = true;
+    cx.spawn(async (cx) => {
+      let cards = [];
+      try { cards = await FilesPart.reviewCards(state.files, this.folder()); }
+      catch {} // No verified ticket/worktree pairs. Retry on the next poll.
+      finally { this.readingReviews = false; }
+      if (JSON.stringify(cards) === JSON.stringify(this.reviews || [])) return;
+      this.reviews = cards;
+      cx.notify();
+    });
+  }
+  pickReview(branch) {
+    const state = this.reviewState();
+    if (state) state.branch = branch;
+  }
+
   // The header requests a pick. Only main changes the pane and publishes what it actually shows.
   pickDev(terminal) {
     setShared("claudex.pick", { space: this.space()?.id, terminal, at: Date.now() });
@@ -817,6 +844,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       ? shown.address : null;
   }
   chosen(devs) {
+    // Files visibility belongs to the main copy's localStorage. Files itself consumes the branch.
+    if (this.live?.review?.branch && !this.filesWanted()) this.setFilesWanted(true);
     const attached = new Set(panes().map((p) => p.terminal));
     const available = devs.filter((d) => !attached.has(d.address));
     const req = shared("claudex.pick");
@@ -1608,7 +1637,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const dev = devs.find((d) => d.address === addr) || { address: addr };
       return root.child(card(dev, true));
     }
-    if (!devs.length) return root.child(v_flex().p(16).gap(6)
+    const running = new Set(devs.map((d) => d.labels?.["claudex.slug"] || d.name?.replace(/^cx-/, "")));
+    const reviews = (this.reviews || []).filter((item) => !running.has(item.dev));
+    if (!devs.length && !reviews.length) return root.child(v_flex().p(16).gap(6)
       .child(div().font_semibold().child("No dev running."))
       .child(div().text_color(t.dim).child("Ask the lead (left) to hand work to devs with claudex-dev. They show up here, live.")));
     const attached = new Set(panes().map((p) => p.terminal));
@@ -1618,6 +1649,18 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const tip = [devLabel(d), age && `Time since start: ${age}`, taken ? "Already open in its own pane" : "Show terminal"];
       list.child(card(d, false).border_b_1().border_color(t.border).tooltip(tip.filter(Boolean).join("\n"))
         .when(!taken, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.pickDev(d.address))));
+    }
+    for (const { id, title, dev, branch } of reviews) {
+      list.child(banner(t, `claudex-review-${id}`).w_full().flex_none().py(6).border_b_1().border_color(t.border)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${id} · ${title}\nShow ${branch} in Files`)
+        .on_click(() => this.pickReview(branch))
+        .child(bannerLine()
+          .child(div().flex_none().text_color(t.muted).child(id))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
+          .child(div().flex_none().text_color(t.ansi3).child("in review")))
+        .child(bannerLine()
+          .child(div().min_w(0).truncate().child(dev))
+          .child(div().min_w(0).truncate().text_color(t.dim).child(branch))));
     }
     return root.child(list);
   }

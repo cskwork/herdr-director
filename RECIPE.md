@@ -44,7 +44,11 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    - **list**: one card per live dev of the project, newest first, as tall as the lead header, tinted with its
      engine color at alpha `0x14`: a `DEV` badge (engine color, rounded), the task title (semibold), the state
      (`working`, `waiting for the lead` in `ansi3`, or `idle`), the terminal name, `repo · branch`, the engine
-     badge and account. With no dev: "No dev running." and a hint to ask the lead.
+     badge and account. Click a live card to watch its terminal unless it already has its own pane.
+     Below the live cards, each ticket in review whose dev has exited keeps a compact card while a linked
+     worktree has `claudex/<slug>` checked out. It shows the ticket ID and title, `in review` in `ansi3`, the
+     dev slug and branch. Click it to open **Files** on that branch. Only live devs count in the banner and
+     bar. With no cards, the list shows "No dev running." and a hint to ask the lead.
    - **one dev**: its card with a **← Devs** button, then the bottom pane (named `Claudex · <task>`) shows that
      dev's live terminal. With the list shown, that bottom pane is shrunk to its minimum, 12px above the
      window's bottom edge, and holds a blank, silent shell.
