@@ -194,7 +194,7 @@ export default class Claudex extends View {
     this.settingsRev = shared("claudex.settings.rev") || 0;
     this.bornAt = Date.now();
     const kick = cx.timer.every(150, (cx) => {
-      if (!this.ready) return;
+      if (!this.ready || window()?.visible === false) return;
       kick.cancel();
       if (!this.building && this.onScreen() && !this.leadOf(this.inTab())) { this.builtAt = Date.now(); this.ensure(false, cx); }
     });
@@ -1350,6 +1350,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   renderLoader(t) {
     const d = this.building;
+    const phase = window()?.visible === false ? "Waiting for this window to be on screen to set up Claudex…"
+      : d ? `${d.phase}…` : "Starting…";
     const compact = this.compactLoader;
     const w = compact ? 120 : 240;
     const track = div().relative().overflow_hidden().flex_none().w(w).h(5).rounded(3).bg(t.selected)
@@ -1364,7 +1366,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       })
       .child(image("mods/claudex/claudex.svg").size(compact ? 16 : 40).flex_none())
       .child(div().text_size(compact ? 13 : 15).font_semibold().child(compact ? "Claudex" : "Setting up Claudex…"))
-      .child(div().text_size(12).text_color(t.dim).child(d ? `${d.phase}…` : "Starting…"))
+      .child(div().text_size(12).text_color(t.dim).child(phase))
       .child(track);
   }
   // Lead | feed at equal widths, measured in columns (hc get); only the lead's right border moves.
@@ -1513,9 +1515,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   renderBar(t) {
     if (this.building ? !this.building.expired : this.barAlone()) return this.renderLoader(t);
+    const tab = this.inTab(), lead = this.leadOf(tab);
+    // The pane list can still be incomplete while the window is hidden.
+    if (!this.building && !this.builtAt && !lead && !this.legacyIssue && window()?.visible === false)
+      return this.renderLoader(t);
     // No bottom border: Herdr's pane divider is already the line under the bar (two lines 2 px apart otherwise).
     const root = h_flex().id("claudex-bar").size_full().px(12).gap(8).items_center().bg(t.background).text_color(t.foreground);
-    const all = terminals(), devs = this.devs(all), tab = this.inTab(), lead = this.leadOf(tab);
+    const all = terminals(), devs = this.devs(all);
     const roles = this.ready && !this.settingsError ? this.roles() : null;
     const title = h_flex().id("claudex-title").gap(7).items_center().flex_none()
       .child(image("mods/claudex/claudex.svg").size(16).flex_none())

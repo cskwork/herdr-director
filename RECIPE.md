@@ -19,9 +19,11 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    11.5px dim. Then a spacer, a notice when there is one (11.5px, max 380px, `ansi3` for information, `ansi1` for an
    error; click to dismiss), `N devs · W working · B waiting` 11.5px dim, and buttons 24px high, 6px radius,
    12px text: **Start lead** (only while the lead pane holds a bare shell), **⇄ Swap**, **Settings**, **Files**
-   (accent border while the column is shown), **Layout**. While panes are created the bar shows the loader
-   instead: `claudex.svg` 40px, "Setting up Claudex…" 15px, the phase ("Creating panes…", "Sizing panes…",
-   "Balancing columns…") and a 240×5px progress bar in the theme accent.
+   (accent border while the column is shown), **Layout**. During setup the bar shows a loader with
+   `claudex.svg` 40px, "Setting up Claudex…" 15px, a dim 12px phase and a 240×5px progress bar in the theme
+   accent. Below 140px high it switches to a row with a 16px icon, "Claudex" 13px, the same phase and a
+   120×5px progress bar. The phase reads "Starting…", "Creating panes…", "Sizing panes…" or "Balancing columns…".
+   While the window is hidden it reads "Waiting for this window to be on screen to set up Claudex…".
 2. **Lead column** (left half). On top, the header pane named `🧑‍💼 Tech Lead Dev` (minimum + 72px), then the
    lead's terminal. The header has one or two lines, 11.5px:
    - line 1: engine badge (`Claude` on `#D97757` or `Codex` on `#4E8DEB`, ink `#101722`, 18px high, 11px
@@ -156,8 +158,9 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   `programs.json` icon). If the name is taken, renaming the folder means renaming every one of those.
 - **Layout rules learnt the hard way**: one pane action per timer turn; `pane.resize` moves the *nearest* border,
   so only the bar (down from its top), the lead and the feed (their top border is their header's) and the lead's
-  right border are resized; a missing pane is split off a neighbour and swapped into place; nothing is done to a
-  tab that is not on screen. The applied layout is stamped `claudex-6` in `localStorage`: change it to re-apply.
+  right border are resized; a missing pane is split off a neighbour and swapped into place. Setup waits for
+  the Claudex tab to be active and the window to be visible (`window()?.visible` must not be `false`).
+  The applied layout is stamped `claudex-6` in `localStorage`: change it to re-apply.
 - **Codex needs `--no-daemon` and the inline TUI** (`-c tui.alternate_screen="never"`) inside Herdr: Claudex adds
   both to every Codex it starts.
 - **Usage limits**: a Claude session not started by Claudex shows `limits: n/a` until restarted from Claudex.

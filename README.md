@@ -31,6 +31,7 @@ git clone https://github.com/leo-kling/herdr-claudex.git && cd herdr-claudex && 
 ### Your first session
 
 1. In your project’s Herdr space, choose **New tab → Claudex**.
+   Keep the Claudex tab on screen while it sets up.
 2. Claude leads by default. Codex handles dev tasks. **Only have one?** Choose it for both roles in **Settings**
    and click **Save**. If the left pane shows a shell prompt, click **Start lead**.
 3. Type this in the **lead terminal** on the left.
