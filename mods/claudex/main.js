@@ -44,6 +44,9 @@ const HEAD = { lead: "🧑‍💼 Tech Lead Dev", feed: "🧑‍💻 Dev Team" }
 const OLD_HEAD = { lead: ["Claudex lead info"], feed: ["Claudex dev info"] }; // earlier names, renamed on sight
 // Copies of this source share a module. Only the main copy owns the live data for a space.
 const live = new Map();
+// Panes of New tab launcher copies still open. A main copy born from one must never take that pane as its bar:
+// Herdr can publish the new tab after the main copy's init, when the launcher's pane is the only candidate.
+const launchers = new Set();
 const localTerminal = (t) => t?.state === "live" && !t.machine && t.address && !t.address.includes("/");
 const localOnly = "Claudex needs a local space. Remote spaces are not supported.";
 const unverified = "Unverified panes. Wait for reconnection or use Layout to create new panes.";
@@ -271,6 +274,7 @@ export default class Claudex extends View {
       live.delete(this.spaceId);
       redraw();
     }
+    if (this.launcherPane) launchers.delete(this.launcherPane);
     this.closeLoader();
     await this.sub?.close?.(cx);
   }
@@ -656,6 +660,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return;
     }
     const id = this.launcher;
+    if (id) launchers.add(this.launcherPane = id.pane);
     const current = () => {
       const sp = spaces().find((s) => s.id === id?.space);
       if (sp?.machine) { this.unavailable = localOnly; return null; }
@@ -688,7 +693,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   barIn(s, except) {
     const tabs = new Set(s.tabs.map((t) => t.id));
     const bar = live.get(s.id)?.bar;
-    const matches = panes().filter((p) => p.mod === MOD && p.tab !== except && tabs.has(p.tab)
+    const matches = panes().filter((p) => p.mod === MOD && p.tab !== except && tabs.has(p.tab) && !launchers.has(p.pane)
       && !isHead(p) && !Object.values(OLD_HEAD).flat().includes(p.name) && !isFiles(p));
     if (bar) return matches.find((p) => p.pane === bar.pane && p.tab === bar.tab);
     return matches.length === 1 ? matches[0] : null;
@@ -696,6 +701,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   mine() {
     const s = !this.closed && this.space();
     if (!s || (this.live && live.get(s.id) !== this.live)) return null;
+    // A bar whose pane has gone (closed launcher, closed pane) is forgotten, so the tab's own pane is found again.
+    if (this.live?.bar && !panes().some((p) => p.pane === this.live.bar.pane)) this.live.bar = null;
     const bar = this.barIn(s);
     if (bar && this.live && !this.live.bar) this.live.bar = { tab: bar.tab, pane: bar.pane };
     return bar;

@@ -280,7 +280,9 @@ Claudex runs in local spaces only. The launcher and restored copies reject remot
 project files or starting processes. Only local terminals can join a project. The launcher captures its
 space, tab and sole unnamed Claudex pane on creation. Only initial focus can break a tie between
 candidates. The launcher leaves the tab open if the choice remains ambiguous, the identity changes
-or the tab gains another pane.
+or the tab gains another pane. While it is open, its pane is never a main copy's bar: Herdr can run the
+new main copy's init before it lists the new tab, when the launcher's pane is the space's only Claudex pane.
+A main copy also forgets a bar whose pane has gone and looks for its own again.
 
 Each lead and feed split gets a unique marker as Bash's `$0`. The main copy saves the marker and the
 tab, pane, terminal and creation time in its own `localStorage`. It checks them against the live terminal
