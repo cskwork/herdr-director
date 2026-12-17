@@ -1,0 +1,246 @@
+// node --test tests/core_restart.test.mjs: after a herdr-core restart the lead and feed terminals keep their address,
+// creation time and labels but run a plain shell. Real mod callbacks, a fake clock, no Herdr or hc process.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+  .replace(/^import .*$/gm, "").replace("export default class", "class");
+const engine = { key: "claude", shell: false }, shell = { key: "shell", shell: true };
+const space = { space: "s", folder: "/project" };
+
+function host() {
+  const timers = [], tasks = [], calls = [], keys = [], execs = [], storage = {}, shared = {};
+  const files = { "/app/mods/claudex/lead/LEAD.md": "playbook" };
+  const h = {
+    now: 10000, calls, keys, execs, storage, timers,
+    spaces: [{ id: "s", active: true, folder: space.folder, tabs: [{ id: "tab", active: true }] }],
+    panes: [{ pane: "bar", tab: "tab", mod: "claudex" }], terms: [],
+    async drain() { while (tasks.length) await tasks.shift(); },
+    tick(ms) { for (const t of timers.filter((t) => t.ms === ms && !t.done)) t.fn(cx); },
+    add(slot, program, argv) {
+      const pane = { pane: "p-" + slot, terminal: "t-" + slot, tab: "tab", program, name: slot === "feed" ? "Claudex" : undefined };
+      const term = { address: pane.terminal, created_ms: h.now, state: "live", status: null, argv, labels: {},
+        pid: 40, foreground: { pid: 40, argv: ["bash", "-c", "…"] } };
+      h.panes.push(pane);
+      h.terms.push(term);
+      return { pane, term };
+    },
+    // A tab built by Claudex: both terminals still carry the marker their split was given.
+    async built() {
+      const lead = h.add("lead", engine, ["bash", "-c", "launch", "claudex-lead-1"]);
+      const feed = h.add("feed", shell, ["bash", "-c", "idle", "claudex-feed-1"]);
+      h.panes.push({ pane: "hl", tab: "tab", mod: "claudex", name: "🧑‍💼 Tech Lead Dev" },
+        { pane: "hf", tab: "tab", mod: "claudex", name: "🧑‍💻 Dev Team" },
+        { pane: "files", tab: "tab", mod: "claudex", name: "Claudex files" });
+      storage["claudex.layout"] = "claudex-6";
+      storage["claudex.panes"] = JSON.stringify({
+        lead: { tab: "tab", marker: "claudex-lead-1", pane: "p-lead", terminal: "t-lead", created: h.now },
+        feed: { tab: "tab", marker: "claudex-feed-1", pane: "p-feed", terminal: "t-feed", created: h.now },
+      });
+      const view = h.init(space);
+      await h.drain();
+      assert.equal(view.leadOf(view.inTab()), lead.pane);
+      assert.equal(view.feedOf(view.inTab()), feed.pane);
+      return { view, lead, feed };
+    },
+    // What the core does on restart: same address, creation time and labels, a plain shell with a new pid.
+    restartCore(...parts) {
+      for (const { pane, term } of parts) {
+        term.argv = ["/bin/bash"];
+        term.pid += 100;
+        term.foreground = { pid: term.pid, argv: ["/bin/bash"] };
+        pane.program = shell;
+      }
+    },
+  };
+  function register(ms, fn) {
+    const t = { ms, fn, cancel() { this.done = true; } };
+    timers.push(t);
+    return t;
+  }
+  const cx = h.cx = {
+    timer: { every: register, after(ms, fn) { const t = register(ms, (cx) => { t.cancel(); fn(cx); }); return t; } },
+    notify() {},
+    spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
+    async sleep(ms) { h.now += ms; },
+  };
+  const { Claudex } = vm.runInNewContext(source + "\n({ Claudex })", {
+    View: class {}, checking: () => false, props: () => h.props,
+    spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => ({ pane: "bar", tab: "tab" }),
+    window: () => ({ visible: true }), Date: { now: () => h.now },
+    home: () => "/home/test", appHome: () => "/app",
+    shared: (k) => shared[k], setShared(k, v) { shared[k] = v; },
+    localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
+    run(name, args) { calls.push([name, args]); },
+    async hc(args) { keys.push(args); return { code: 0 }; },
+    async exec(cmd, args) {
+      execs.push([cmd, ...args]);
+      if (cmd === "env") return { code: 0, stdout: "/project/.git\n" };
+      if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], "", []]) };
+      if (cmd === "mktemp") return { code: 0, stdout: "/tmp/claudex.0000000000" };
+      if (cmd === "hc" && args[0] === "label") {
+        if (h.labelFails) return { code: 1 };
+        const term = h.terms.find((t) => t.address === args[1]);
+        const [k, v] = args[2].split("=");
+        term.labels = { ...term.labels, [k]: v };
+        return { code: 0, stdout: "{}" };
+      }
+      if (cmd === "hc" && args[0] === "get") {
+        const term = h.terms.find((t) => t.address === args[1] && t.state === "live");
+        return term ? { code: 0, stdout: JSON.stringify(term) } : { code: 1 };
+      }
+      return { code: 0, stdout: "{}" };
+    },
+    async readTextFile(path) { return files[path] ?? null; },
+    async writeTextFile(path, text) { files[path] = text; },
+  });
+  h.init = (props) => {
+    for (const t of timers) t.done = true; // a reload replaces the previous copy
+    h.props = props;
+    const view = new Claudex();
+    view.init(props, h.cx);
+    return view;
+  };
+  return h;
+}
+const labels = (h) => h.execs.filter(([cmd, verb]) => cmd === "hc" && verb === "label");
+const splits = (h) => h.calls.filter(([cmd]) => cmd === "pane.split");
+const sends = (h) => h.keys.filter(([verb]) => verb === "send");
+
+test("the repair check copies each owned marker to a core label once, and retries a failed label", async () => {
+  const h = host(), { lead, feed } = await h.built();
+  h.labelFails = true;
+  h.tick(1500);
+  await h.drain();
+  assert.equal(labels(h).length, 2);
+  assert.deepEqual(lead.term.labels, {});
+  h.labelFails = false;
+  h.tick(1500);
+  await h.drain();
+  assert.deepEqual(labels(h).slice(2).map((c) => c.slice(2)),
+    [["t-lead", "claudex.marker=claudex-lead-1"], ["t-feed", "claudex.marker=claudex-feed-1"]]);
+  assert.equal(lead.term.labels["claudex.marker"], "claudex-lead-1");
+  assert.equal(feed.term.labels["claudex.marker"], "claudex-feed-1");
+  h.tick(1500);
+  await h.drain();
+  assert.equal(labels(h).length, 4);
+});
+
+test("after a core restart the labelled panes are still Claudex's: no Unverified notice, no new pane", async () => {
+  const h = host(), { lead, feed } = await h.built();
+  h.tick(1500);
+  await h.drain();
+  h.restartCore(lead, feed);
+  const restored = h.init(space);
+  await h.drain();
+  assert.equal(restored.leadOf(restored.inTab()), lead.pane);
+  assert.equal(restored.feedOf(restored.inTab()), feed.pane);
+  restored.ensure(false, h.cx);
+  h.tick(150);
+  assert.equal(restored.notice ?? null, null);
+  assert.equal(splits(h).length, 0);
+  assert.ok(!h.calls.some(([cmd]) => cmd === "pane.close"));
+});
+
+test("an unlabelled shell, a reused address or a label alone never makes a pane Claudex's", async () => {
+  // Restarted before the label was written: the old safety holds, nothing is adopted.
+  const h = host(), { lead, feed } = await h.built();
+  h.restartCore(lead, feed);
+  const restored = h.init(space);
+  await h.drain();
+  assert.equal(restored.leadOf(restored.inTab()), undefined);
+  assert.equal(restored.feedOf(restored.inTab()), undefined);
+  restored.ensure(false, h.cx);
+  assert.match(restored.notice, /Unverified/);
+  assert.equal(splits(h).length, 0);
+
+  // Same address and label, another terminal (another creation time), or the pane moved elsewhere.
+  const reused = host(), built = await reused.built();
+  reused.tick(1500);
+  await reused.drain();
+  reused.restartCore(built.lead);
+  built.lead.term.created_ms++;
+  const again = reused.init(space);
+  await reused.drain();
+  assert.equal(again.leadOf(again.inTab()), undefined);
+  built.lead.term.created_ms--;
+  built.lead.pane.tab = "other";
+  assert.equal(again.leadOf(again.inTab()), undefined);
+
+  // A label cannot claim a split still waiting for its pane: only the marker in argv does.
+  const fresh = host();
+  const user = fresh.add("user", shell, ["/bin/bash"]);
+  user.term.labels = { "claudex.marker": "claudex-lead-9" };
+  fresh.storage["claudex.panes"] = JSON.stringify({ lead: { tab: "tab", marker: "claudex-lead-9" } });
+  const v = fresh.init(space);
+  await fresh.drain();
+  assert.equal(v.leadOf(v.inTab()), undefined);
+  assert.equal(JSON.parse(fresh.storage["claudex.panes"]).lead.pane, undefined);
+});
+
+test("a restarted lead shell starts the lead once per relaunched shell, with the verified send", async () => {
+  const h = host(), { lead, feed } = await h.built();
+  h.tick(1500);
+  await h.drain();
+  h.restartCore(lead, feed);
+  h.init(space);
+  await h.drain();
+  h.tick(1500);
+  await h.drain();
+  assert.equal(sends(h).length, 1);
+  assert.equal(sends(h)[0][1], "t-lead");
+  assert.match(sends(h)[0][2], /^bash -c '\[\[ -O \/tmp\/claudex\.0000000000 && ! -L \/tmp\/claudex\.0000000000 \]\] && source /);
+  assert.equal(JSON.parse(h.storage["claudex.panes"]).lead.recovered, lead.term.pid);
+  // The user quits the lead back to that same shell: no automatic start again, even after a reload.
+  h.tick(1500);
+  await h.drain();
+  h.init(space);
+  await h.drain();
+  h.tick(1500);
+  await h.drain();
+  assert.equal(sends(h).length, 1);
+  // Another core restart relaunches another shell: one more start.
+  h.restartCore(lead);
+  h.tick(1500);
+  await h.drain();
+  assert.equal(sends(h).length, 2);
+});
+
+test("no automatic start in the launcher's own shell, next to a running engine or in a shell running something", async () => {
+  const h = host(), { view, lead } = await h.built();
+  // The lead quit back to the shell its own launcher left: the marker is still in argv, Start lead is the user's.
+  lead.pane.program = shell;
+  h.tick(1500);
+  await h.drain();
+  assert.equal(sends(h).length, 0);
+  // A restarted lead pane where the user already started the engine by hand.
+  h.restartCore(lead);
+  lead.pane.program = engine;
+  h.tick(1500);
+  await h.drain();
+  assert.equal(sends(h).length, 0);
+  // The shell is busy with a child program: hc get shows another foreground process, nothing is typed.
+  lead.pane.program = shell;
+  lead.term.foreground = { pid: lead.term.pid + 1, argv: ["vim"] };
+  h.tick(1500);
+  await h.drain();
+  assert.equal(sends(h).length, 0);
+  assert.match(view.notice, /Start lead/);
+});
+
+test("Start lead accepts a restarted shell but still refuses a bash -c wrapper", async () => {
+  const h = host(), { view, lead, feed } = await h.built();
+  h.tick(1500);
+  await h.drain();
+  h.restartCore(lead, feed);
+  const target = view.owned.lead;
+  assert.equal(await view.interactiveLeadShell(target), true);
+  lead.term.foreground = { pid: lead.term.pid, argv: ["bash", "-c", "source lead"] };
+  assert.equal(await view.interactiveLeadShell(target), false);
+  lead.term.foreground = { pid: lead.term.pid, argv: ["bash", "wrapper.sh"] };
+  assert.equal(await view.interactiveLeadShell(target), false);
+  lead.term.foreground = { pid: lead.term.pid, argv: ["python3"] };
+  assert.equal(await view.interactiveLeadShell(target), false);
+});

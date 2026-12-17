@@ -284,7 +284,15 @@ or the tab gains another pane.
 
 Each lead and feed split gets a unique marker as Bash's `$0`. The main copy saves the marker and the
 tab, pane, terminal and creation time in its own `localStorage`. It checks them against the live terminal
-before acting. For a slot without a saved identity, it adopts a single matching local terminal in its
+before acting. Once that identity is pinned and argv still shows the marker, Claudex also writes the
+marker as the terminal's `claudex.marker` core label (`hc label`). A core restart (reboot, `hc server stop`,
+crash) relaunches a kept terminal as a plain shell with the same address, creation time and labels, but
+its argv loses the marker. The label then stands in for the argv marker, but only for that saved pane,
+terminal and creation time. It never claims a new split. A pinned pane with neither marker stays
+unverified. When a restarted lead pane holds a bare shell, Claudex starts the lead there once per
+relaunched shell PID, recorded as `recovered`, with the same checks as Start lead. A failed start is not
+retried. The shell the lead's own launcher leaves when the agent quits still carries the marker and
+waits for Start lead. For a slot without a saved identity, it adopts a single matching local terminal in its
 own tab. The feed must have the feed command or name. The lead must match the guarded Bash script or
 the older launcher for Claude, Codex or the exact configured wrapper. Adopted panes keep the same
 identity checks except for the marker. If several panes match a slot, Claudex lists them and pauses
@@ -294,7 +302,8 @@ has opened other terminals.
 Before Start lead or restart sends the private script invocation, the pane must show a shell and
 `hc get` must confirm the same live local terminal and creation time with `status: null`. The foreground
 PID must match the terminal PID. Since a `bash -c` launcher can have that same PID, `foreground.argv`
-must contain only Bash or the configured shell and its `-i` flag. If the script directory remains
+must contain only Bash or the configured shell, alone (as a core restart relaunches it) or with its
+`-i` flag. If the script directory remains
 five seconds after sending, Claudex removes the unused script and shows a notice. It never retries
 the send automatically.
 

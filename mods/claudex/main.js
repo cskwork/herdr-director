@@ -67,6 +67,9 @@ const isHead = (p) => p?.mod === MOD && Object.values(HEAD).includes(p?.name);
 const FILES_NAME = "Claudex files";         // the Files column pane (recognised by its name, like the headers)
 const isFiles = (p) => p?.mod === MOD && p?.name === FILES_NAME;
 const ROLE = "claudex.role", TASK = "claudex.task", PROJECT = "claudex.project", ENGINE = "claudex.engine";
+// The lead and feed terminals also carry their split marker as a core label. Labels, the address and the creation time
+// survive a core restart (the core relaunches a lost terminal as a plain shell); the marker in argv does not.
+const MARKER = "claudex.marker";
 const LAYOUT = "claudex-6";                 // stamp of the applied layout: change it to re-apply on every tab
 const BAR = 46, HDR = 72;                   // px added to the bar's / a header's minimum height
 const FILES_W = 320;                        // px added to the Files column's minimum width
@@ -248,6 +251,8 @@ export default class Claudex extends View {
         || localStorage.getItem("claudex.layout") !== LAYOUT || has !== this.filesWanted();
       if (!broken && this.notice === unverified) { this.notice = null; cx.notify(); }
       if (broken && Date.now() - (this.builtAt || 0) > 5000) { this.builtAt = Date.now(); this.ensure(false, cx); }
+      this.labelPanes(cx, t);
+      if (!broken) this.recoverLead(cx);
     });
     // Respond to picks promptly. Only scan the terminals once a second when the feed is settled.
     cx.timer.every(150, (cx) => {
@@ -779,8 +784,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const matches = tab.filter((p) => {
       if (p.tab !== id.tab || !p.terminal || (id.pane && (p.pane !== id.pane || p.terminal !== id.terminal))) return false;
       const t = all.find((t) => t.address === p.terminal);
+      // A label only confirms a pinned identity: it never claims a new split.
+      const labelled = id.pane && Number.isFinite(id.created) && t?.labels?.[MARKER] === id.marker;
       return localTerminal(t) && (!id.pane || t.created_ms === id.created)
-        && (id.marker === null ? id.pane && Number.isFinite(id.created) : Array.isArray(t.argv) && t.argv.includes(id.marker));
+        && (id.marker === null ? id.pane && Number.isFinite(id.created)
+          : (Array.isArray(t.argv) && t.argv.includes(id.marker)) || labelled);
     });
     if (matches.length !== 1) return;
     const pane = matches[0];
@@ -794,6 +802,47 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   leadOf(tab) { return this.ownedPane(tab, "lead"); }
   feedOf(tab) { return this.ownedPane(tab, "feed"); }
+  // Copy each owned split's marker from argv to a core label while argv still proves it, so it survives a core restart.
+  labelPanes(cx, tab) {
+    const all = terminals();
+    for (const slot of ["lead", "feed"]) {
+      const id = this.owned[slot], pane = this.ownedPane(tab, slot);
+      const t = pane && id?.marker && all.find((t) => t.address === pane.terminal);
+      if (!t || t.labels?.[MARKER] === id.marker || !Array.isArray(t.argv) || !t.argv.includes(id.marker)) continue;
+      const key = `${t.address} ${id.marker}`;
+      if ((this.labelling ??= new Set()).has(key)) continue;
+      this.labelling.add(key);
+      cx.spawn(async () => {
+        try {
+          if ((await exec("hc", ["label", t.address, `${MARKER}=${id.marker}`], { timeout: 2000 })).code === 0) return;
+        } catch {}
+        this.labelling.delete(key); // retried on the next repair check
+      });
+    }
+  }
+  // After a core restart the owned lead pane holds a plain shell. Start the lead there once per relaunched shell,
+  // as on first open. A shell left by the lead's own launcher (the marker still in argv) waits for Start lead.
+  recoverLead(cx) {
+    if (this.recovering || this.launching || this.restarting || this.restartPending || this.building || !this.onScreen()) return;
+    const id = this.owned.lead, pane = this.currentLead(id);
+    const term = pane && id.marker && terminals().find((t) => t.address === pane.terminal);
+    if (!term || !Array.isArray(term.argv) || term.argv.includes(id.marker) || !this.leadShell(pane)) return;
+    this.recovering = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("hc", ["get", id.terminal, "--json"], { timeout: 500 });
+        const pid = r.code === 0 ? JSON.parse(r.stdout)?.pid : null;
+        if (!Number.isSafeInteger(pid) || id.recovered === pid || id !== this.owned.lead || this.launching || this.restarting) return;
+        // Recorded before trying: a failed start leaves its notice and Start lead, and is never retried on its own.
+        id.recovered = pid;
+        localStorage.setItem("claudex.panes", JSON.stringify(this.owned));
+        this.launching = true;
+        try {
+          if (await this.loadSettings()) await this.launchLead(id, null, cx);
+        } finally { this.launching = false; cx.notify(); }
+      } catch {} finally { this.recovering = false; }
+    });
+  }
   headOf(tab, slot) { return tab.find((p) => p.mod === MOD && (p.name === HEAD[slot] || OLD_HEAD[slot].includes(p.name))); }
 
   // ── Devs of this project ──
@@ -1041,8 +1090,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           || !Number.isSafeInteger(term.pid) || term.pid <= 0
           || term.foreground?.pid !== term.pid) return false;
       // On first launch bash -c execs the interactive shell in place. Even the PID can stay the same.
+      // A core restart relaunches a lost terminal as its shell with no arguments: interactive on its terminal too.
       const argv = term.foreground.argv;
-      return Array.isArray(argv) && argv.length === 2 && typeof argv[0] === "string" && argv[1] === "-i"
+      return Array.isArray(argv) && (argv.length === 1 || (argv.length === 2 && argv[1] === "-i")) && typeof argv[0] === "string"
         && ["bash", this.leadShellName].includes(base(argv[0]))
         && this.leadShell(this.currentLead(target));
     } catch { return false; }

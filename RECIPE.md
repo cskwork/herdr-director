@@ -172,6 +172,11 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   its size when sizing began (the first measurement on a restored tab). A change of at least 120 px on either
   axis triggers another pass after 600 ms without a change. The layout stamp in `localStorage` is `claudex-6`.
   Changing the stamp in the mod reapplies the layout.
+- **After a core restart** (reboot, `hc server stop`, crash), Herdr relaunches the lead and feed terminals as
+  plain shells and their argv loses Claudex's split marker. Claudex finds them again through the
+  `claudex.marker` core label it writes on its own terminals, and starts the lead once in the restarted lead
+  shell. Panes made by a version without the label still show "Unverified panes" after a restart; close them,
+  or use **Layout** to create new ones.
 - **Codex needs `--no-daemon` and the inline TUI** (`-c tui.alternate_screen="never"`) inside Herdr: Claudex adds
   both to every Codex it starts.
 - **Usage limits**: a Claude session not started by Claudex shows `limits: n/a` until restarted from Claudex.
