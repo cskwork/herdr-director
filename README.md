@@ -33,7 +33,9 @@ git clone https://github.com/leo-kling/herdr-claudex.git && cd herdr-claudex && 
 1. In your project’s Herdr space, choose **New tab → Claudex**.
    Keep the Claudex tab on screen while it sets up.
 2. Claude leads by default. Codex handles dev tasks. **Only have one?** Choose it for both roles in **Settings**
-   and click **Save**. If the left pane shows a shell prompt, click **Start lead**.
+   and click **Save**.
+   If Claude Code asks about the folder on first launch, choose **Yes, I trust this folder** only if you trust
+   the project. If you chose the default **No, exit** or see a shell prompt in the left pane, click **Start lead**.
 3. Type this in the **lead terminal** on the left.
 
    > Have a dev add a short overview to README.md. Check it against the code and show me the changes before merging.

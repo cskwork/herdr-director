@@ -152,6 +152,9 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - **Requirements**: `git`, `python3` ≥ 3.9, Claude Code and/or the Codex CLI (both roles may use the same engine),
   and `hc` (installed with Herdr). `install.sh` checks Herdr, `hc`, `git` and Python before it changes anything;
   the bar names a missing Claudex tool or a `python3` that cannot run.
+- **First Claude lead launch.** When Claude Code asks whether you trust the project folder, Herdr shows
+  **Needs you** in the lead terminal’s header. Choose **Yes, I trust this folder** only if you trust the project.
+  The default **No, exit** quits the lead. Click **Start lead** to try again.
 - **Platforms**: Linux tested. macOS should work but is untested (`claudex-status` falls back to `ps` where
   Linux reads `/proc`). Windows only through WSL, untested. **Local spaces only**: remote spaces are refused.
 - **The name `claudex` is hard-coded** (`mods/claudex/` paths, `tab.new {mod: "claudex"}`, tool paths,
