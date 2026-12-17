@@ -319,6 +319,30 @@ def test_help(clone):
     assert clone.install("--bogus", check=False).returncode == 1
 
 
+@pytest.mark.parametrize("engines, advice", [
+    ((), "Install and sign in to one"),
+    (("claude",), "Codex CLI not found. Claude Code is enough. In Settings, choose Claude for both roles"),
+    (("codex",), "Claude Code not found. Codex is enough. In Settings, choose Codex for both roles"),
+    (("claude", "codex"), None),
+])
+def test_engine_advice_and_opening_instructions(clone, engines, advice):
+    c = clone
+    for tool in ("bash", "dirname", "chmod", "git", "python3"):
+        (c.home / tool).symlink_to(shutil.which(tool))
+    for engine in engines:
+        script(c.home / engine, "exit 1")
+    result = c.install(PATH=str(c.home))
+    assert result.stdout.splitlines()[-1] == "Open it in Herdr: New tab -> Claudex (or search Claudex in the palette)."
+    if not engines:
+        assert "Warning: neither Claude Code nor the Codex CLI" in result.stderr and advice in result.stderr
+    else:
+        assert not result.stderr
+        if advice:
+            assert advice in result.stdout
+        else:
+            assert "not found" not in result.stdout
+
+
 def test_unowned_paths_are_refused_or_backed_up(clone):
     c = clone
     mine = c.app / "mods/claudex/notes.txt"
@@ -415,7 +439,7 @@ def test_json_is_merged_atomically(clone):
     assert data["theme"] == "dark" and data["programs"]["other"] == {"name": "Other", "run": ["x"]}
     entry = data["programs"]["claudex"]
     assert entry["name"] == "My Claudex" and entry["tint"] is True and entry["pinned"] is True
-    assert entry["run"] == [str(c.app / "mods/claudex/bin/claudex-open"), "--menu"]
+    assert entry["run"] == [str(c.app / "mods/claudex/bin/claudex-open"), "--menu", "--home", str(c.app)]
     assert real.stat().st_mode & 0o777 == 0o600
     keys = json.loads((c.app / "keys.json").read_text())
     assert keys["global"] == {"ctrl-q": "quit"} and keys["mod:claudex"]["ctrl-s"] == "claudex.save"
@@ -433,24 +457,104 @@ def test_invalid_json_stops_before_any_change(clone):
     assert c.install(check=False).returncode == 1
 
 
-def test_older_install_without_manifest_is_adopted(clone):
+def test_default_home_keeps_short_menu_command(clone):
+    c = clone
+    c.run("./install.sh")
+    app = c.home / ".config/herdr-app"
+    run = json.loads((app / "programs.json").read_text())["programs"]["claudex"]["run"]
+    assert run == [str(app / "mods/claudex/bin/claudex-open"), "--menu"]
+
+
+def test_menu_targets_installed_home_for_every_call(clone):
+    c = clone
+    c.install("--link", "--no-bin")
+    run = json.loads((c.app / "programs.json").read_text())["programs"]["claudex"]["run"]
+    script(c.home / "herdr-app", """
+        echo "$HERDR_APP_HOME ${2:-$1}" >> "$HOME/calls"
+        echo '{"spaces":[{"tabs":[{"id":"test","terminals":[{"terminal":"t4"}]}]}]}'
+    """)
+    c.run(*run, HC_TERMINAL_ID="t4")  # no HERDR_APP_HOME in the menu's terminal
+    calls = (c.home / "calls").read_text().splitlines()
+    assert calls == [f"{c.app} {cmd}" for cmd in ("ls", "tab.new", "ls", "tab.close")]
+
+
+@pytest.mark.parametrize("short", [True, False])
+def test_older_install_without_manifest_is_adopted(clone, short):
     c = clone
     # What installers before the manifest left: copies, an install.json without "files", the old menu entry.
     c.install()
     info = manifest(c)
-    for key in ("files", "json", "options"):
+    for key in ("files", "json", "options", "created"):
         del info[key]
     (c.data / "install.json").write_text(json.dumps(info))
     (c.app / "mods/claudex/main.js").write_text("// older")
     data = json.loads((c.app / "programs.json").read_text())
-    data["programs"]["claudex"]["run"] = ["claudex-open"]
+    launcher = str(c.app / "mods/claudex/bin/claudex-open")
+    data["programs"]["claudex"]["run"] = ["claudex-open"] if short else [launcher, "--menu"]
     (c.app / "programs.json").write_text(json.dumps(data))
     c.install()
     assert (c.app / "mods/claudex/main.js").read_bytes() == (c.repo / "mods/claudex/main.js").read_bytes()
     saved = list((c.data / "backup").iterdir())
     assert (saved[0] / "mods/claudex/main.js").read_text() == "// older"
     run = json.loads((c.app / "programs.json").read_text())["programs"]["claudex"]["run"]
-    assert run == [str(c.app / "mods/claudex/bin/claudex-open"), "--menu"]
+    assert run == [launcher, "--menu", "--home", str(c.app)]
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_previous_manifest_without_created_keeps_files(clone, upgrade):
+    c = clone
+    c.install()
+    info = manifest(c)
+    del info["created"]
+    program = info["json"]["programs.json"]
+    program["run"] = [str(c.app / "mods/claudex/bin/claudex-open"), "--menu"]
+    (c.data / "install.json").write_text(json.dumps(info))
+    (c.app / "programs.json").write_text(json.dumps({"programs": {"claudex": program}}))
+    if upgrade:
+        c.install()
+        assert manifest(c)["json"]["programs.json"]["run"] == program["run"] + ["--home", str(c.app)]
+    c.install("--uninstall")
+    for name in ("programs.json", "keys.json"):
+        assert json.loads((c.app / name).read_text()) == {}
+
+
+@pytest.mark.parametrize("existing", ["programs.json", "keys.json"])
+def test_uninstall_removes_only_created_empty_files_after_reinstall(clone, existing):
+    c = clone
+    created = "keys.json" if existing == "programs.json" else "programs.json"
+    (c.app / existing).write_text("{}")
+    c.install()
+    c.install()
+    assert manifest(c)["created"] == {existing: False, created: True}
+    c.install("--uninstall")
+    assert json.loads((c.app / existing).read_text()) == {}
+    assert not (c.app / created).exists()
+
+
+def test_uninstall_keeps_user_additions_in_created_files(clone):
+    c = clone
+    c.install()
+    programs = json.loads((c.app / "programs.json").read_text())
+    programs["programs"]["claudex"]["pinned"] = True
+    (c.app / "programs.json").write_text(json.dumps(programs))
+    keys = json.loads((c.app / "keys.json").read_text())
+    keys["global"] = {"ctrl-q": "quit"}
+    (c.app / "keys.json").write_text(json.dumps(keys))
+    c.install("--uninstall")
+    assert json.loads((c.app / "programs.json").read_text()) == programs
+    assert json.loads((c.app / "keys.json").read_text()) == {"global": keys["global"]}
+
+
+def test_uninstall_keeps_replacement_symlink_and_removes_already_empty_file(clone):
+    c = clone
+    c.install()
+    keys = c.app / "keys.json"
+    target = keys.rename(c.home / "my-keys.json")
+    keys.symlink_to(target)
+    (c.app / "programs.json").write_text("{}")
+    c.install("--uninstall")
+    assert keys.is_symlink() and json.loads(target.read_text()) == {}
+    assert not (c.app / "programs.json").exists()
 
 
 def test_uninstall_keeps_settings_and_changes(clone):
@@ -467,7 +571,7 @@ def test_uninstall_keeps_settings_and_changes(clone):
     for name in ("config.json", "state.json"):
         assert (c.data / name).read_text() == '{"keep": true}'
     assert json.loads((c.app / "keys.json").read_text()) == {"global": {"ctrl-q": "quit"}}
-    assert "claudex" not in json.loads((c.app / "programs.json").read_text()).get("programs", {})
+    assert not (c.app / "programs.json").exists()
     assert all(not (hook_dir(c) / name).exists() for name in HOOKS)
     assert not (c.repo / ".git/claudex-install").exists()
     assert "Nothing to uninstall" in c.install("--uninstall").stdout

@@ -76,8 +76,11 @@ here, herdr, bindir, skills = Path(here), Path(herdr), Path(bindir), Path(skills
 data = herdr / "data/claudex"
 manifest = data / "install.json"
 link = mode == "--link"
+MENU_RUN = [str(herdr / "mods/claudex/bin/claudex-open"), "--menu"]
+# Herdr terminals do not inherit the window's HERDR_APP_HOME.
+home_args = [] if herdr == Path.home() / ".config/herdr-app" else ["--home", str(herdr)]
 PROGRAM = {"name": "Claudex", "icon": "mods/claudex/claudex.svg", "tint": False,
-           "run": [str(herdr / "mods/claudex/bin/claudex-open"), "--menu"]}  # --menu: it may close its own throwaway tab
+           "run": MENU_RUN + home_args}
 OLD_PROGRAM = {**PROGRAM, "run": ["claudex-open"]}  # what installers before the manifest wrote
 KEYS = {"ctrl-s": "claudex.save", "ctrl-f": "claudex.find", "ctrl-g": "claudex.goto",
         "f3": "claudex.find-next", "shift-f3": "claudex.find-prev"}
@@ -122,16 +125,20 @@ def remove(p):
         shutil.rmtree(p)
 
 
+def check_unchanged(path, expected):
+    try:
+        now = path.read_bytes()
+    except FileNotFoundError:
+        now = b""
+    if now != expected:
+        raise RuntimeError(f"{path} changed while installing; rerun ./install.sh")
+
+
 def write_atomic(path, text, expected=None):
     """Replace a file through a private temp file + rename, keeping its mode and a symlink pointing at it."""
     real = Path(os.path.realpath(path))
     if expected is not None:
-        try:
-            now = real.read_bytes()
-        except FileNotFoundError:
-            now = b""
-        if now != expected:
-            raise RuntimeError(f"{path} changed while installing; rerun ./install.sh")
+        check_unchanged(real, expected)
     try:
         perm = real.stat().st_mode & 0o7777
     except FileNotFoundError:
@@ -190,6 +197,9 @@ for e in (old or {}).get("files", []):
 recorded = (old or {}).get("json", {}) if not legacy else {}
 if not isinstance(recorded, dict):
     recorded = {}
+created = (old or {}).get("created", {}) if not legacy else {}
+if not isinstance(created, dict):
+    created = {}
 
 if action == "uninstall" and old is None:
     print(f"  Nothing to uninstall: no {manifest}.")
@@ -254,7 +264,7 @@ for path, e in owned.items():
             prune.append((Path(path), cur == e.get("fp")))
 
 # programs.json (New tab entry) and keys.json (editor keys): only Claudex's own keys, unchanged ones only.
-json_plan = []  # (path, raw, new document)
+json_plan = []  # (path, raw, new document or None to remove the file)
 json_rec = {}
 notes = []
 for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_PROGRAM),
@@ -267,10 +277,13 @@ for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_P
         holder, key = new.setdefault(section, {}), "claudex"
         if not isinstance(holder, dict):
             fail(f'{p}: "{section}" is not an object (nothing was changed).')
-    prev = recorded.get(name, before) if not legacy and old is not None else before
-    prev = prev if isinstance(prev, dict) else {}
     entry = holder.get(key)
+    if section and isinstance(entry, dict) and entry.get("run") in (MENU_RUN, PROGRAM["run"]):
+        before = {**PROGRAM, "run": entry["run"]}  # also recognise --menu entries from before --home
+    prev = recorded.get(name, before)
+    prev = prev if isinstance(prev, dict) else {}
     if action == "install":
+        created[name] = created.get(name) is True and not p.is_symlink()
         if entry is not None and not isinstance(entry, dict):
             notes.append(f"  {p}: {key} is not an object; left as it is")
             json_rec[name] = {}
@@ -292,13 +305,14 @@ for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_P
         holder[key] = entry
         json_rec[name] = written
     else:
-        if isinstance(entry, dict) and prev and all(k in entry and entry[k] == v for k, v in prev.items()) \
-                and set(prev) == set(mine):
+        if entry == prev and set(prev) == set(mine):
             del holder[key]
         elif entry is not None:
             notes.append(f"  {p}: {key} has your changes; left in place")
         if section and not holder and (section not in doc or key in doc[section]):
             del new[section]  # empty once Claudex's entry is gone (or only just added by setdefault)
+        if not new and raw is not None and created.get(name) is True and not p.is_symlink():
+            new = None
     if new != doc:
         json_plan.append((p, raw, new))
 
@@ -333,7 +347,8 @@ def save():
             "commit_date": git("log", "-1", "--format=%cI"),
             "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "mode": "link" if link else "copy", "installed_at": int(time.time()),
-            "options": {"bin": tools == "yes"}, "files": list(state.values()), "json": json_state}
+            "options": {"bin": tools == "yes"}, "files": list(state.values()), "json": json_state,
+            "created": created}
     write_atomic(manifest, json.dumps(info, indent=2) + "\n")
     print(f"  {manifest} (v{version or '?'} {info['commit']})")
 
@@ -392,7 +407,14 @@ try:
             except OSError:
                 pass
     for p, raw, new in json_plan:
+        if new is None:
+            check_unchanged(p, raw)
+            p.unlink()
+            print(f"  removed {p}")
+            continue
         write_atomic(p, json.dumps(new, indent=2) + "\n", raw or b"")
+        if raw is None:
+            created[p.name] = True
         print(f"  {p} ({'Claudex entry' if action == 'install' else 'Claudex entry removed'})")
     json_state.update(json_rec)
     for line in notes:
@@ -500,7 +522,12 @@ esac
 if [ "$tools" = yes ]; then
   case ":$PATH:" in *":$bin:"*) ;; *) echo "Optional: add $bin to your PATH to run claudex-dev and the other tools from your shell." ;; esac
 fi
-command -v codex >/dev/null || echo "Codex CLI not found: devs need it (npm i -g @openai/codex)."
-command -v claude >/dev/null || echo "Claude Code not found: the lead needs it."
-echo "Open it in Herdr: palette, \"Claudex\"."
+if ! command -v codex >/dev/null && ! command -v claude >/dev/null; then
+  echo "Warning: neither Claude Code nor the Codex CLI was found. Install and sign in to one, then choose it for both roles in Settings." >&2
+elif ! command -v codex >/dev/null; then
+  echo "Codex CLI not found. Claude Code is enough. In Settings, choose Claude for both roles and click Save."
+elif ! command -v claude >/dev/null; then
+  echo "Claude Code not found. Codex is enough. In Settings, choose Codex for both roles and click Save."
+fi
+echo "Open it in Herdr: New tab -> Claudex (or search Claudex in the palette)."
 if [ "$mode" = --link ]; then touch -h "$herdr/mods/claudex"; fi
