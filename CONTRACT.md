@@ -90,12 +90,15 @@ fields into the current project and reports conflicting edits. A final expected-
 `install.sh` puts `mods/claudex` → `$HERDR_APP_HOME/mods/claudex`, `mods/claudex/lead` → `data/claudex/lead`,
 `skill/SKILL.md` + `lead/LEAD.md` → `$CLAUDE_SKILLS/claudex/`, and (unless `--no-bin`) each `mods/claudex/bin/claudex-*`
 → `$CLAUDEX_BIN` (default `~/.local/bin`: a convenience for the user's shell; the mod runs its tools from its own
-folder). `--link` symlinks instead of copying. It merges one `programs.claudex` entry into `programs.json` (`run` =
-the absolute path of the mod's `bin/claudex-open`) and a `"mod:claudex"` section into `keys.json`.
+folder). `--link` symlinks instead of copying. It merges one `programs.claudex` entry into `programs.json` and a
+`"mod:claudex"` section into `keys.json`. The menu runs the absolute path of the mod's `bin/claudex-open` with
+`--menu`. For a Herdr home other than `~/.config/herdr-app`, it appends `--home` and the absolute home path
+as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 
 - **Before any change** it checks `herdr-app`, `hc`, `git`, `python3` ≥ 3.9, runs `herdr-app check`, reads both
   JSON files (invalid JSON or a non-object stops it), and plans every path. Destinations that overlap the checkout
-  are refused.
+  are refused. One engine is enough for both roles in Settings. If neither Claude Code nor Codex is found,
+  the installer warns and still completes.
 - **Ownership** is the manifest: a path is replaced only if the manifest lists it unchanged (or it already holds
   exactly what would be installed). A listed path changed since is moved to `data/claudex/backup/<stamp>/` first.
   An unlisted path is refused (exit 1, nothing changed) unless `--backup` moves it there. An `install.json` without
@@ -108,13 +111,17 @@ the absolute path of the mod's `bin/claudex-open`) and a `"mod:claudex"` section
 - **Pruning**: listed paths no longer installed (a tool gone from the source, the bin copies after `--no-bin`) are
   removed if unchanged, otherwise left in place and dropped from the manifest.
 - `--uninstall` removes the listed unchanged paths, the unchanged JSON entries, an empty `skills/claudex`, the
-  manifest and this checkout's hooks; it keeps `config.json`, `state.json`, tickets, backups and changed files.
+  manifest and this checkout's hooks. It deletes an empty `programs.json` or `keys.json` only if the manifest
+  records that the installer created the file. Reinstalls preserve this record. Older manifests without
+  `created` leave those files in place. It keeps `config.json`, `state.json`, tickets, backups, changed files
+  and the gpui-shell cache from `herdr-app check`.
 
 ```json
 {
   "version": "0.1.0", "commit": "be52365", "commit_date": "2026-12-17T13:45:00+01:00", "dirty": false,
   "mode": "copy", "installed_at": 1797497030,      // read by the mod (bar: version, commit, date, mode)
   "options": { "bin": true },
+  "created": { "programs.json": true, "keys.json": false },
   "files": [{ "path": "/abs/dest", "label": "bin/claudex-dev",
               "fp": { "kind": "file", "digest": "<sha256>+x" } }],  // or {kind: link, target} / {kind: dir, files}
   "json": { "programs.json": { "name": "Claudex", "…": "…" }, "keys.json": { "ctrl-s": "claudex.save" } }
@@ -466,9 +473,11 @@ caching results by file identity, size and modification time. Claude uses the ne
 snapshot whose `transcript_path` lies in DIR (5h and week). A window whose `resets_at` has passed reads 0 % with
 `resets_at` null. Unknown engine: every field null.
 
-## `claudex-open [--menu]`
+## `claudex-open [--menu] [--home DIR]`
 
-Open or show the Claudex tab. Only the New tab launcher should pass `--menu`. Close its disposable tab
+Open or show the Claudex tab. `--home DIR` sets `HERDR_APP_HOME` for every `herdr-app` call, including
+launcher checks and closure. Without it, inherit the environment.
+Only the New tab launcher should pass `--menu`. Close its disposable tab
 only after successful opening and only if the same tab contains just `$HC_TERMINAL_ID` before and after.
 Without this flag leave the calling tab open. An unreachable Herdr returns 1.
 

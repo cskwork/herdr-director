@@ -24,9 +24,12 @@ def launcher_tab(terminal):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--menu", action="store_true", help="close the disposable New tab launcher after opening")
-    menu = parser.parse_args().menu
+    parser.add_argument("--home", metavar="DIR", help="target the Herdr window using this HERDR_APP_HOME")
+    args = parser.parse_args()
+    if args.home is not None:
+        os.environ["HERDR_APP_HOME"] = args.home
     terminal = os.environ.get("HC_TERMINAL_ID")
-    tab = launcher_tab(terminal) if menu and terminal else None
+    tab = launcher_tab(terminal) if args.menu and terminal else None
     try:
         subprocess.run(["herdr-app", "do", "tab.new", '{"mod":"claudex","name":"Claudex"}'],
                        capture_output=True, check=True)
