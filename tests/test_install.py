@@ -518,21 +518,37 @@ def test_previous_manifest_without_created_keeps_files(clone, upgrade):
         assert json.loads((c.app / name).read_text()) == {}
 
 
-@pytest.mark.parametrize("existing", ["programs.json", "keys.json"])
-def test_uninstall_removes_only_created_empty_files_after_reinstall(clone, existing):
+def test_install_adopts_empty_objects_left_by_old_uninstaller(clone):
+    c = clone
+    (c.app / "programs.json").write_text("{}")
+    (c.app / "keys.json").write_text(" \n{\t }\n")
+    c.install()
+    assert manifest(c)["created"] == {"programs.json": True, "keys.json": True}
+    c.install()
+    c.install("--uninstall")
+    assert not (c.app / "programs.json").exists()
+    assert not (c.app / "keys.json").exists()
+
+
+@pytest.mark.parametrize("existing, content, remaining", [
+    ("programs.json", {"programs": {}}, {}),  # uninstall prunes the empty programs section
+    ("keys.json", {"global": {}}, {"global": {}}),
+])
+def test_uninstall_removes_only_created_empty_files_after_reinstall(clone, existing, content, remaining):
     c = clone
     created = "keys.json" if existing == "programs.json" else "programs.json"
-    (c.app / existing).write_text("{}")
+    (c.app / existing).write_text(json.dumps(content))
     c.install()
     c.install()
     assert manifest(c)["created"] == {existing: False, created: True}
     c.install("--uninstall")
-    assert json.loads((c.app / existing).read_text()) == {}
+    assert json.loads((c.app / existing).read_text()) == remaining
     assert not (c.app / created).exists()
 
 
 def test_uninstall_keeps_user_additions_in_created_files(clone):
     c = clone
+    (c.app / "keys.json").write_text("{}")
     c.install()
     programs = json.loads((c.app / "programs.json").read_text())
     programs["programs"]["claudex"]["pinned"] = True
@@ -545,12 +561,50 @@ def test_uninstall_keeps_user_additions_in_created_files(clone):
     assert json.loads((c.app / "keys.json").read_text()) == {"global": keys["global"]}
 
 
-def test_uninstall_keeps_replacement_symlink_and_removes_already_empty_file(clone):
+def test_install_and_uninstall_write_through_symlinked_json_files(clone):
+    c = clone
+    paths = [c.app / name for name in ("programs.json", "keys.json")]
+    for path in paths:
+        target = c.home / path.name
+        target.write_text("{}")
+        target.chmod(0o600)
+        path.symlink_to(target)
+    c.install()
+    assert manifest(c)["created"] == {"programs.json": False, "keys.json": False}
+    assert json.loads((c.home / "programs.json").read_text())["programs"]["claudex"]["name"] == "Claudex"
+    assert json.loads((c.home / "keys.json").read_text())["mod:claudex"]["ctrl-s"] == "claudex.save"
+    for path in paths:
+        assert path.readlink() == c.home / path.name
+        assert path.stat().st_mode & 0o777 == 0o600
+    c.install("--uninstall")
+    for path in paths:
+        assert path.readlink() == c.home / path.name
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert json.loads(path.read_text()) == {}
+
+
+def test_broken_json_symlink_stops_before_any_change(clone):
+    c = clone
+    path = c.app / "keys.json"
+    target = c.home / "missing.json"
+    path.symlink_to(target)
+    result = c.install(check=False)
+    assert result.returncode == 1
+    assert f"{path} is a broken symlink: fix it, then rerun (nothing was changed)." in result.stderr
+    assert path.readlink() == target and not target.exists()
+    assert not (c.app / "programs.json").exists() and not (c.app / "mods").exists()
+
+
+@pytest.mark.parametrize("reinstall", [False, True])
+def test_uninstall_keeps_replacement_symlink_and_removes_already_empty_file(clone, reinstall):
     c = clone
     c.install()
     keys = c.app / "keys.json"
     target = keys.rename(c.home / "my-keys.json")
     keys.symlink_to(target)
+    if reinstall:
+        c.install()
+        assert manifest(c)["created"]["keys.json"] is False
     (c.app / "programs.json").write_text("{}")
     c.install("--uninstall")
     assert keys.is_symlink() and json.loads(target.read_text()) == {}

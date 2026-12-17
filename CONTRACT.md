@@ -110,10 +110,14 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   wrote last (other fields and your edits stay); `mod:claudex` keys are set only while absent or unchanged.
 - **Pruning**: listed paths no longer installed (a tool gone from the source, the bin copies after `--no-bin`) are
   removed if unchanged, otherwise left in place and dropped from the manifest.
+- For `programs.json` and `keys.json`, the installer records `created: true` when it creates a file or finds
+  a regular file containing only an empty JSON object (`{}` with optional whitespace), as left by older
+  uninstallers. Reinstalls preserve this record for regular files. The installer updates symlink targets
+  but never marks a symlinked file as created or deletes the link or its target.
 - `--uninstall` removes the listed unchanged paths, the unchanged JSON entries, an empty `skills/claudex`, the
-  manifest and this checkout's hooks. It deletes an empty `programs.json` or `keys.json` only if the manifest
-  records that the installer created the file. Reinstalls preserve this record. Older manifests without
-  `created` leave those files in place. It keeps `config.json`, `state.json`, tickets, backups, changed files
+  manifest and this checkout's hooks. It deletes a regular `programs.json` or `keys.json` only if the resulting
+  object is empty and the manifest records `created: true` for that file. Older manifests without `created`
+  leave those files in place. It keeps `config.json`, `state.json`, tickets, backups, changed files
   and the gpui-shell cache from `herdr-app check`.
 
 ```json
