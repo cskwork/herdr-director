@@ -1,0 +1,209 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+  .replace(/^import .*$/gm, "").replace("export default class", "class");
+
+// A restored tab. Herdr reports visibility, GPUI measures the entire window,
+// and the root size callback only knows the size of the bar pane.
+function host({ files = true, detail = false } = {}) {
+  const win = { visible: true }, viewport = { width: 1280, height: 820 };
+  const tab = { id: "tab", active: true };
+  const mod = (pane, name) => ({ tab: tab.id, pane, name, mod: "claudex" });
+  const panes = [mod("bar"), mod("a", "🧑‍💼 Tech Lead Dev"), mod("b", "🧑‍💻 Dev Team"),
+    { tab: tab.id, pane: "lead", terminal: "l" },
+    { tab: tab.id, pane: "feed", terminal: "f", name: detail ? "Claudex · Task" : "Claudex" }];
+  if (files) panes.push(mod("files", "Claudex files"));
+  const terms = ["l", "f"].map((address) => ({ address, state: "live", created_ms: 1, argv: [address] }));
+  if (detail) terms.push({ address: "d", state: "live", cwd: "/p",
+    labels: { "claudex.role": "dev", "claudex.task": "Task" } });
+  const storage = {
+    "claudex.layout": "claudex-6", "claudex.files": JSON.stringify({ "/p": files }),
+    "claudex.panes": JSON.stringify({ lead: { marker: "l", tab: tab.id }, feed: { marker: "f", tab: tab.id } }),
+  };
+  let now = 10000, onSize;
+  const timers = [], calls = [], tasks = [], measured = [];
+  const cx = {
+    notify() {}, spawn() {}, async sleep() {},
+    timer: { every(ms, fn) {
+      const t = { ms, fn, cancel() { this.done = true; }, is_done() { return this.done; } };
+      timers.push(t);
+      return t;
+    } },
+  };
+  function element() {
+    const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (method === "on_size_change") onSize = args[0];
+      return el;
+    } });
+    return el;
+  }
+  const Claudex = vm.runInNewContext(source + "\nClaudex", {
+    View: class {}, checking: () => false, props: () => ({ space: "s", folder: "/p" }),
+    spaces: () => [{ id: "s", active: true, tabs: [tab] }], focused: () => ({ pane: "lead" }),
+    window: () => win, globalThis: { window: { viewport_size: () => viewport } },
+    panes: () => panes, terminals: () => terms, Date: { now: () => now },
+    theme: () => ({}), div: element, h_flex: element, v_flex: element, image: element,
+    shared() {}, setShared() {}, localStorage: { getItem: (k) => storage[k], setItem(k, v) { storage[k] = v; } },
+    run(cmd, args) { calls.push([cmd, args.pane, args.direction, args.px]); },
+    async exec(cmd, args) {
+      measured.push([cmd, ...args]);
+      const cols = measured.length === 1 ? 40 : 50;
+      return { stdout: JSON.stringify({ cols }) };
+    },
+  });
+  const view = new Claudex();
+  view.init({}, cx);
+  // Settings and feed are settled. Run the real balancing task during sizing.
+  Object.assign(view, { ready: true, feedPane: "feed", feedSize: detail ? "detail" : "overview",
+    pick: detail ? "d" : null, feedShows: detail ? "d" : null, devSet: new Set(detail ? ["d"] : []) });
+  cx.spawn = (fn) => tasks.push(fn(cx));
+  function bar(width = 1000, height = 60) {
+    onSize = null;
+    view.render(cx);
+    onSize({ width, height }, cx);
+  }
+  bar();
+  function sample(ms = 200) {
+    now += ms;
+    timers.find((t) => t.ms === 200).fn(cx);
+  }
+  async function step() {
+    now += 150;
+    timers.filter((t) => t.ms === 150 && !t.done).at(-1).fn(cx);
+    await Promise.all(tasks.splice(0));
+  }
+  async function finish() {
+    assert.ok(view.building);
+    for (let i = 0; i < 100 && view.building; i++) await step();
+    assert.ok(!view.building);
+  }
+  return { view, viewport, win, tab, panes, calls, measured, bar, sample, step, finish, cx,
+    layout() { view.ensure(true, cx); } };
+}
+
+test("a move between screens debounces, sizes existing panes and balances the columns once", async () => {
+  const h = host();
+  h.viewport.width = 1450;
+  h.bar(1170);
+  h.sample(400);
+  Object.assign(h.viewport, { width: 1491, height: 1080 });
+  h.bar(1211);
+  h.sample(400);
+  assert.ok(!h.view.building);
+  h.sample();
+  await h.finish();
+  assert.deepEqual(h.calls, [
+    ["bar", "up", 3000], ["bar", "down", 46], ["lead", "up", 3000], ["lead", "down", 72],
+    ["files", "right", 3000], ["files", "left", 320], ["feed", "down", 3000], ["feed", "up", 12],
+    ["lead", "right", 40],
+  ].map((args) => ["pane.resize", ...args]));
+  h.bar(1211, 90);
+  h.sample(2000);
+  assert.ok(!h.view.building);
+});
+
+test("pane and sidebar drags, small changes and a drag back below threshold leave the layout alone", () => {
+  const h = host();
+  h.bar(700, 400);
+  h.sample(1000);
+  h.viewport.width += 119;
+  h.viewport.height -= 119;
+  h.bar();
+  h.sample(1000);
+  h.viewport.width += 100;
+  h.bar();
+  h.sample(400);
+  h.viewport.width -= 100;
+  h.sample(200);
+  h.sample(1000);
+  assert.ok(!h.view.building);
+  assert.deepEqual(h.calls, []);
+});
+
+test("height alone triggers sizing with Files hidden and keeps the selected dev attached", async () => {
+  const h = host({ files: false, detail: true });
+  h.viewport.height -= 120;
+  h.sample();
+  h.sample(600);
+  await h.finish();
+  assert.ok(h.calls.every(([cmd, pane]) => cmd === "pane.resize" && pane !== "files"));
+  assert.deepEqual(h.calls.filter(([, pane]) => pane === "feed").map((a) => a.slice(2)), [["up", 3000], ["down", 138]]);
+  assert.ok(h.measured.some(([cmd, op, address]) => cmd === "hc" && op === "get" && address === "d"));
+});
+
+test("wait for a visible, active and unzoomed tab, including during sizing", async () => {
+  const h = host();
+  h.viewport.width -= 200;
+  h.bar();
+  h.win.visible = false;
+  h.sample(1000);
+  assert.ok(!h.view.building);
+  h.tab.active = false;
+  h.win.visible = true;
+  h.sample();
+  assert.ok(!h.view.building);
+  h.tab.active = true;
+  h.panes[0].zoomed = true;
+  h.sample();
+  assert.ok(!h.view.building);
+  h.panes[0].zoomed = false;
+  h.sample();
+  assert.ok(h.view.building);
+  h.win.visible = false;
+  for (let i = 0; i < 15; i++) await h.step();
+  assert.deepEqual(h.calls, []);
+  h.win.visible = true;
+  await h.finish();
+});
+
+test("switching tabs during the balance task defers the measurement until the tab returns", async () => {
+  const h = host();
+  h.viewport.width += 200;
+  h.bar();
+  h.sample(600);
+  h.cx.sleep = async () => { h.tab.active = false; };
+  for (let i = 0; i < 80 && h.tab.active; i++) await h.step();
+  assert.equal(h.tab.active, false);
+  assert.deepEqual(h.measured, []);
+  h.cx.sleep = async () => {};
+  h.tab.active = true;
+  await h.finish();
+  assert.deepEqual(h.calls.at(-1), ["pane.resize", "lead", "right", 40]);
+});
+
+test("Layout absorbs an early change and a later one waits until the build ends", async () => {
+  const h = host();
+  h.layout();
+  const build = h.view.building;
+  h.viewport.width += 200;
+  h.bar();
+  h.sample(800);
+  assert.equal(h.view.building, build);
+  for (let i = 0; i < 15 && !h.calls.length; i++) await h.step();
+  assert.ok(h.calls.length);
+  h.viewport.width -= 200;
+  h.bar();
+  h.sample(800);
+  assert.equal(h.view.building, build);
+  await h.finish();
+  h.sample();
+  await h.finish();
+  h.sample(1000);
+  assert.ok(!h.view.building);
+  assert.equal(h.calls.filter(([, pane, dir]) => pane === "bar" && dir === "up").length, 2);
+});
+
+test("a resize never repairs missing panes or undoes a manual Files close", () => {
+  for (const id of ["lead", "a", "files"]) {
+    const h = host();
+    h.panes.splice(h.panes.findIndex((p) => p.pane === id), 1);
+    h.viewport.width += 200;
+    h.bar();
+    h.sample(1000);
+    assert.ok(!h.view.building);
+    assert.deepEqual(h.calls, []);
+  }
+});

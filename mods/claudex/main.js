@@ -71,6 +71,7 @@ const LAYOUT = "claudex-6";                 // stamp of the applied layout: chan
 const BAR = 46, HDR = 72;                   // px added to the bar's / a header's minimum height
 const FILES_W = 320;                        // px added to the Files column's minimum width
 const FEED_LIFT = 12;                       // px the idle feed's title bar sits above the window's bottom edge
+const RESIZE_PX = 120, RESIZE_WAIT = 600;   // window change on either axis, then ms without another change
 const POLL_MS = 4000;
 const CLAUDE_TINT = "#D97757", CODEX_TINT = "#4E8DEB", BADGE_INK = "#101722";
 const ENGINE_TINT = { claude: CLAUDE_TINT, codex: CODEX_TINT };
@@ -205,6 +206,7 @@ export default class Claudex extends View {
       const req = shared("claudex.restart");
       const restart = req?.space === (props() || {}).space && req.at > (this.restartAt || this.bornAt);
       if (restart && this.restartLead(cx, "Settings applied")) this.restartAt = req.at;
+      this.checkResize(cx);
       if (rev === this.settingsRev) return;
       this.settingsRev = rev;
       cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
@@ -1186,7 +1188,26 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   // ── Layout ──
-  ensure(force, cx) {
+  // GPUI's window is distinct from Herdr's window() (visibility). Pane and sidebar
+  // drags change the bar's size, but leave the window viewport alone.
+  measureWindow() {
+    let size;
+    try { size = globalThis.window?.viewport_size?.(); } catch { return; } // no GPUI window in this callback
+    if (!size || !(size.width > 0 && size.height > 0)) return;
+    if (size.width === this.viewport?.width && size.height === this.viewport.height) return;
+    this.viewport = { width: size.width, height: size.height };
+    this.sizedFor ??= this.viewport;
+    this.resizedAt = Date.now();
+  }
+  checkResize(cx) {
+    // A height-only change need not resize the bar. Sample on the visible tab's existing timer too.
+    this.measureWindow();
+    const size = this.viewport, base = this.sizedFor;
+    if (!size || Date.now() - this.resizedAt < RESIZE_WAIT) return;
+    if (Math.abs(size.width - base.width) < RESIZE_PX && Math.abs(size.height - base.height) < RESIZE_PX) return;
+    this.ensure(false, cx, true);
+  }
+  ensure(force, cx, resizeOnly = false) {
     const me = this.mine();
     if (!me || this.building || this.restarting || this.launching) return;
     const t = () => this.inTab();
@@ -1196,6 +1217,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     // Allow time for the terminal list to catch up with restored panes. An older layout may have
     // unmarked sessions. Automatic repair must not start a second lead next to one of those.
     const missing = ["lead", "feed"].filter((slot) => !this.ownedPane(t(), slot));
+    if (resizeOnly && (missing.length || this.legacyIssue)) return;
     const waiting = !force && missing.some((slot) => {
       const id = this.owned[slot];
       if (id?.tab === me.tab) return !id.pane || t().some((p) => p.pane === id.pane);
@@ -1207,10 +1229,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return;
     }
     if (this.notice === unverified) this.notice = null;
-    if (lead() && feed() && head("lead") && head("feed") && Boolean(files()) === want && localStorage.getItem("claudex.layout") === LAYOUT && !force) return;
+    const complete = lead() && feed() && head("lead") && head("feed") && Boolean(files()) === want
+      && localStorage.getItem("claudex.layout") === LAYOUT;
+    // Leave missing panes and manual Files closures to the normal repair timer.
+    const shown = () => this.onScreen() && (!resizeOnly || !t().some((p) => p.zoomed));
+    if (resizeOnly ? !complete || !shown() : complete && !force) return;
     const steps = [];
     const P = props() || {};
-    this.filesBirth = null; this.filesSeen = null; // a build's own pane changes are not a manual close
+    if (!resizeOnly) this.filesBirth = this.filesSeen = null; // a build's own pane changes are not a manual close
     if (!want && files()) steps.push(() => { const f = files(); if (f) run("pane.close", { pane: f.pane }); }, () => !files());
     const split = (slot, anchor, direction) => {
       steps.push(() => {
@@ -1278,8 +1304,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       // Files: its only vertical border is its left one (never resize it vertically: its top border is the bar's).
       ...(want ? [() => { const f = files(); if (f) run("pane.resize", { pane: f.pane, direction: "right", px: 3000 }); }, null,
         () => { const f = files(); if (f) run("pane.resize", { pane: f.pane, direction: "left", px: FILES_W }); }, null] : []),
-      () => { this.feedPane = null; }, (cx) => this.syncFeed(cx),
-      (cx) => this.balance(cx), () => !this.balancing,
+      () => { if (resizeOnly) this.feedSize = null; else this.feedPane = null; }, (cx) => this.syncFeed(cx),
+      (cx) => this.balance(cx, shown), () => !this.balancing,
       () => {
         localStorage.setItem("claudex.layout", LAYOUT);
         const l = lead(), current = focused()?.pane;
@@ -1294,7 +1320,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         cx.notify(); return;
       }
       // Pause even between a split and its rename. Keep the timeout budget for visible work.
-      if (!this.onScreen()) {
+      if (!shown()) {
         const now = Date.now();
         d.at += now - d.tick;
         d.tick = now;
@@ -1304,9 +1330,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       this.publishBuild(d, cx);
       const st = steps[d.i];
       if (st === "shown") {
-        if (!this.onScreen()) { d.since = null; d.at = Date.now(); return; }
         d.since ??= Date.now();
-        if (Date.now() - d.since >= 600) d.i++;
+        if (Date.now() - d.since >= 600) {
+          // A later window change during sizing still needs a pass once this build finishes.
+          this.measureWindow();
+          this.sizedFor = this.viewport;
+          d.i++;
+        }
         return;
       }
       if (typeof st === "function" && !d.waiting) { st(cx); d.waiting = Date.now(); return; }
@@ -1361,6 +1391,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return (compact ? h_flex() : v_flex()).id(this.buildKey()).size_full().overflow_hidden()
       .items_center().justify_center().gap(10).bg(t.background).text_color(t.foreground)
       .on_size_change((size, cx) => {
+        this.measureWindow();
         const small = size.height < 140;
         if (small !== this.compactLoader) { this.compactLoader = small; cx.notify(); }
       })
@@ -1370,14 +1401,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(track);
   }
   // Lead | feed at equal widths, measured in columns (hc get); only the lead's right border moves.
-  balance(cx) {
+  balance(cx, shown) {
+    const build = this.building;
     this.balancing = true;
     cx.spawn(async (cx) => {
       const cols = async (addr) => {
         if (!addr) return 0;
         try {
           const r = await exec("hc", ["get", addr, "--json"], { timeout: 3000 });
-          if (!this.onScreen()) return 0;
+          if (!shown()) return 0;
           return JSON.parse(r.stdout || "{}").cols || 0;
         } catch { return 0; }
       };
@@ -1385,11 +1417,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         let perCol = 8, last = null;
         for (let i = 0; i < 5; i++) {
           await cx.sleep(450);
-          if (!this.onScreen()) break;
+          if (!shown()) break;
           const tab = this.inTab(), c = this.leadOf(tab), s = this.feedOf(tab);
           if (!c || !s) break;
           const [cc, sc] = await Promise.all([cols(c.terminal), cols(this.feedShows || s.terminal)]);
-          if (!this.onScreen() || !cc || !sc || this.leadOf(this.inTab())?.terminal !== c.terminal) break;
+          if (!shown() || !cc || !sc || this.leadOf(this.inTab())?.terminal !== c.terminal) break;
           if (last && cc !== last.cc) perCol = Math.min(20, Math.max(4, last.px / Math.abs(cc - last.cc)));
           const diff = sc - cc;
           if (Math.abs(diff) <= 2) break;
@@ -1398,6 +1430,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           last = { cc, px };
         }
       } finally {
+        // Repeat this step on return if the tab disappeared during sleep or hc get.
+        if (!shown()) build.waiting = 0;
         this.balancing = false;
         cx.notify();
       }
@@ -1520,7 +1554,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!this.building && !this.builtAt && !lead && !this.legacyIssue && window()?.visible === false)
       return this.renderLoader(t);
     // No bottom border: Herdr's pane divider is already the line under the bar (two lines 2 px apart otherwise).
-    const root = h_flex().id("claudex-bar").size_full().px(12).gap(8).items_center().bg(t.background).text_color(t.foreground);
+    const root = h_flex().id("claudex-bar").size_full().px(12).gap(8).items_center().bg(t.background).text_color(t.foreground)
+      .on_size_change(() => this.measureWindow());
     const all = terminals(), devs = this.devs(all);
     const roles = this.ready && !this.settingsError ? this.roles() : null;
     const title = h_flex().id("claudex-title").gap(7).items_center().flex_none()
