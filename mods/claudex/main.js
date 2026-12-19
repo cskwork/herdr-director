@@ -1690,9 +1690,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           || !Number.isSafeInteger(term.pid) || term.pid <= 0
           || term.foreground?.pid !== term.pid) return false;
       // On first launch bash -c execs the interactive shell in place. Even the PID can stay the same.
-      // A core restart relaunches a lost terminal as its shell with no arguments: interactive on its terminal too.
+      // A core restart relaunches a lost terminal as its login shell (bash -l), or with no arguments on older cores:
+      // interactive on its terminal too.
       const argv = term.foreground.argv;
-      const verified = Array.isArray(argv) && (argv.length === 1 || (argv.length === 2 && argv[1] === "-i")) && typeof argv[0] === "string"
+      const verified = Array.isArray(argv) && (argv.length === 1 || (argv.length === 2 && ["-i", "-l", "--login"].includes(argv[1])))
+        && typeof argv[0] === "string"
         && ["bash", this.leadShellName].includes(base(argv[0]))
         && this.leadShell(this.currentLead(target));
       // Start anyway can be the first launch after core recovery. Do not recover again on quit.

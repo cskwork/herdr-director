@@ -467,6 +467,18 @@ test("Start lead fails closed on missing, stale or non-interactive foreground da
   }
 });
 
+test("Start lead accepts the login shell a core restart relaunches a lost lead terminal with", async (t) => {
+  for (const flag of ["-l", "--login"]) {
+    const f = fixture(t), v = f.view(), { probe } = f;
+    const term = probe.get();
+    probe.get = () => ({ ...term, foreground: { pid: 42, argv: ["/bin/bash", flag] } });
+    v.startLead(f.cx);
+    await f.cx.task;
+    assert.deepEqual(f.sent.map((a) => a[0]), ["send"]);
+    assert.ok(!v.notice);
+  }
+});
+
 test("Start lead allows a slow configured shell to consume the launch after four seconds", async (t) => {
   const f = fixture(t), v = f.view(), { probe } = f;
   f.env.SHELL = "/bin/zsh";
