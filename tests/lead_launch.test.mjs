@@ -1,21 +1,25 @@
 // node --test tests/lead_launch.test.mjs. Only fake engines, tools and hc in temporary projects.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 
 const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
   .replace(/^import {.*$/gm, "").replace("export default class", "class") + "\nreturn { Claudex, live };";
 
+// macOS has no /bin/true; merged-/usr Linux has both.
+const TRUE = ["/usr/bin/true", "/bin/true"].find(existsSync);
+
 function fixture(t) {
-  const home = mkdtempSync(tmpdir() + "/lead-");
+  // realpath: on macOS tmpdir() is a symlink (/var -> /private/var) and git reports resolved paths.
+  const home = mkdtempSync(realpathSync(tmpdir()) + "/lead-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const root = home + "/main repo", folder = home + "/other's tree/sub", account = home + "/.work dir";
   const app = home + "/app's home", data = app + "/data/claudex", mod = app + "/mods/claudex", bin = mod + "/bin";
   const state = data + "/state.json", config = data + "/config.json", log = home + "/log";
   for (const dir of [root, account, bin, data + "/lead", mod + "/lead"]) mkdirSync(dir, { recursive: true });
-  const env = { HOME: home, SHELL: "/bin/true", PATH: home + ":/usr/bin:/bin", CODEX_HOME: "inherited",
+  const env = { HOME: home, SHELL: TRUE, PATH: home + ":/usr/bin:/bin", CODEX_HOME: "inherited",
     CLAUDE_CONFIG_DIR: "inherited", GIT_CONFIG_NOSYSTEM: "1", LOG: log };
   // Keep even the one-use launch scripts inside this fixture's private home.
   const sandbox = (s) => s.replaceAll("/tmp/claudex.", home + "/claudex.");
@@ -166,7 +170,9 @@ test("environment beats config, Claude settings and safe mode on all paths, defa
   assert.equal(launches.length, 3);
   for (const { args, env } of launches) {
     assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
-    assert.doesNotMatch(JSON.stringify(args), /bypass|dangerously|old|low|high/);
+    assert.doesNotMatch(JSON.stringify(args), /bypass|dangerously/);
+    // Whole values only: temporary paths may contain "old" (macOS "folders").
+    assert.ok(!args.some((a) => /(^|=)(old|low|high)$/.test(a)), JSON.stringify(args));
     assert.deepEqual(args.slice(2, 6), ["--model", "opus", "--effort", "max"]);
     assert.equal(args[0], "--settings");
     const settings = JSON.parse(args[1]);
