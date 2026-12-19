@@ -15,7 +15,10 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
 
 1. **Bar** (full width, top, Herdr's minimum height + 46px). The Claudex logo and dim installed version share a
    tooltip with the version, commit, date and install mode. An asterisk marks local changes at installation.
-   When available, **Update to vX** appears in the accent color beside the version. Hover for release notes.
+   Beside the version, a quiet **Check for updates** (**↻** in a window under 1200px) runs a fresh check
+   (`claudex-update check --max-age 0`) and shows **Checking…**, then **✓ Up to date** or **Check failed** (reason
+   on hover) for 5 s. When a release is known, from that click or the hourly check, it becomes **Update to vX** in
+   the accent color. Hover for release notes. Settings → Changelog shows the same button.
    The project and any notice follow. The notice shortens first and shows its full text on hover. A bare shell
    offers **Start lead** or **Start anyway**. On the right, hover over **⇄ Swap** to see the roles and click twice
    within four seconds to swap them and restart the lead. Next come **Board** with its open ticket count,

@@ -1,7 +1,7 @@
 // Claudex — two AIs at full speed, one in charge. A Herdr mod.
 //
 // One cockpit per space, plus an optional Board tab:
-//   [ bar: Claudex · version · Update · project · status · Start lead · Swap · Board · Files · ⋯ (Settings, Layout) ]
+//   [ bar: Claudex · version · Check for updates or Update · project · status · Start lead · Swap · Board · Files · ⋯ (Settings, Layout) ]
 //   [ lead header  | Dev Team header               ]
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
@@ -133,8 +133,8 @@ async function hcSend(terminal, text) {
 const updates = globalThis[Symbol.for("claudex.updates")] ??= {};
 let nextUpdateCheck = 0;
 
-async function updateTool(command) {
-  const result = await tool("claudex-update", [command], command === "apply" ? 180000 : 60000);
+async function updateTool(command, args = []) {
+  const result = await tool("claudex-update", [command, ...args], command === "apply" ? 180000 : 60000);
   if (result.code !== 0) throw new Error(result.stderr?.trim() || `claudex-update ${command} failed`);
   return JSON.parse(result.stdout);
 }
@@ -158,11 +158,43 @@ async function checkUpdates() {
   if (updates.busy || previous !== updates.check) return; // A click superseded this read.
   updates.check = check;
   updates.latest = check?.available === true && !check.error ? check.latest : null;
+  if (updates.latest) updates.result = null;
   redraw();
   // changelog may fetch origin. Reuse its notes while the CLI returns the same cached check.
   const fresh = check?.checked_at !== previous?.checked_at || check?.latest !== previous?.latest;
   const installed = check?.current && previous?.current !== check.current;
   if ((updates.latest && (fresh || !updates.releases)) || (installed && updates.releases)) await loadChangelog();
+}
+
+const CHECK_SHOWN_MS = 5000;
+const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
+
+// Check for updates: a fresh lookup now (--max-age 0), shared with the hourly check. Up to date and
+// Check failed stay for CHECK_SHOWN_MS. An available release turns the button into Update to vX.
+function checkNow(cx) {
+  if (updates.busy || updates.checking) return;
+  updates.checking = true;
+  updates.result = null;
+  redraw();
+  cx.spawn(async (cx) => {
+    let check, error;
+    try { check = await updateTool("check", ["--max-age", "0"]); } catch (e) { error = String(e?.message ?? e); }
+    updates.checking = false;
+    if (updates.busy) return redraw();
+    if (check) {
+      updates.check = check;
+      updates.latest = check.available === true && !check.error ? check.latest : null;
+      error = check.error || null;
+    }
+    const at = Date.now();
+    const result = updates.latest ? null : error
+      ? { ok: false, at, tip: error.replace(/^claudex-update:\s*/, "") }
+      : { ok: true, at, tip: `Checked ${clock(Number.isInteger(check?.checked_at) ? check.checked_at * 1000 : at)}` };
+    updates.result = result;
+    redraw();
+    if (result) cx.timer?.after?.(CHECK_SHOWN_MS, () => { if (updates.result === result) { updates.result = null; redraw(); } });
+    if (updates.latest) await loadChangelog();
+  }, { owner: null });
 }
 
 function applyUpdate(cx, space, version) {
@@ -2240,6 +2272,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   updateButton(t) {
     if (updates.busy) return div().flex_none().text_size(12).text_color(t.dim).child("Updating…");
     const version = updates.latest;
+    if (!version) {
+      if (updates.checking) return this.btn(t, "claudex-check", "Checking…", "Looking for a newer Claudex release");
+      const result = updates.result && Date.now() - updates.result.at < CHECK_SHOWN_MS ? updates.result : null;
+      if (result) return div().id("claudex-check").flex_none().text_size(12).text_color(t.dim).tooltip(result.tip)
+        .child(result.ok ? "✓ Up to date" : "Check failed");
+      const compact = this.part !== "settings" && this.viewport?.width < 1200;
+      return this.btn(t, "claudex-check", compact ? "↻" : "Check for updates", "Check for updates", (cx) => checkNow(cx));
+    }
     const tip = (updates.releases || []).filter(r => r.new && r.entries.length)
       .map(r => [`v${r.version}`, ...r.entries.map(entry => `• ${entry}`)].join("\n")).join("\n\n");
     return this.btn(t, "claudex-update", `Update to v${version}`, tip || "Pull and reinstall Claudex",
@@ -2307,7 +2347,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const label = notice === unverified ? "Panes not verified · ⋯ → Layout" : notice;
     return root
       .child(title)
-      .when(Boolean(updates.latest || updates.busy), (el) => el.child(this.updateButton(t)))
+      .child(this.updateButton(t))
       .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(folder).child(base(folder)))
       // Give the notice only the space left after the project and controls.
       .child(h_flex().flex_1().min_w(0).items_center().justify_end()
@@ -2780,11 +2820,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     }
     root.child(div().id("s-releases").flex_1().min_h(0).overflow_y_scrollbar().child(list));
     const notice = updates.space === this.spaceId && updates.notice;
-    if (notice || updates.latest || updates.busy) root.child(h_flex().flex_none().px(16).py(10).gap(8).items_center()
+    root.child(h_flex().flex_none().px(16).py(10).gap(8).items_center()
       .border_t_1().border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_color(updates.failed ? t.ansi1 : t.ansi2)
         .when(Boolean(notice), (el) => el.tooltip(notice).child(notice)))
-      .when(Boolean(updates.latest || updates.busy), (el) => el.child(this.updateButton(t))));
+      .child(this.updateButton(t)));
     return root;
   }
   renderSettings(t, cx) {

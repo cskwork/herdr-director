@@ -1183,7 +1183,7 @@ test("the bar keeps Swap, Board and Files visible and groups Settings and Layout
     view.renderBar({ accent: "blue", selected: "filled", ansi3: "yellow", border: "gray", hover: "highlight" });
     return h.labels;
   };
-  const bar = ["Claudex", "v1.2.3", "project", "⇄ Swap", "Board", "12", "Files", "⋯"];
+  const bar = ["Claudex", "v1.2.3", "Check for updates", "project", "⇄ Swap", "Board", "12", "Files", "⋯"];
   assert.deepEqual(render(), bar);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
   assert.match(h.tips["claudex-swap"], /Claude leads · Codex devs/);
@@ -1250,9 +1250,12 @@ async function updateHost() {
   h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
   h.check = { current: "0.1.3", latest: "0.1.5", checked_at: 123, available: true, error: null };
   h.updates = [];
-  h.exec = (cmd, [path, action]) => {
+  h.updateArgs = [];
+  h.exec = (cmd, [path, action, ...rest]) => {
     if (cmd !== "python3" || path !== "/app/mods/claudex/bin/claudex-update") return;
     h.updates.push(action);
+    h.updateArgs.push([action, ...rest]);
+    if (action === "check" && h.checkFailure) return { code: 1, stderr: h.checkFailure + "\n" };
     const ok = value => ({ code: 0, stdout: JSON.stringify(value) });
     if (action === "check") return ok(h.check);
     if (action === "changelog") return ok({ releases: [
@@ -1267,6 +1270,7 @@ async function updateHost() {
     }
   };
   const { view } = await h.main();
+  h.view = view;
   h.render = (copy = view) => {
     h.labels.length = 0;
     h.props = copy === view ? space : h.overlay.props;
@@ -1321,7 +1325,7 @@ test("bar click applies once, updates the notice and offers a separate idle rest
   await h.drain();
   assert.equal(h.updates.filter(cmd => cmd === "apply").length, 1);
   const labels = h.render();
-  assert.deepEqual(labels.slice(0, 3), ["Claudex", "v0.1.5", "project"]);
+  assert.deepEqual(labels.slice(0, 4), ["Claudex", "v0.1.5", "Check for updates", "project"]);
   assert.ok(labels.includes("Updated to v0.1.5. Restart the lead to use it."));
   assert.ok(!labels.includes("Update to v0.1.5"));
   assert.deepEqual(h.keys, []);
@@ -1409,6 +1413,88 @@ test("Changelog can load the installed notes without an available update", async
   h.click("s-older");
   assert.ok(!h.render(popup).includes("• Old change"));
   assert.deepEqual(h.updates, ["check", "changelog"]);
+});
+
+test("Check for updates runs a fresh check and shows Up to date for five seconds", async () => {
+  const h = await updateHost();
+  h.check = { current: "0.1.3", latest: "0.1.3", checked_at: 1797497030, available: false, error: null };
+  await h.poll(4000);
+  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Check for updates", "project"]);
+  assert.equal(h.controls["claudex-check"].flex_none, true);
+  assert.equal(h.tips["claudex-check"], "Check for updates");
+  let finish;
+  const exec = h.exec;
+  h.exec = (cmd, args) => {
+    const result = exec(cmd, args);
+    return args[1] === "check" ? new Promise(resolve => { finish = () => resolve(result); }) : result;
+  };
+  h.click("claudex-check");
+  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Checking…", "project"]);
+  h.click("claudex-check"); // a second click while checking starts nothing
+  await Promise.resolve();
+  finish();
+  await h.drain();
+  assert.deepEqual(h.updateArgs, [["check"], ["check", "--max-age", "0"]]);
+  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "✓ Up to date", "project"]);
+  assert.match(h.tips["claudex-check"], /^Checked \d\d:\d\d$/);
+  h.now += 5000;
+  h.tick(5000);
+  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Check for updates", "project"]);
+  assert.ok(!h.updates.includes("apply"));
+});
+
+test("Check for updates reports a failure with its reason, then offers the check again", async () => {
+  const h = await updateHost();
+  h.check = { current: "0.1.3", latest: null, checked_at: 1797497030, available: false,
+    error: "Could not read release tags from origin. Check the remote and connection." };
+  await h.poll(4000);
+  h.render();
+  h.click("claudex-check");
+  await h.drain();
+  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Check failed", "project"]);
+  assert.equal(h.tips["claudex-check"], h.check.error);
+  h.now += 5000;
+  assert.ok(h.render().includes("Check for updates"));
+  h.checkFailure = "claudex-update: Not a Git clone: /src";
+  h.render();
+  h.click("claudex-check");
+  await h.drain();
+  assert.ok(h.render().includes("Check failed"));
+  assert.equal(h.tips["claudex-check"], "Not a Git clone: /src");
+});
+
+test("a found release turns Check for updates into Update to vX in the bar and the Changelog", async () => {
+  const h = await updateHost();
+  h.check = { current: "0.1.3", latest: "0.1.3", checked_at: 1, available: false, error: null };
+  await h.poll(4000);
+  const popup = await h.settings();
+  h.render(popup);
+  h.click("s-changelog");
+  await h.drain();
+  assert.ok(h.render(popup).includes("Check for updates"));
+  h.check = { current: "0.1.3", latest: "0.1.5", checked_at: 2, available: true, error: null };
+  h.click("claudex-check");
+  assert.ok(h.render(popup).includes("Checking…"));
+  assert.ok(h.render().includes("Checking…"));
+  await h.drain();
+  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Update to v0.1.5", "project"]);
+  assert.match(h.tips["claudex-update"], /Newest change/);
+  assert.ok(h.render(popup).includes("Update to v0.1.5"));
+  assert.ok(!h.labels.includes("Check for updates"));
+  assert.ok(!h.updates.includes("apply"));
+});
+
+test("a narrow window shows Check for updates as an icon with the same tooltip", async () => {
+  const h = await updateHost();
+  h.check = { current: "0.1.3", latest: "0.1.3", checked_at: 1, available: false, error: null };
+  await h.poll(4000);
+  h.view.viewport = { width: 1100, height: 800 };
+  h.render();
+  assert.ok(h.labels.includes("↻"));
+  assert.equal(h.tips["claudex-check"], "Check for updates");
+  h.view.viewport = { width: 1280, height: 800 };
+  h.render();
+  assert.ok(h.labels.includes("Check for updates"));
 });
 
 const catalog = "/app/data/claudex/agents.json", config = "/app/data/claudex/config.json", state = "/app/data/claudex/state.json";
