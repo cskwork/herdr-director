@@ -2,6 +2,15 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.15] - 2026-12-19
+
+- Note extra Codex prompts through symlinked folders in Ask first mode (9e31186)
+- Lead the Claudex README with five benefits of parallel coding (d1a4562)
+- Require a README update or a Docs trailer for user-facing changes (0e48a2e)
+- Keep looking for parallel work across lead tasks and project tools (f72a813)
+- Make parallel work the default for Claudex leads (b878688)
+- Run the Python tests in parallel and both suites at once (0529e43)
+
 ## [0.1.14] - 2026-12-19
 
 - Read the integration level per project only, as Settings shows it (ef23a60)
