@@ -51,6 +51,10 @@ def test_add_defaults_and_format(tmp_path):
     assert ticket(tmp_path, "list") == "T-1  todo    lead  Réparer  spent 0m\n"
 
 
+def without_dependencies(ticket):
+    return dict(ticket, spent_min=0, waiting_on=[], blocks=[])
+
+
 def test_list_show_and_done(tmp_path):
     title = "Devs banner like the lead's"
     detail = "line 1\nline 2"
@@ -63,7 +67,7 @@ def test_list_show_and_done(tmp_path):
     ticket(tmp_path, "done", "T-1")
     assert ticket(tmp_path, "add", "Decide", "--assignee", "user") == "T-2\n"
     tickets = json.loads((tmp_path / FILE).read_text())["tickets"]
-    done, todo = [dict(t, spent_min=0) for t in tickets]
+    done, todo = [without_dependencies(t) for t in tickets]
     assert done["detail"] == detail and done["status"] == "done"
     assert done["history"] == [{"at": done["updated_at"], "by": "lead", "field": "status",
                                  "from": "doing", "to": "done"}]
@@ -74,6 +78,74 @@ def test_list_show_and_done(tmp_path):
     assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ") + "T-2  todo    user  Decide  spent 0m\n"
 
 
+def test_dependencies_follow_status_across_ticket_outputs(tmp_path):
+    ticket(tmp_path, "add", "Design", "--status", "backlog")
+    ticket(tmp_path, "add", "Review", "--status", "canceled", "--comment", "Skipped")
+    ticket(tmp_path, "add", "Setup", "--status", "done")
+    added = json.loads(ticket(tmp_path, "add", "Build", "--depends-on", "T-2, T-3,T-1,T-2", "--json"))
+    assert added["waiting_on"] == ["T-2", "T-1"] and added["blocks"] == []
+    ticket(tmp_path, "add", "Ship", "--depends-on", "T-4,T-1")
+    ticket(tmp_path, "set", "T-4", "--priority", "now")
+    text = ticket(tmp_path, "list")
+    assert text.startswith("T-4  NOW  todo") and "waits on T-2, T-1" in text and "⚠ T-2 canceled" in text
+    shown = ticket(tmp_path, "show", "T-4")
+    assert "waits on T-2, T-1" in shown and "⚠ T-2 canceled" in shown and "blocks T-5" in shown
+    build, design, ship = json.loads(ticket(tmp_path, "list", "--json"))
+    assert build["depends_on"] == ["T-2", "T-3", "T-1"] and build["waiting_on"] == added["waiting_on"]
+    assert design["blocks"] == ["T-4", "T-5"] and ship["waiting_on"] == ["T-4", "T-1"]
+    board = json.loads(ticket(tmp_path, "board", "--done", "0"))
+    assert board["omitted_done"] == 2 and len(board["tickets"]) == 3
+    assert board["omitted_dependencies"] == {"T-2": {"title": "Review", "status": "canceled"},
+                                              "T-3": {"title": "Setup", "status": "done"}}
+    for row in [board["tickets"][1], json.loads(ticket(tmp_path, "progress", "10", "--ticket", "T-4", "--json"))[0],
+                json.loads(ticket(tmp_path, "comment", "T-4", "Waiting", "--json"))]:
+        assert row["waiting_on"] == ["T-2", "T-1"] and row["blocks"] == ["T-5"]
+    assert json.loads(ticket(tmp_path, "done", "T-2", "--json"))["blocks"] == ["T-4"]
+    ticket(tmp_path, "done", "T-1")
+    ready = json.loads(ticket(tmp_path, "show", "T-4", "--json"))
+    assert ready["waiting_on"] == [] and ready["status"] == "todo" and "canceled" not in ticket(tmp_path, "list")
+    ticket(tmp_path, "set", "T-1", "--status", "todo")
+    assert json.loads(ticket(tmp_path, "show", "T-4", "--json"))["waiting_on"] == ["T-1"]
+    ticket(tmp_path, "done", "T-4")
+    ticket(tmp_path, "set", "T-5", "--status", "canceled", "--comment", "Stopped")
+    assert json.loads(ticket(tmp_path, "show", "T-1", "--json"))["blocks"] == []
+    for stored in json.loads((tmp_path / FILE).read_text())["tickets"]:
+        assert "waiting_on" not in stored and "blocks" not in stored
+
+
+def test_replace_and_clear_dependencies_with_history_and_no_notification(tmp_path):
+    queue = tmp_path / "q.json"
+    for name in ("One", "Two", "Three"):
+        ticket(tmp_path, "add", name)
+    ticket(tmp_path, "set", "T-3", "--depends-on", "T-1,T-2")
+    change = view(tmp_path, queue, "set", "T-3", "--depends-on", "T-2")
+    assert change["waiting_on"] == ["T-2"] and change["changed"] and not change["notify"]
+    assert not view(tmp_path, queue, "set", "T-3", "--depends-on", "T-2")["changed"]
+    cleared = view(tmp_path, queue, "set", "T-3", "--depends-on", "none")
+    assert cleared["waiting_on"] == [] and not queue.exists()
+    saved = json.loads((tmp_path / FILE).read_text())["tickets"][2]
+    assert saved["depends_on"] == [] and saved["status"] == "todo"
+    assert [(e["field"], e["by"], e["from"], e["to"]) for e in saved["history"]] == [
+        ("depends_on", "lead", [], ["T-1", "T-2"]), ("depends_on", "user", ["T-1", "T-2"], ["T-2"]),
+        ("depends_on", "user", ["T-2"], [])]
+
+
+def test_invalid_dependencies_refuse_the_whole_edit(tmp_path):
+    ticket(tmp_path, "add", "First")
+    ticket(tmp_path, "add", "Second", "--depends-on", "T-1", "--status", "done")
+    ticket(tmp_path, "add", "Third", "--depends-on", "T-2")
+    original = (tmp_path / FILE).read_bytes()
+    for command, target, deps, error in [
+        ("add", "Fourth", "T-4", "itself"), ("add", "Fourth", "T-9", "T-9"),
+        ("set", "T-3", "T-1,T-9", "T-9"), ("set", "T-1", "T-1", "itself"),
+        ("set", "T-1", "T-3", "cycle"), ("set", "T-2", "T-3", "cycle"),
+    ]:
+        result = subprocess.run([CLI, command, target, "--depends-on", deps, "--comment", "Unsaved", "--json"],
+                                cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == 1 and error in result.stderr and not result.stdout
+        assert (tmp_path / FILE).read_bytes() == original
+
+
 def test_backlog_visible_in_all_and_json(tmp_path):
     ticket(tmp_path, "add", "Later", "--status", "backlog")
     ticket(tmp_path, "add", "Finished", "--status", "done")
@@ -82,7 +154,7 @@ def test_backlog_visible_in_all_and_json(tmp_path):
     assert ticket(tmp_path, "list") == "T-3  NOW  todo    lead  First  spent 0m\n"
     assert "T-1  backlog  lead  Later  spent 0m" in ticket(tmp_path, "list", "--all").splitlines()
     assert ticket(tmp_path, "show", "T-1").startswith("T-1  backlog  lead  Later  spent 0m\n")
-    later, done, first = [dict(t, spent_min=0) for t in json.loads((tmp_path / FILE).read_text())["tickets"]]
+    later, done, first = [without_dependencies(t) for t in json.loads((tmp_path / FILE).read_text())["tickets"]]
     assert json.loads(ticket(tmp_path, "list", "--json")) == [first, later]
     assert json.loads(ticket(tmp_path, "list", "--all", "--json")) == [first, later, done]
     assert [t["status"] for t in json.loads(ticket(tmp_path, "board", "--done", "0"))["tickets"]] == [
@@ -103,7 +175,7 @@ def test_list_puts_now_first_in_file_order(tmp_path):
         "T-3  todo    lead  Third  spent 0m",
     ]
     ticket(tmp_path, "done", "T-2")
-    first, urgent, third, other = [dict(t, spent_min=0) for t in json.loads((tmp_path / FILE).read_text())["tickets"]]
+    first, urgent, third, other = [without_dependencies(t) for t in json.loads((tmp_path / FILE).read_text())["tickets"]]
     assert "notify_lead" not in other
     assert json.loads(ticket(tmp_path, "list", "--json")) == [other, first, third]
     assert json.loads(ticket(tmp_path, "list", "--json", "--all")) == [urgent, other, first, third]
@@ -130,6 +202,7 @@ def test_priority_history_and_view_fields(tmp_path, pending):
     assert "created_by: user" in lines and "priority: now" in lines and f"notified_at: {old}" in lines
     ticket(tmp_path, "set", "T-1", "--priority", "now")
     assert forced.pop("spent_min") == 0
+    assert forced.pop("waiting_on") == forced.pop("blocks") == []
     assert json.loads(path.read_text())["tickets"][0] == forced
     ticket(tmp_path, "set", "T-1", "--priority", "none")
     cleared = json.loads(path.read_text())["tickets"][0]
@@ -695,7 +768,8 @@ def test_view_add_is_delivered_once(tmp_path):
     project.mkdir()
     out = view(project, queue, "add", "  Fix it  ", "--assignee", "dev")
     assert out == {"id": "T-1", "root": str(project), "changed": True,
-                   "notify": {"kind": "new", "revision": 1}, "queued": True, "dev": None, "spent_min": 0}
+                   "notify": {"kind": "new", "revision": 1}, "queued": True, "dev": None, "spent_min": 0,
+                   "waiting_on": [], "blocks": []}
     saved = json.loads((project / FILE).read_text())["tickets"][0]
     assert saved["title"] == "Fix it" and saved["created_by"] == "user"
     assert saved["notify_lead"] == "new" and saved["notify_rev"] == 1

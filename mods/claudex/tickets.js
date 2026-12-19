@@ -25,7 +25,7 @@ export function ticketView(view) {
       ? selected.includes(s) || (s === "blocked" && !view.columnsVersion && !selected.includes("canceled"))
       : !closed(s)),
     owners: owners.filter((key) => !Array.isArray(view?.owners) || view.owners.includes(key)),
-    onlyNow: view?.onlyNow === true, hidePaused: view?.hidePaused === true,
+    onlyNow: view?.onlyNow === true, hidePaused: view?.hidePaused === true, hideWaiting: view?.hideWaiting === true,
   };
 }
 
@@ -59,10 +59,11 @@ export function sortTickets(items) {
 }
 
 // Keep the list's order within each column, even after filtering. Empty columns keep their place.
-export function ticketColumns(sorted, { columns, owners, onlyNow, hidePaused }) {
+export function ticketColumns(sorted, { columns, owners, onlyNow, hidePaused, hideWaiting }) {
   const groups = new Map(STATUSES.filter((s) => columns.includes(s)).map((s) => [s, []]));
   for (const ticket of sorted) {
-    if (!owners.includes(ticket.assignee) || (onlyNow && ticket.priority !== "now") || (hidePaused && ticket.paused_at)) continue;
+    if (!owners.includes(ticket.assignee) || (onlyNow && ticket.priority !== "now")
+      || (hidePaused && ticket.paused_at) || (hideWaiting && ticket.waiting_on?.length)) continue;
     groups.get(ticket.status)?.push(ticket);
   }
   return groups;
@@ -86,6 +87,7 @@ export async function ticketCommand(args, run = exec) {
 export function saveArgs(root, id, changes, queue) {
   const by = ["--root", root, "--by", "user", "--json"];
   if (changes.estimate_min !== undefined) by.push("--estimate", String(changes.estimate_min ?? "none"));
+  if (changes.depends_on !== undefined) by.push(`--depends-on=${changes.depends_on || "none"}`);
   if (changes.comment) by.push(`--comment=${changes.comment}`);
   if (!id) return ["add", ...by, `--detail=${changes.detail ?? ""}`, "--assignee", changes.assignee, "--queue", queue,
     "--", changes.title];
@@ -267,6 +269,8 @@ export class TicketsPart {
           if (board.path) this.path = board.path;
           this.omitted = board.omitted_done || 0;
           this.items = sortTickets(items);
+          this.byId = new Map(Object.entries(board.omitted_dependencies ?? {}));
+          for (const ticket of items) this.byId.set(ticket.id, ticket);
           this.open = this.items.filter((item) => !closed(item.status));
           this.text = text; this.error = null;
           cx.notify();
@@ -288,6 +292,7 @@ export class TicketsPart {
       title: InputState.new({ placeholder: "Title (required)", value: ticket?.title ?? "" }),
       detail: TextareaState.new({ placeholder: "Detail (optional)", value: ticket?.detail ?? "", rows: 3 }),
       estimate: InputState.new({ placeholder: "None", value: String(ticket?.estimate_min ?? "") }),
+      dependsOn: InputState.new({ placeholder: "T-12, T-13", value: ticket?.depends_on?.join(", ") ?? "" }),
       comment: TextareaState.new({ placeholder: "Comment", value: "", rows: 2 }),
     };
     form.estimate.set_step(1);
@@ -301,6 +306,7 @@ export class TicketsPart {
     this.form?.title.blur();
     this.form?.detail.blur();
     this.form?.estimate.blur();
+    this.form?.dependsOn.blur();
     this.form?.comment.blur();
   }
 
@@ -310,6 +316,7 @@ export class TicketsPart {
     this.form.title.release();
     this.form.detail.release();
     this.form.estimate.release();
+    this.form.dependsOn.release();
     this.form.comment.release();
     this.form.focus.release();
     this.form = null;
@@ -335,6 +342,8 @@ export class TicketsPart {
     }
     const changes = {};
     if (estimate !== (ticket?.estimate_min ?? null)) changes.estimate_min = estimate;
+    const dependsOn = this.form.dependsOn.value().trim();
+    if (dependsOn !== (ticket?.depends_on?.join(", ") ?? "")) changes.depends_on = dependsOn;
     if (comment) changes.comment = comment;
     if (!ticket) return this.save(null, { ...changes, title, detail, assignee }, cx);
     if (title !== ticket.title) changes.title = title.trim();
@@ -408,6 +417,10 @@ export class TicketsPart {
         .child(div().text_size(11).text_color(t.dim).child("Estimate (min)"))
         .child(field("estimate", NumberInput.new(form.estimate)
           .decrement_button(step("−")).increment_button(step("+")), 24).w(122)))
+      .child(h_flex().flex_none().items_center().gap(6)
+        .child(div().text_size(11).text_color(t.dim).child("Depends on"))
+        .child(div().flex_1().min_w(0).child(field("depends-on", Input.new(form.dependsOn), 24))))
+      .when(Boolean(this.saveError), (el) => el.child(div().flex_none().text_size(12).text_color(t.ansi1).child(this.saveError)))
       .child(h_flex().flex_none().flex_wrap().gap(4).items_center()
         .child(div().text_size(11).text_color(t.dim).child(id ? "Status" : "Assign to"))
         .children(choices.map(([value, label]) => seg(t, `cxt-form-${value}`, label, form[key] === value,
@@ -444,6 +457,17 @@ export class TicketsPart {
     return null;
   }
 
+  waitingBadge(t, ticket) {
+    const waiting = ticket.waiting_on;
+    const canceled = waiting.some((id) => this.byId.get(id)?.status === "canceled");
+    const tip = (ticket.depends_on ?? waiting).map((id) => {
+      const dep = this.byId.get(id);
+      return dep ? `${id} · ${dep.title} (${dep.status})` : `${id} (unknown)`;
+    }).join("\n");
+    const more = waiting.length > 1 ? ` +${waiting.length - 1}` : "";
+    return pill(`waits ${waiting[0]}${more}`, canceled ? t.ansi3 : t.dim).self_start().tooltip(tip);
+  }
+
   row(t, ticket, seg, live) {
     const { id, status, title, detail, updated_at } = ticket;
     const isClosed = closed(status);
@@ -457,7 +481,8 @@ export class TicketsPart {
         .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
         .child(div().flex_1().min_w(0).truncate().when(paused || isClosed, (el) => el.text_color(t.dim))
           .when(isClosed, (el) => el.line_through()).child(title))
-        .child(pill(status, statusColor(t, status))).when(paused, (el) => el.child(pill("paused", t.ansi3))));
+        .child(pill(status, statusColor(t, status))).when(paused, (el) => el.child(pill("paused", t.ansi3))))
+      .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)));
     commentPreview(t, ticket, row)
       .child(h_flex().items_center().gap(4).text_size(11).text_color(t.dim)
         .when(Boolean(this.form) && ticket.assignee !== "lead", (el) => el.child(OWNERS.find(([key]) => key === ticket.assignee)[1]))
@@ -494,7 +519,9 @@ export class TicketsPart {
         .child(seg(t, "cxt-now", "Only NOW", view.onlyNow, "Show only priority tickets",
           (cx) => this.setView({ onlyNow: !view.onlyNow }, cx)))
         .child(seg(t, "cxt-paused", "Hide paused", view.hidePaused, "Exclude paused tickets",
-          (cx) => this.setView({ hidePaused: !view.hidePaused }, cx))));
+          (cx) => this.setView({ hidePaused: !view.hidePaused }, cx)))
+        .child(seg(t, "cxt-waiting", "Hide waiting", view.hideWaiting, "Exclude tickets waiting on dependencies",
+          (cx) => this.setView({ hideWaiting: !view.hideWaiting }, cx))));
   }
 
   card(t, ticket, live) {
@@ -511,7 +538,8 @@ export class TicketsPart {
         .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
         .when(Boolean(ticket.paused_at), (el) => el.child(pill("PAUSED", t.ansi3))))
       .child(div().font_semibold().overflow_hidden().when(Boolean(ticket.paused_at) || closed(status), (el) => el.text_color(t.dim))
-        .when(closed(status), (el) => el.line_through()).child(title));
+        .when(closed(status), (el) => el.line_through()).child(title))
+      .when(Boolean(ticket.waiting_on?.length), (el) => el.opacity(0.8).child(this.waitingBadge(t, ticket)));
     commentPreview(t, ticket, card)
       .child(h_flex().gap(5).items_center().text_size(11).text_color(t.dim)
         .child(div().flex_none().child(OWNERS.find(([key]) => key === assignee)[1]))
@@ -545,7 +573,7 @@ export class TicketsPart {
     const note = (text, color) => div().p(10).text_size(12).text_color(color || t.dim).child(text);
     const panel = v_flex().flex_1().min_h(0).min_w(0);
     if (this.form) panel.child(this.saving ? note("Saving…") : this.editor(t, seg));
-    if (this.saveError) panel.child(note(this.saveError, t.ansi1));
+    if (!this.form && this.saveError) panel.child(note(this.saveError, t.ansi1));
     if (this.error) return panel.child(list().child(note(this.error, t.ansi1)));
     if (!this.items) return panel.child(list().child(note("Loading tickets…")));
     const { board, showDone } = this.view;

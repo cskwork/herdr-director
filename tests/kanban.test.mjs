@@ -96,7 +96,7 @@ test("filtered columns keep status order, empty columns and the list's ticket or
 
 function host() {
   const storage = new Map(), clicks = new Map(), labels = [], colors = [], scroll = [], commands = [], tasks = [];
-  const tips = [], styles = [], widths = [];
+  const tips = [], styles = [], widths = [], dimmed = [];
   function element() {
     let id, color;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
@@ -104,6 +104,7 @@ function host() {
       if (method === "when" && args[0]) args[1](el);
       if (method === "text_color") color = args[0];
       if (method === "tooltip") tips.push(args[0]);
+      if (method === "opacity" && args[0] < 1) dimmed.push(id);
       if (method === "w") widths.push(args[0]);
       if (method === "child" && typeof args[0] === "string") {
         labels.push(args[0]);
@@ -133,14 +134,15 @@ function host() {
     async exec(cmd, args) {
       commands.push([cmd, ...args]);
       if (args[1] !== "board" && h.saveError) return { code: 2, stderr: h.saveError };
-      return { code: 0, stdout: JSON.stringify(args[1] === "board" ? { tickets: h.items } : {}) };
+      return { code: 0, stdout: JSON.stringify(args[1] === "board"
+        ? { tickets: h.items, omitted_dependencies: h.omitted } : {}) };
     },
   };
   const TicketsPart = load("tickets", "TicketsPart", imports);
   const seg = load("files", "FilesPart.prototype.seg", imports);
   const live = new Map([["cx-fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
-    labels, colors, scroll, tips, styles, widths, commands, clicks, storage, items: tickets,
+    labels, colors, scroll, tips, styles, widths, dimmed, commands, clicks, storage, items: tickets,
     async open(root = "/repo") {
       h.part = new TicketsPart(root);
       h.part.refresh(cx);
@@ -148,7 +150,7 @@ function host() {
     },
     async render() {
       while (tasks.length) await tasks.shift();
-      labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
+      labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = dimmed.length = 0;
       clicks.clear();
       h.part.render({ ansi3: "warning", dim: "dim", accent: "accent" }, seg, live);
     },
@@ -312,6 +314,60 @@ test("canceled tickets are closed and independently filterable on the board", as
   await h.click("view-list");
   await h.click("T-1-close");
   assert.ok(h.commands.at(-2).includes("--status=todo"));
+});
+
+test("List and Board show waits, including canceled dependencies beyond the closed ticket limit", async () => {
+  const h = host();
+  h.items = [
+    ticket(1, "doing"), ticket(2, "done"),
+    ticket(3, "todo", { depends_on: ["T-1"], waiting_on: ["T-1"] }),
+    ticket(4, "todo", { depends_on: ["T-1", "T-2", "T-5"], waiting_on: ["T-1", "T-5"], priority: "now" }),
+    ticket(6, "todo", { depends_on: ["T-2"], waiting_on: [] }),
+  ];
+  h.omitted = { "T-5": { title: "Discarded", status: "canceled" } };
+  await h.open();
+  for (const board of [false, true]) {
+    if (board) await h.click("view-board");
+    assert.ok(h.styles.some(([label, color]) => label === "waits T-1" && color === "dim"));
+    assert.ok(h.styles.some(([label, color]) => label === "waits T-1 +1" && color === "warning"));
+    assert.ok(h.tips.includes("T-1 · Task 1 (doing)\nT-2 · Task 2 (done)\nT-5 · Discarded (canceled)"));
+    assert.ok(!h.labels.includes("waits T-2"));
+  }
+  assert.deepEqual(h.dimmed.filter(id => id?.startsWith("cxt-card")), ["cxt-card-T-4", "cxt-card-T-3"]);
+  assert.ok(h.labels.includes("Hide waiting"));
+  await h.click("waiting");
+  assert.deepEqual(h.cards(), ["T-6", "T-1"]);
+  await h.open();
+  assert.deepEqual(h.cards(), ["T-6", "T-1"]);
+  await h.click("view-list");
+  assert.ok(h.labels.includes("waits T-1"));
+});
+
+test("Depends on sends edits to the CLI, keeps invalid drafts and clears with none", async () => {
+  const h = host();
+  h.items = [ticket(1, "todo"), ticket(2, "todo", { depends_on: ["T-1"], waiting_on: ["T-1"] })];
+  await h.open();
+  await h.click("new");
+  assert.ok(h.labels.includes("Depends on"));
+  h.part.form.title.set_value("Ship");
+  h.part.form.dependsOn.set_value("T-1,T-2");
+  await h.click("save");
+  assert.equal(h.commands.at(-2)[2], "add");
+  assert.ok(h.commands.at(-2).includes("--depends-on=T-1,T-2"));
+  await h.click("T-2-edit");
+  const form = h.part.form;
+  assert.equal(form.dependsOn.value(), "T-1");
+  form.dependsOn.set_value("T-2");
+  h.saveError = "claudex-ticket: T-2 cannot depend on itself";
+  await h.click("save");
+  assert.ok(h.commands.at(-2).includes("--depends-on=T-2"));
+  assert.ok(h.labels.includes("T-2 cannot depend on itself"));
+  assert.equal(h.part.form.dependsOn.value(), "T-2");
+  h.saveError = null;
+  form.dependsOn.set_value("");
+  await h.click("save");
+  assert.ok(h.commands.at(-2).includes("--depends-on=none"));
+  assert.equal(h.part.form, null);
 });
 
 test("estimate is optional, uses integer minutes on add and clears explicitly on set", async () => {

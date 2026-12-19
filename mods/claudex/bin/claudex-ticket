@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from statistics import median
 
@@ -23,7 +24,7 @@ ASSIGNEES = ("lead", "dev", "user")
 STATUSES = ("backlog", "todo", "doing", "blocked", "review", "done", "canceled")
 CLOSED = ("done", "canceled")
 REASON_KINDS = {"blocked": "blocked", "canceled": "cancel"}  # statuses that require a comment
-TRACKED = ("assignee", "status", "dev", "priority", "estimate_min")
+TRACKED = ("assignee", "status", "dev", "priority", "estimate_min", "depends_on")
 # Delivery order of the user's notifications, most urgent first.
 KINDS = ("now", "cancel", "pause", "blocked", "close", "resume", "reopen", "comment", "new")
 OUTCOMES = ("interrupted", "not-working", "not-running", "unverified", "failed")
@@ -136,6 +137,10 @@ def parse_tickets(text: str | None, where: str) -> dict:
             or type(data.get("next")) is not int or data["next"] < 1
             or not all(isinstance(t, dict) for t in data["tickets"])):
         raise ValueError(f"invalid or unsupported ticket file: {where}")
+    for ticket in data["tickets"]:
+        deps = ticket.get("depends_on", [])
+        if not isinstance(deps, list) or not all(isinstance(dep, str) for dep in deps):
+            raise ValueError(f"invalid depends_on for {ticket.get('id')} in {where}")
     return data
 
 
@@ -151,6 +156,25 @@ def check_ids(data: dict, where: str) -> None:
         raise ValueError(f"duplicate ticket IDs in {where}: fix the file by hand")
     if numbers and data["next"] <= max(numbers):
         raise ValueError(f'"next" ({data["next"]}) is not above every ticket ID in {where}: fix the file by hand')
+
+
+def dependencies(tickets: list[dict], ticket_id: str, value: str) -> list[str]:
+    """Validate the replacement against the locked project snapshot, including closed tickets."""
+    if value.strip() == "none":
+        return []
+    ids = list(dict.fromkeys(part.strip() for part in value.split(",")))
+    graph = {t["id"]: t.get("depends_on", []) for t in tickets}
+    for dep in ids:
+        if dep == ticket_id:
+            raise ValueError(f"{ticket_id} cannot depend on itself")
+        if dep not in graph:
+            raise ValueError(f"unknown dependency {dep!r} in --depends-on")
+    graph[ticket_id] = ids
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        raise ValueError("dependency cycle: " + " → ".join(reversed(exc.args[1]))) from exc
+    return ids
 
 
 def dump(data: dict) -> str:
@@ -187,6 +211,24 @@ def spent_min(ticket: dict, stamp: str) -> int:
     return seconds // 60
 
 
+class TicketIndex:
+    """Compute output fields from all tickets before applying list or board filters."""
+
+    def __init__(self, tickets: list[dict], stamp: str):
+        self.stamp = stamp
+        self.by_id = {t["id"]: t for t in tickets}
+        self.blocks = {}
+        for ticket in tickets:
+            if ticket.get("status") not in CLOSED:
+                for dep in ticket.get("depends_on", []):
+                    self.blocks.setdefault(dep, []).append(ticket["id"])
+
+    def computed(self, ticket: dict) -> dict:
+        waiting = [dep for dep in ticket.get("depends_on", []) if self.by_id.get(dep, {}).get("status") != "done"]
+        return {"spent_min": spent_min(ticket, self.stamp), "waiting_on": waiting,
+                "blocks": self.blocks.get(ticket["id"], [])}
+
+
 def append_comment(ticket: dict, args: argparse.Namespace, stamp: str) -> None:
     if args.comment is not None:
         ticket.setdefault("comments", []).append({"at": stamp, "by": args.by, "text": args.comment})
@@ -215,6 +257,10 @@ def add_ticket(data: dict, args: argparse.Namespace) -> tuple[dict, dict | None]
     append_comment(ticket, args, stamp)
     if args.estimate_min is not None and args.estimate_min != "none":
         ticket["estimate_min"] = args.estimate_min
+    if args.depends_on is not None:
+        deps = dependencies(data["tickets"], ticket["id"], args.depends_on)
+        if deps:
+            ticket["depends_on"] = deps
     data["next"] += 1
     data["tickets"].append(ticket)
     if args.by != "user":
@@ -259,7 +305,7 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
             continue
         if field in ("dev", "priority", "estimate_min") and value == "none":
             value = None
-        previous = ticket.get(field, "" if field == "detail" else None)
+        previous = ticket.get(field, {"detail": "", "depends_on": []}.get(field))
         if previous == value:
             continue
         if field in TRACKED or user:
@@ -310,24 +356,31 @@ def append_learned(meta: Folder, line: str) -> None:
     meta.write("learned.md", text + ("" if text.endswith("\n") else "\n") + line)
 
 
-def summary(ticket: dict) -> str:
+def summary(ticket: dict, index: TicketIndex) -> str:
     """One line per ticket, with the dev slug only when assigned."""
     title = " ".join(ticket["title"].splitlines())
     priority = "NOW  " if ticket.get("priority") == "now" else ""
     paused = "PAUSED  " if ticket.get("paused_at") else ""
     dev = f'  (dev: {ticket["dev"]})' if ticket["dev"] else ""
-    timing = [f'spent {ticket["spent_min"]}m']
+    details = [f'spent {ticket["spent_min"]}m']
     if ticket.get("estimate_min") is not None:
-        timing.insert(0, f'est {ticket["estimate_min"]}m')
+        details.insert(0, f'est {ticket["estimate_min"]}m')
     if ticket.get("progress") is not None:
-        timing.append(f'progress {ticket["progress"]}%')
+        details.append(f'progress {ticket["progress"]}%')
+    if ticket["waiting_on"]:
+        details.append("waits on " + ", ".join(ticket["waiting_on"]))
+        for dep in ticket["waiting_on"]:
+            if index.by_id.get(dep, {}).get("status") == "canceled":
+                details.append(f"⚠ {dep} canceled")
     return (f'{ticket["id"]}  {priority}{paused}{ticket["status"]:<6}  {ticket["assignee"]:<4}  {title}{dev}'
-            + "  " + " · ".join(timing))
+            + "  " + " · ".join(details))
 
 
-def show(ticket: dict) -> None:
+def show(ticket: dict, index: TicketIndex) -> None:
     """The list entry followed by the detail, timestamps and history."""
-    print(summary(ticket))
+    print(summary(ticket, index))
+    if ticket["blocks"]:
+        print("blocks " + ", ".join(ticket["blocks"]))
     if ticket["detail"]:
         print(ticket["detail"])
     print(f'Created: {ticket["created_at"]}  Updated: {ticket["updated_at"]}')
@@ -432,7 +485,8 @@ def progress(meta: Folder, data: dict, args: argparse.Namespace) -> int:
         ticket.update(progress=max(0, min(100, args.pct)), progress_at=stamp)
     meta.write("tickets.json", dump(data))
     if args.json:
-        print(json.dumps([dict(t, spent_min=spent_min(t, stamp)) for t in tickets], ensure_ascii=False))
+        index = TicketIndex(data["tickets"], stamp)
+        print(json.dumps([dict(t, **index.computed(t)) for t in tickets], ensure_ascii=False))
     return 0
 
 
@@ -450,7 +504,7 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
         if event and queue:
             with queue as q:
                 enqueue(q, root, ticket, event, args.comment)
-        print(json.dumps(result(root, ticket, True, event, queue)) if args.json else ticket["id"])
+        print(json.dumps(result(root, data, ticket, True, event, queue)) if args.json else ticket["id"])
         return 0
     ticket = next((t for t in data["tickets"] if t["id"] == args.id), None)
     if ticket is None:
@@ -478,6 +532,8 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
                 q.save(rest)
         print(json.dumps({"acked": acked}))
         return 0
+    if args.cmd == "set" and args.depends_on is not None:
+        args.depends_on = dependencies(data["tickets"], args.id, args.depends_on)
     changed, event, line = update_ticket(ticket, args)
     if changed:
         meta.write("tickets.json", dump(data))
@@ -490,13 +546,14 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
         except (OSError, ValueError) as exc:
             raise ValueError(f"{args.id} reassigned, but learned.md could not be updated: {exc}") from exc
     if args.json:
-        print(json.dumps(result(root, ticket, changed, event, queue)))
+        print(json.dumps(result(root, data, ticket, changed, event, queue)))
     return 0
 
 
-def result(root: str, ticket: dict, changed: bool, event: dict | None, queue: Queue | None) -> dict:
+def result(root: str, data: dict, ticket: dict, changed: bool, event: dict | None, queue: Queue | None) -> dict:
+    index = TicketIndex(data["tickets"], now())
     return {"id": ticket["id"], "root": root, "changed": changed, "notify": event,
-            "queued": bool(event and queue), "dev": ticket.get("dev"), "spent_min": spent_min(ticket, now())}
+            "queued": bool(event and queue), "dev": ticket.get("dev"), **index.computed(ticket)}
 
 
 def next_event(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
@@ -525,20 +582,27 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     queued = read_queue(args.queue) if args.queue else []
     done = sorted((t for t in data["tickets"] if t.get("status") in CLOSED and not t.get("notify_lead")),
                   key=lambda t: str(t.get("updated_at", "")), reverse=True)
-    dropped = {id(t) for t in done[args.done:]}
+    dropped = {t["id"] for t in done[args.done:]}
     tickets = []
-    stamp = now()
+    index = TicketIndex(data["tickets"], now())
+    omitted = {}
     for ticket in data["tickets"]:
-        if id(ticket) in dropped:
+        if ticket["id"] in dropped:
             continue
         item = {k: v for k, v in ticket.items() if k != "history"}
-        item["spent_min"] = spent_min(ticket, stamp)
+        item.update(index.computed(ticket))
+        for dep in ticket.get("depends_on", []):
+            if dep in dropped:
+                target = index.by_id[dep]
+                omitted[dep] = {"title": target["title"], "status": target["status"]}
         if ticket.get("notify_lead"):
             item["notify_queued"] = any(e.get("root") == root and e.get("id") == ticket.get("id")
                                         and matches(e, ticket) for e in queued)
         tickets.append(item)
-    print(json.dumps({"root": root, "path": f"{root}/.claudex/tickets.json", "tickets": tickets,
-                      "omitted_done": len(dropped)}, ensure_ascii=False))
+    out = {"root": root, "path": f"{root}/.claudex/tickets.json", "tickets": tickets, "omitted_done": len(dropped)}
+    if omitted:
+        out["omitted_dependencies"] = omitted
+    print(json.dumps(out, ensure_ascii=False))
     return 0
 
 
@@ -575,29 +639,29 @@ def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> in
     if args.cmd == "stats":
         stats(tickets, args.json)
         return 0
+    index = TicketIndex(tickets, now())
     if args.cmd == "list":
         if not args.all:
             hidden = CLOSED if args.json else ("backlog", *CLOSED)
             tickets = [t for t in tickets if t["status"] not in hidden]
         tickets = sorted(tickets, key=lambda t: t.get("priority") != "now")
-        stamp = now()
         for ticket in tickets:
-            ticket["spent_min"] = spent_min(ticket, stamp)
+            ticket.update(index.computed(ticket))
         if args.json:
             print(json.dumps(tickets, ensure_ascii=False))
         else:
             for ticket in tickets:
-                print(summary(ticket))
+                print(summary(ticket, index))
         return 0
-    ticket = next((t for t in tickets if t["id"] == args.id), None)
+    ticket = index.by_id.get(args.id)
     if ticket is None:
         log.error("unknown ticket: %s", args.id)
         return 3
-    ticket["spent_min"] = spent_min(ticket, now())
+    ticket.update(index.computed(ticket))
     if args.json:
         print(json.dumps(ticket, ensure_ascii=False))
     else:
-        show(ticket)
+        show(ticket, index)
     return 0
 
 
@@ -648,6 +712,7 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--status", choices=STATUSES, help="blocked and canceled require --comment")
             p.add_argument("--dev", type=slug, metavar="SLUG" if cmd == "add" else "SLUG|none")
             p.add_argument("--estimate", dest="estimate_min", type=estimate, metavar="MINUTES|none")
+            p.add_argument("--depends-on", metavar="ID[,ID...]|none", help="replace or clear ticket dependencies")
         if cmd in ("add", "set", "enqueue"):
             p.add_argument("--comment", metavar="TEXT")
         if cmd == "comment":

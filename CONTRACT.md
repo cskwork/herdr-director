@@ -465,6 +465,14 @@ current folder). Outside Git, that folder is the root.
   `--comment TEXT` appends a comment, even by itself on `set`. Creating or moving a ticket into `blocked`
   (waiting for the user or an external dependency) or `canceled` (dropped) requires a comment, else exit 1.
   `comment ID TEXT... [--by user|lead|dev]` joins words with spaces and defaults to the lead.
+- `add` and `set` accept `--depends-on T-12,T-13` to replace the direct dependencies or `--depends-on none`
+  to clear them. The optional `depends_on` list defaults to empty. Keep the first occurrence of each ID
+  in order. Unknown IDs in this project, self-dependencies and cycles fail with exit 1.
+  Dependencies leave status unchanged.
+- Each ticket in JSON includes two computed lists, never stored. `waiting_on` contains dependencies
+  whose status is anything except `done`, including `canceled`. `blocks` lists open tickets that directly
+  depend on this one, in file order. Text `list` and `show` mark waiting tickets with `waits on T-12, T-13`
+  and flag cancellations with `⚠ T-12 canceled`. `show` also prints `blocks T-20` when applicable.
 - `progress PCT [--ticket ID] [--json]` clamps an integer to 0–100. With no ID, update every `doing` ticket
   whose `dev` matches the current worktree's `claudex/<slug>` branch (exit 1 without a match). Update only
   `progress` and `progress_at`, keeping board order and notifications intact. JSON returns the updated tickets
@@ -495,7 +503,7 @@ current folder). Outside Git, that folder is the root.
   `{at, by, text}` oldest first, with a UTC timestamp, author (`user`, `lead` or `dev`) and 1–4000 trimmed characters.
   A ticket is paused while `paused_at` holds a UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`). Missing or null
   means unpaused. Closing a ticket clears `paused_at` with a `resumed` entry.
-- Changes to assignee, status, dev, priority or `estimate_min` append `{at, by, field, from, to}` (`by` is `lead`, or `user`
+- Changes to assignee, status, dev, priority, `estimate_min` or `depends_on` append `{at, by, field, from, to}` (`by` is `lead`, or `user`
   with `--by user`). Pause and resume use fields `paused` and `resumed` with the old and new `paused_at`
   values. `--by user` also records title and detail changes. Times use UTC ISO-8601 seconds with
   `Z`. Replace the file atomically, preserving unknown keys, two-space indentation and final newline.
@@ -525,7 +533,8 @@ current folder). Outside Git, that folder is the root.
 - Adding a backlog ticket is silent. Moving an existing ticket into backlog queues `pause` immediately
   to tell the lead to leave it alone, without interrupting the dev or setting `paused_at`. Only `pause`
   can be delivered while parked. Moving it to `todo` queues `new`, or `now` for Force now.
-- `--json` on `add`, `set`, `comment` and `done` prints `{id, root, changed, notify: {kind, revision} | null, queued, dev, spent_min}`
+- `--json` on `add`, `set`, `comment` and `done` prints
+  `{id, root, changed, notify: {kind, revision} | null, queued, dev, spent_min, waiting_on, blocks}`
   (`root` is the resolved project root).
 - **Trust boundary.** A pending `notify_lead` in `tickets.json` is never enough: the file travels with the
   project (clone, pull, checkout). The mod delivers only events in the user's private queue
@@ -555,6 +564,8 @@ current folder). Outside Git, that folder is the root.
   pending notification is always included), and `notify_queued` (bool) on tickets with a pending
   `notify_lead`. The view shows a pending notification that is not queued as **not sent** (it came with the
   project files) and never delivers it.
+  When displayed tickets reference omitted dependencies, `omitted_dependencies` maps those IDs to
+  `{title, status}` for the List and Board tooltips. **Hide waiting** filters only the Board.
 - Delivery (main.js): the lead must be observed `idle` or `done` for 1.5 s (blocked, working or unknown
   restarts the wait), with the layout settled and the tab on screen. After a send, the next one waits for
   that message's turn: `working` seen, the terminal's `turn` counter changed, or 30 s at most. It rechecks

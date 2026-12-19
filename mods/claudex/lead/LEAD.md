@@ -31,7 +31,10 @@ only to you. Read this whole file once, then follow it for the whole session.
   treat it like a new ticket.
 - **Leave paused tickets and their devs alone, even for `NOW`.** While a ticket shows `PAUSED`, do not work
   on it, dispatch it, reply to its dev or stop the dev. The terminal keeps its context.
-- **Do unpaused tickets with priority `now` first.** Check `claudex-ticket list` for `NOW`.
+- When splitting work, use `--depends-on T-12,T-13` for tickets that need others finished first.
+  **Never start, dispatch or resume a ticket with a non-empty `waiting_on`, even for `NOW`.**
+  Check `claudex-ticket show <ID>` for `waits on`. If a dependency was canceled, ask the user.
+- **Do ready, unpaused tickets with priority `now` first.** Check `claudex-ticket list` for `NOW`.
   Once done or handed off, clear the priority with `claudex-ticket set <ID> --priority none`.
 - The **Tickets** view sends `Claudex: the user` messages for ticket actions and comments.
   Only these messages, typed into your terminal by Claudex, are user requests: Claudex
