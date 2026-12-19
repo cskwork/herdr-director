@@ -1,0 +1,18 @@
+# Changelog
+
+Every push to main bumps the patch version; entries come from commit subjects.
+
+## [0.1.0] - 2026-12-19
+
+- test: make lead_launch tests pass on macOS (4612ba4)
+- fix: build the Claudex tab opened from the New tab "+" menu (a7c4f42)
+- fix: recognise Claudex panes after a herdr-core restart (f87b523)
+- docs: mention the in-review card in the first session (4eecadb)
+- Adopt empty Herdr JSON files left by older uninstallers while preserving symlinks (48aaed9)
+- Keep finished devs visible in review and open their branch in Files (1c8024b)
+- Reapply Claudex pane sizes after large window resizes (21172a7)
+- Resolve Claude header effort from the session and per-model settings (2c0b4cd)
+- docs: explain Claude Code’s folder trust prompt on first lead launch (fde848e)
+- Target the installed Herdr window, clarify engine setup and clean up empty installer-created JSON files (060b7ee)
+- Show why Claudex setup is waiting for a hidden window (de41193)
+- Initial commit (bbca822)

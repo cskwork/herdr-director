@@ -165,6 +165,13 @@ node --test tests/*.mjs
 
 See [RECIPE.md](RECIPE.md) for the tab layout and behavior, and [CONTRACT.md](CONTRACT.md) for the command-line tools and file formats.
 
+## Versioning
+
+Run `scripts/push --install-hook` once per clone to block pushes to `main` without a version bump and changelog entry.
+Use `scripts/push` to push to `origin/main`. Each push bumps the patch version (`0.1.x`), adds commit subjects to
+[`CHANGELOG.md`](CHANGELOG.md) and pushes the release tag. For a minor or major release, edit and commit
+`VERSION` by hand before running `scripts/push`.
+
 ## License
 
 [MIT](LICENSE)
