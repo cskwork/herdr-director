@@ -4,6 +4,7 @@
 export function engineTint(key, agent, fallback) {
   if (key === "claude") return "#D97757";
   if (key === "codex") return "#4E8DEB";
+  if (key === "agy") return "#8AB4F8";
   return /^#[0-9a-f]{6}$/i.test(agent?.tile) ? agent.tile : fallback;
 }
 
@@ -190,9 +191,9 @@ export function limitName(label) {
   return /^\d/.test(text) ? text : text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-// The windows that report a percentage, 5h first, then week, then the others in their order.
+// The windows that report a percentage, 5h first, then day, then week, then the others in their order.
 export function usageLimits(limits) {
-  const rank = (l) => (l.label === "5h" ? 0 : l.label === "week" ? 1 : 2);
+  const rank = (l) => ({ "5h": 0, day: 1, week: 2 })[l.label] ?? 3;
   return (Array.isArray(limits) ? limits : []).filter((l) => Number.isFinite(l?.percent))
     .map((l, i) => [l, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([l]) => l);
 }

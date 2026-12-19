@@ -324,3 +324,35 @@ test("planUsage lists each polled account with usage once, then the lead's own a
   assert.equal(JSON.stringify(shared.map(r => r.roles)), '[["devs","lead"]]');
   assert.equal(usage({ status: { ...lead, limits: null }, profiles: {} }).length, 0);
 });
+
+test("an Antigravity dev and its team badge show its weekly limit, effort and permission mode", () => {
+  const agyWeek = { label: "week", percent: 40, resets_at: 1893459600, group: "Gemini Models" };
+  const session = { engine: "agy", engine_name: "Antigravity", model: "model-a-low", model_label: "Model A (Low)",
+    effort: "low", mode: "yolo", limits: [agyWeek], account: { label: "user@example.org", dir: "/home/u/.gemini/antigravity-cli", default: true } };
+  const card = render("feed", 900, true, { opened: true, session })("claudex-dev-t2");
+  const text = labels(card);
+  for (const label of ["Model A (Low)", "effort: low", "Skip permissions", "week"]) assert.ok(text.includes(label), label);
+  const chip = card.find(el => el.attrs.tooltip?.startsWith("Weekly usage limit · 40% used"));
+  assert.ok(chip);
+  assert.ok(labels(render("feed", 400, true, { opened: true, session })("claudex-dev-t2")).includes("wk 40%"));
+  assert.ok(!text.includes("limits: n/a"));
+  const header = team(1200, true, { engines: ["agy"], agents: [...catalog.slice(0, 2), { key: "agy", name: "Antigravity", installed: true }],
+    profiles: { codex: { profile: codexProfile, account: "default" },
+      agy: { profile: { engine: "agy", account: session.account, limits: [agyWeek] }, account: "" } },
+    devRole: { agents: { codex: { account: "default", mode: "yolo" }, agy: { account: "", mode: "safe" } } } });
+  assert.match(badge(header, "Antigravity").attrs.tooltip,
+    /^Antigravity · Allowed for new devs\n[\s\S]*\nAccount: user@example.org \(default account\)\n[\s\S]*\nMode: Agent mode\n\nPlan usage\nWeek ▓{4}░{6} 40% used · resets .+\nPlenty left$/);
+  assert.ok(labels(header).includes("week"));
+  // A day window, when agy reports one, shows before the week in the tooltip and the side panel's Plan usage card.
+  const agyDay = { label: "day", percent: 80, resets_at: 1893459600 };
+  const profiles = { agy: { profile: { engine: "agy", account: session.account, limits: [agyWeek, agyDay] }, account: "" } };
+  const both = team(1200, true, { engines: ["agy"], agents: [...catalog.slice(0, 2), { key: "agy", name: "Antigravity", installed: true }],
+    profiles, devRole: { agents: { agy: { account: "", mode: "yolo" } } } });
+  assert.match(badge(both, "Antigravity").attrs.tooltip, /\nPlan usage\nDay ▓{8}░░ 80% used · resets .+\nWeek ▓{4}░{6} 40% used · resets .+\nGetting high$/);
+  for (const label of ["day", "week"]) assert.ok(labels(both).includes(label), label);
+  const rows = render("feed", 1200, true, { status: lead, profiles }).view.planUsage();
+  const agyRow = rows.find(r => r.engine === "agy");
+  assert.equal(agyRow.name, "Antigravity");
+  assert.equal(agyRow.limits.map(l => l.label).join(","), "day,week");
+  assert.equal(agyRow.roles.join("+"), "devs");
+});

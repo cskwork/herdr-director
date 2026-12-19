@@ -6,11 +6,12 @@
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
 //   answers their questions, reviews and integrates; it brings you only what is yours to decide.
-// · The DEVS (Codex or Claude) run in herdr-core terminals without a pane, driven by the lead with `claudex-dev`.
+// · The DEVS (Codex, Claude, Antigravity or another Herdr agent) run in herdr-core terminals without a pane, driven by the lead with `claudex-dev`.
 //   Pick one in Devs to watch its feed until you go back or it exits. You never need to talk to a dev.
 // · Each header shows its session (from `claudex-status`) in its engine's own words: Claude Code → effort,
 //   permission mode, context, cost, usage limits, skill; Codex → reasoning, access preset (approvals + sandbox),
-//   context, usage limits with reset times, tokens; plus the account and working folder. Settings (gear)
+//   context, usage limits with reset times, tokens; Antigravity (agy, devs only) → effort, permission mode, weekly
+//   limit; plus the account and working folder. Settings (gear)
 //   changes engines, models, effort and mode; the lead is restarted on its session (resume) to apply them; devs take
 //   them at their next start.
 //
@@ -107,12 +108,18 @@ const RESTART_WAIT = 60000;
 const restartQueued = "Restart queued. Waiting for the lead to be idle.";
 const outsideGit = "This folder is not a Git repository. Open a project folder or choose Start anyway.";
 const LOADER_MAX = 25000, LOADER_STALE = 6000;  // ms: the loader never covers the window longer / without a heartbeat
-const FULL_ENGINES = ["claude", "codex"];
+const LEAD_ENGINES = ["claude", "codex"];           // can lead; their accounts are folders
+const FULL_ENGINES = [...LEAD_ENGINES, "agy"];       // full dev support (agy: Antigravity CLI, one account)
+const ENGINE_ALIASES = { antigravity: "agy" };       // Herdr's catalog key → Claudex's engine key
 const validText = (value) => typeof value === "string" && Boolean(value.trim()) && !value.includes("\0");
 const validKey = (key) => validText(key) && key !== "claudex";
+const engineKey = (key) => (typeof key === "string" && Object.hasOwn(ENGINE_ALIASES, key) ? ENGINE_ALIASES[key] : key);
 const fullEngine = (key) => FULL_ENGINES.includes(key);
+const leadEngine = (key) => LEAD_ENGINES.includes(key);
+// Usage windows each engine reports, in display order: Codex and Antigravity are weekly (Antigravity may add a day).
+const limitLabels = (engine) => engine === "claude" ? ["5h", "week"] : engine === "agy" ? ["day", "week"] : ["week"];
 let programs = new Map(), refreshingAgents, nextAgentCheck = 0;
-const DEFAULT_MODELS = { claude: ["opus", "sonnet", "haiku"], codex: [] };
+const DEFAULT_MODELS = { claude: ["opus", "sonnet", "haiku"], codex: [] };  // agy: `agy models` (agyModels)
 const modDir = () => `${appHome()}/mods/claudex`;
 const toolPath = (name) => `${modDir()}/bin/${name}`;
 const leadTools = ["claudex-dev", "claudex-ticket", "claudex-restart-lead"];
@@ -272,10 +279,32 @@ function accountDefaults(cx, engine, account) {
       const result = JSON.parse(r.stdout);
       entry.model = concrete(result.model_label) || concrete(result.model);
       entry.effort = concrete(result.effort);
+      // Antigravity: one account and how it signed in (claudex-status shows only verified methods).
+      entry.auth = validText(result.auth) ? result.auth : "";
+      entry.accountLabel = validText(result.account?.label) ? result.account.label : "";
     } catch { entry.expires = Date.now() + 30000; }
     redraw();
   }, { owner: null });
   return entry;
+}
+// Antigravity's models ([{id, label}] from `claudex-status models`, which caches `agy models` a day). Never waits:
+// the first call returns what is known and redraws when the list arrives.
+let agyModelCache = null;
+function agyModels(cx) {
+  const now = Date.now();
+  if (agyModelCache?.expires > now || !cx) return agyModelCache?.list || [];
+  const entry = agyModelCache = { expires: now + 600000, list: agyModelCache?.list || [] };
+  cx.spawn(async () => {
+    try {
+      const r = await tool("claudex-status", ["models", "--engine", "agy", "--json"], 45000);
+      const list = r.code === 0 ? JSON.parse(r.stdout) : null;
+      if (!Array.isArray(list)) throw new Error();
+      entry.list = list.filter((m) => validText(m?.id)).map((m) => ({ id: m.id, label: validText(m.label) ? m.label : m.id }));
+      if (!entry.list.length) entry.expires = Date.now() + 60000;
+    } catch { entry.expires = Date.now() + 60000; }
+    redraw();
+  }, { owner: null });
+  return entry.list;
 }
 
 const progressWidth = 46;
@@ -576,7 +605,7 @@ export default class Claudex extends View {
     }
     const next = new Map(), agents = [];
     for (const entry of entries) {
-      const { key, name, run, installed, icon, tint, tile } = entry || {};
+      const { name, run, installed, icon, tint, tile } = entry || {}, key = engineKey(entry?.key);
       if (!validKey(key) || next.has(key) || !Array.isArray(run) || !validText(run[0])
           || !run.every((arg) => typeof arg === "string" && !arg.includes("\0"))) continue;
       if (!fullEngine(key) && FULL_ENGINES.some((e) => this.engineOffset(e, run, true))) continue;
@@ -631,7 +660,8 @@ export default class Claudex extends View {
   engineName(key, reported) {
     const configured = this.config?.engines ?? live.get(this.spaceId)?.engines;
     const name = Object.hasOwn(configured || {}, key) && configured[key]?.name;
-    return name || programs.get(key)?.name || reported || (key === "claude" ? "Claude" : key === "codex" ? "Codex" : key);
+    return name || programs.get(key)?.name || reported
+      || ({ __proto__: null, claude: "Claude", codex: "Codex", agy: "Antigravity" }[key] ?? key);
   }
   engineTint(t, key) { return engineTint(key, programs.get(key), t.accent); }
 
@@ -677,7 +707,7 @@ export default class Claudex extends View {
       throw new Error("Invalid commands or roles in config.json");
     for (const role of ["lead", "dev"]) {
       const r = project?.[role];
-      const valid = role === "lead" ? fullEngine : validKey;
+      const valid = role === "lead" ? leadEngine : validKey;
       if (config.roles && role in config.roles && !valid(config.roles[role])) throw new Error(`Invalid roles.${role} in config.json`);
       if (r !== undefined && (!object(r) || ("engine" in r && !valid(r.engine))
           || (role === "dev" && "engines" in r && (!Array.isArray(r.engines) || r.engines.some((key) => !validKey(key))))
@@ -727,6 +757,17 @@ export default class Claudex extends View {
     const def = snapshot.config.roles || {};
     const lead = { engine: def.lead || "claude", model: "", effort: "", mode: "yolo", account: "", ...saved.lead };
     const dev = { engine: def.dev || "codex", lead_as_dev: true, ...saved.dev };
+    // Herdr's `antigravity` key is the `agy` engine (claudex-dev reads it the same way); the canonical entry wins.
+    dev.engine = engineKey(dev.engine);
+    if (Array.isArray(dev.engines)) dev.engines = [...new Set(dev.engines.map(engineKey))];
+    if (object(dev.agents)) {
+      const agents = { ...dev.agents };
+      for (const [alias, key] of Object.entries(ENGINE_ALIASES)) {
+        if (Object.hasOwn(agents, alias) && !Object.hasOwn(agents, key)) agents[key] = agents[alias];
+        delete agents[alias];
+      }
+      dev.agents = agents;
+    }
     if (dev.multi_account != null) {
       const { enabled, ack_at } = dev.multi_account;
       dev.multi_account = typeof ack_at === "string" && ack_at.trim()
@@ -842,9 +883,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     snapshot.leadBase = this.withAccount(words, lead.engine, dir);
     snapshot.leadBase.argv = this.leadEngineFlags(lead, snapshot.leadBase.argv);
   }
-  models(engine) {
-    const list = this.config.models?.[engine] ?? DEFAULT_MODELS[engine] ?? [];
-    return ["", ...list.filter(Boolean)];
+  models(engine, cx, current = "") {
+    const list = this.config.models?.[engine] ?? (engine === "agy" ? agyModels(cx).map((m) => m.id) : DEFAULT_MODELS[engine]) ?? [];
+    const out = ["", ...list.filter(Boolean)];
+    // A saved model stays visible while Antigravity's list loads or after it changes.
+    return engine === "agy" && current && !out.includes(current) ? [...out, current] : out;
+  }
+  modelLabel(engine, model) {
+    if (engine !== "agy") return concrete(model);
+    return agyModels(null).find((m) => m.id === model)?.label || concrete(model);
   }
   // withAccount has removed the env prefix. Follow known launchers only in command position:
   // an opaque script can take "claude" or "codex" as data and owns its own permission flags.
@@ -873,8 +920,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       } else if (program === "npx" || program === "bunx") {
         while (["-y", "--yes", "--bun"].includes(argv[i])) i++;
         if (argv[i] === "--") i++;
-        const pkg = engine === "claude" ? "@anthropic-ai/claude-code" : "@openai/codex";
-        if (argv[i]?.startsWith("@")) return argv[i] === pkg || argv[i].startsWith(pkg + "@") ? i + 1 : 0;
+        const pkg = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex" }[engine];
+        if (argv[i]?.startsWith("@")) return pkg && (argv[i] === pkg || argv[i].startsWith(pkg + "@")) ? i + 1 : 0;
         if (argv[i]?.startsWith(engine + "@")) return i + 1;
       } else return 0;
     }
@@ -1205,7 +1252,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     try {
       const { argv: args } = this.withAccount(words(command), "claude", "");
       const unquoted = args.map((w) => w.replace(/^(['"])(.*)\1$/, "$2"));
-      if (FULL_ENGINES.some((engine) => this.engineOffset(engine, unquoted))) return true;
+      if (LEAD_ENGINES.some((engine) => this.engineOffset(engine, unquoted))) return true;
       if (!prepared) return false;
       // Reconstruct the old opaque wrapper invocation for comparison only. Never run these shell words.
       const { lead } = this.roles(), claude = lead.engine === "claude";
@@ -1815,7 +1862,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
   swapRoles(cx) {
-    if (!fullEngine(this.roles().dev.engine)) return;
+    if (!leadEngine(this.roles().dev.engine)) return;
     if (!this.swapArmed || Date.now() - this.swapArmed >= 4000) {
       const armed = this.swapArmed = Date.now();
       cx.timer.after(4000, cx => { if (this.swapArmed === armed) { this.swapArmed = 0; cx.notify(); } });
@@ -2222,6 +2269,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       { value: "yolo", label: "yolo", tip: "Adds known auto-approval flags when available" },
       { value: "safe", label: "safe", tip: "Adds no flags. The command may still allow automatic approval." },
     ];
+    if (engine === "agy") return [
+      { value: "yolo", label: "Skip permissions", tip: "--dangerously-skip-permissions: Antigravity approves every tool request" },
+      { value: "safe", label: "Agent mode", tip: "Antigravity's own agent mode (Auto by default: edits and safe commands run without asking)" },
+    ];
     return engine === "codex"
       ? [{ value: "yolo", label: "Full access", tip: "--dangerously-bypass-approvals-and-sandbox: no approvals, no sandbox" },
         { value: "safe", label: "Default approvals", tip: "Codex's approvals and sandbox from its own config" }]
@@ -2232,6 +2283,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return engine === "codex" ? { effort: "Reasoning", mode: "Approvals" } : { effort: "Effort", mode: "Permissions" };
   }
   efforts(engine) {
+    if (engine === "agy") return ["", "none", "low", "medium", "high", "xhigh", "max"];
     return engine === "codex" ? ["", "low", "medium", "high", "xhigh"] : ["", "low", "medium", "high", "xhigh", "max"];
   }
   // How the session asks before acting: Claude's permission mode, Codex's access preset; else the mode Claudex set.
@@ -2243,7 +2295,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return m ? { label: m.label, tip: m.tip, danger: st.mode === "yolo" } : null;
     }
     if (st.permission_mode) return claudePermission(st.permission_mode);
-    const m = this.modeChoices("claude").find((c) => c.value === st.mode);
+    const m = this.modeChoices(st.engine).find((c) => c.value === st.mode);
     return m ? { label: m.label, tip: m.tip, danger: st.mode === "yolo" } : null;
   }
   limitText(l) {
@@ -2334,7 +2386,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   swapButton(t, roles) {
-    const canSwap = fullEngine(roles?.dev.engine);
+    const canSwap = leadEngine(roles?.dev.engine);
     const armed = canSwap && this.swapArmed && Date.now() - this.swapArmed < 4000;
     const roleText = roles ? `${this.engineName(roles.lead.engine)} leads · ${this.engineName(roles.dev.engine)} devs\n` : "";
     const tip = canSwap ? "Swap the lead and dev settings and restart the lead."
@@ -2468,7 +2520,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   teamEngines(roles, devs = [], status = {}) {
     const { lead, dev } = roles, custom = this.config?.engines || {};
     const keys = Array.isArray(dev.engines) ? dev.engines
-      : dev.multi_account?.enabled === true ? FULL_ENGINES : dev.lead_as_dev !== false ? [lead.engine] : [];
+      : dev.multi_account?.enabled === true ? LEAD_ENGINES : dev.lead_as_dev !== false ? [lead.engine] : [];
     // Before Herdr's catalog loads, trust the saved list.
     const known = (key) => fullEngine(key) || !programs.size || programs.has(key) || Object.hasOwn(custom, key);
     const catalog = [...FULL_ENGINES, ...programs.keys(), ...Object.keys(custom)];
@@ -2541,7 +2593,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const setting = a.allowed ? this.teamAccount(a.key, roles) : "";
       const entry = !multi && a.allowed ? pub.profiles?.[a.key] : null;
       const prof = entry && entry.account === setting && entry.profile?.engine === a.key ? entry.profile : null;
-      const limits = (a.key === "codex" ? ["week"] : ["5h", "week"])
+      const limits = limitLabels(a.key)
         .map((label) => prof?.limits?.find((l) => l.label === label && Number.isFinite(l.percent))).filter(Boolean);
       // Basic agents outside roles() read their saved mode, as the dev cards do.
       const saved = this.stateFile?.projects?.[this.stateKey]?.dev;
@@ -2696,7 +2748,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     // compact limits. Each needs up to 48px for "wk 100%" plus the row gap.
     const gap = 6, compactWidth = 48 + gap;
     const room = width - 16 - (stacked ? 0 : 36);
-    const limits = (codex ? ["week"] : ["5h", "week"])
+    const limits = limitLabels(engine)
       .map((label) => st.limits?.find((l) => l.label === label && Number.isFinite(l.percent)))
       .filter(Boolean).slice(0, Math.max(0, Math.floor((room + gap) / compactWidth)));
     // Leave room for a readable identity before adding optional details.
@@ -2710,7 +2762,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .when(Boolean(model) && w >= 80, (el) => el.child(div().min_w(0).truncate().tooltip(model).child(model)))
       .when(fullEngine(engine) && Boolean(st.effort) && w >= 360, (el) => el.child(codex
         ? this.pill(t, `reasoning: ${st.effort}`, null, "Reasoning effort (model_reasoning_effort)")
-        : this.pill(t, `effort: ${st.effort}`, null, "Effort (/effort)")));
+        : this.pill(t, `effort: ${st.effort}`, null, engine === "agy" ? "Effort (--effort)" : "Effort (/effort)")));
     figures.when(Boolean(access) && w >= 240, (el) => el.child(this.pill(t, cut(access.label, 34), access.danger ? t.ansi1 : null, access.tip)))
       .when(pct != null && w >= 150, (el) => el.child(h_flex().flex_none().gap(4).items_center().tooltip(`Context: ${tok(ctx.used)} / ${tok(ctx.window)} tokens`)
         .child(this.meter(t, pct)).child(div().text_color(t.dim).child(`${Math.round(pct)}%`))))
@@ -2881,7 +2933,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   supportPill(t, key) {
     return fullEngine(key)
-      ? this.pill(t, "Full support", t.dim, "Model, effort, account, session status and usage")
+      ? this.pill(t, "Full support", t.dim, key === "agy" ? "Model, effort, permissions, session status and usage (one account)"
+        : "Model, effort, account, session status and usage")
       : this.pill(t, "Basic support", t.dim, "Activity only. No model, effort, detailed session status or usage.");
   }
   agentList(t, dev, stacked) {
@@ -2931,6 +2984,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(dev.engine === key ? this.pill(t, "Default", t.accent, "The default is always allowed.")
           : this.btn(t, `s-dev-default-${key}`, "Use by default",
             installed ? `Allow ${name} and use it by default` : "Not installed", makeDefault)));
+    if (key === "agy") return fullSettings(detail, "dev", agent, key);
     if (fullEngine(key)) return fullSettings(detail, "dev", agent, key).child(this.multiAccountSettings(t, dev));
     const hint = yolo_flags?.length ? `yolo adds ${yolo_flags.join(" ")}` : "no known auto-approve flag: set one in Command";
     return detail
@@ -3017,20 +3071,32 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const fullSettings = (panel, role, R, engine) => {
       const terms = this.termsFor(engine), efforts = this.efforts(engine);
       const account = role === "dev" && this.devAccountBlocked(engine, R.account, D) ? "" : R.account;
-      const defaults = accountDefaults(cx, engine, account);
-      return panel
-        .child(line("Model", this.models(engine).map((m) => choice(`s-${role}-m-${m || "def"}`,
-          concrete(m) || defaultChoice(defaults.model), R.model === m, () => { R.model = m; }))))
-        .child(note('Add models under "models" in data/claudex/config.json.'))
+      const defaults = accountDefaults(cx, engine, account), agy = engine === "agy";
+      const models = this.models(engine, cx, R.model);
+      panel
+        .child(line("Model", models.map((m) => choice(`s-${role}-m-${m || "def"}`,
+          this.modelLabel(engine, m) || defaultChoice(defaults.model), R.model === m, () => { R.model = m; },
+          agy && m ? m : null))))
+        .child(note(agy ? (this.config.models?.agy ? 'Models from "models" in data/claudex/config.json.'
+          : agyModels(null).length ? "Models from agy models (refreshed daily)." : "Loading agy models…")
+          : 'Add models under "models" in data/claudex/config.json.'))
         .child(line(terms.effort, efforts.map((e) => choice(`s-${role}-f-${e || "def"}`,
           e || defaultChoice(defaults.effort), R.effort === e, () => { R.effort = e; }))))
-        .child(modeLine(role, R, engine, terms.mode))
-        .child(line("Account", [this.accountSelect(t, role, R, engine)]));
+        .child(modeLine(role, R, engine, terms.mode));
+      // Antigravity signs in through the OS keyring, not a config folder: one account, nothing to choose.
+      if (!agy) return panel.child(line("Account", [this.accountSelect(t, role, R, engine)]));
+      return panel
+        .child(line("Account", [h_flex().h(24).min_w(0).items_center().gap(6)
+          .tooltip("Antigravity keeps its sign-in in the system keychain: devs use the account agy is signed in with.")
+          .child(div().min_w(0).truncate().child(defaults.accountLabel || "Signed-in account"))
+          .child(div().flex_none().text_color(t.dim).child("· one account"))]))
+        .when(Boolean(defaults.auth), (el) => el.child(line("Sign-in", [h_flex().h(24).items_center()
+          .child(div().min_w(0).truncate().child(defaults.auth))])));
     };
     const panel = title => v_flex().gap(8).p(12).min_w(0).rounded(8).border_1().border_color(t.border)
       .child(div().font_semibold().child(title));
     const leadPanel = fullSettings(panel("Lead (you talk to it)").when(wide, el => el.w(426).flex_none())
-      .child(line("Engine", FULL_ENGINES.map(e => choice(`s-lead-e-${e}`, this.engineName(e),
+      .child(line("Engine", LEAD_ENGINES.map(e => choice(`s-lead-e-${e}`, this.engineName(e),
         lead.engine === e, () => this.chooseEngine(lead, e))))), "lead", lead, lead.engine);
     const row = this.engines.find(e => e.key === this.selectedAgent);
     const devPanel = panel("Devs (driven by the lead)").when(wide, el => el.flex_1())

@@ -2114,3 +2114,67 @@ test("unknown kinds never reach the terminal or get acknowledged", async () => {
   for (const kind of ["future", "constructor", "__proto__", ["comment"]])
     assert.equal(await deliverEvent(kind), null);
 });
+
+test("Antigravity: the catalog alias is agy, with agy models, its efforts and modes, one account and its sign-in", async () => {
+  const h = host();
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: { engine: "codex", engines: ["codex", "antigravity"],
+    agents: { antigravity: { model: "model-a-low", mode: "safe" } } } } } });
+  h.engines = [
+    { key: "codex", name: "Codex", support: "full", installed: true, allowed: true, default: true },
+    { key: "agy", name: "Antigravity", support: "full", installed: true, allowed: true,
+      settings: { model: "model-a-low", effort: "", mode: "safe", account: "" } },
+  ];
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  const calls = [];
+  h.exec = (cmd, args) => {
+    if (cmd === "test") return { code: 0 };
+    calls.push(args.slice(1, 4));
+    if (args[1] === "models") return { code: 0, stdout: JSON.stringify([{ id: "model-a-high", label: "Model A (High)" },
+      { id: "model-a-low", label: "Model A (Low)" }]) };
+    return { code: 0, stdout: JSON.stringify({ model_label: "Model A (High)", effort: "high", auth: "Signed in with Google",
+      account: { dir: "/home/test/.gemini/antigravity-cli", label: "user@example.com", default: true } }) };
+  };
+  const render = () => { h.labels.length = 0; popup.render(h.cx); return h.labels; };
+  const click = id => h.clicks[id]({}, h.cx);
+  assert.deepEqual([...popup.draft.dev.engines], ["codex", "agy"]);
+  assert.equal(popup.draft.dev.agents.agy.model, "model-a-low");
+  render();
+  click("s-dev-agent-agy");
+  // The saved model shows (by id) while the list loads; nothing waits on agy.
+  assert.ok(render().includes("model-a-low"));
+  assert.ok(h.labels.includes("Loading agy models…"));
+  await h.drain();
+  const labels = render();
+  for (const label of ["Default (Model A (High))", "Model A (High)", "Model A (Low)", "Default (high)", "none", "max",
+    "user@example.com", "· one account", "Signed in with Google", "Models from agy models (refreshed daily)."])
+    assert.ok(labels.includes(label), label);
+  assert.ok(!labels.includes("model-a-low"));
+  assert.ok(!labels.some(l => l.startsWith("Multiple account devs")));
+  assert.equal(h.clicks["s-dev-account-trigger"], undefined);
+  assert.match(h.tips["s-dev-o-yolo"], /^Skip permissions · --dangerously-skip-permissions/);
+  assert.match(h.tips["s-dev-o-safe"], /^Agent mode · /);
+  assert.deepEqual(calls.filter(c => c[0] === "models").map(c => [...c]), [["models", "--engine", "agy"]]);
+  assert.equal(h.clicks["s-lead-e-agy"], undefined, "Antigravity cannot lead");
+  click("s-dev-m-model-a-high");
+  click("s-dev-f-none");
+  click("s-dev-o-yolo");
+  render();
+  click("s-save");
+  await h.drain();
+  assert.ok(h.closed, popup.error);
+  const dev = JSON.parse(h.files[state]).projects["/project"].dev;
+  assert.deepEqual(dev.agents.agy, { model: "model-a-high", effort: "none", mode: "yolo", account: "" });
+  assert.equal(dev.engine, "codex");
+});
+
+test("Herdr's antigravity launcher is published as the agy engine, once, with its own run", async () => {
+  const h = host();
+  h.agents = async () => [{ key: "antigravity", name: "Antigravity", run: ["mise", "x", "--", "agy"], installed: true },
+    { key: "agy", name: "Duplicate", run: ["agy"], installed: false }, { ...gemini }];
+  const { view } = await h.main();
+  const saved = JSON.parse(h.files[catalog]);
+  assert.deepEqual(saved.agents, [{ key: "agy", name: "Antigravity", run: ["agy"], installed: true }, gemini]);
+  assert.equal(view.engineName("agy"), "Antigravity");
+  assert.equal(terms.engineTint("agy", null, "#abcabc"), "#8AB4F8");
+});
