@@ -109,6 +109,11 @@ const restartQueued = "Restart queued. Waiting for the lead to be idle.";
 const outsideGit = "This folder is not a Git repository. Open a project folder or choose Start anyway.";
 const LOADER_MAX = 25000, LOADER_STALE = 6000;  // ms: the loader never covers the window longer / without a heartbeat
 const LEAD_ENGINES = ["claude", "codex"];           // can lead; their accounts are folders
+const INTEGRATIONS = [
+  { value: "ask", label: "Ask", tip: "The lead merges a dev's work only on your go." },
+  { value: "merge", label: "Merge", tip: "The lead merges reviewed work whose checks pass on its own. It never pushes." },
+  { value: "push", label: "Merge + push", tip: "The lead also pushes the branch after merging." },
+];
 const FULL_ENGINES = [...LEAD_ENGINES, "agy"];       // full dev support (agy: Antigravity CLI, one account)
 const ENGINE_ALIASES = { antigravity: "agy" };       // Herdr's catalog key → Claudex's engine key
 // Herdr catalog agents another engine replaces (Gemini CLI → Antigravity): hidden unless config.json's engines names them.
@@ -775,6 +780,7 @@ export default class Claudex extends View {
     const saved = snapshot.stateFile.projects?.[snapshot.stateKey] || {};
     const def = snapshot.config.roles || {};
     const lead = { engine: def.lead || "claude", model: "", effort: "", mode: "yolo", account: "", ...saved.lead };
+    if (!INTEGRATIONS.some(i => i.value === lead.integration)) lead.integration = "ask";
     const dev = { engine: def.dev || "codex", lead_as_dev: true, ...saved.dev };
     // Herdr's `antigravity` key is the `agy` engine (claudex-dev reads it the same way); the canonical entry wins.
     dev.engine = engineKey(dev.engine);
@@ -835,6 +841,8 @@ export default class Claudex extends View {
       const before = original[name], now = current[name], edit = roles[name];
       const next = { ...project[name] };
       const fields = name === "dev" ? ["engine"] : ["engine", "model", "effort", "account", "mode"];
+      // Integration stays with the project's lead when Swap exchanges the engines.
+      if (name === "lead" && this.part === "settings") fields.push("integration");
       const devSettings = name === "dev" && this.part === "settings";
       if (devSettings) fields.push("engines", "multi_account");
       for (const k of fields) {
@@ -2923,7 +2931,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(allow));
   }
 
-  // The settings popup: engines, models, effort, mode and account for the lead and the devs of this project.
+  // The settings popup for the lead and the devs of this project.
   // Header and footer stay put; the body scrolls, with the two role blocks side by side when the dialog is wide enough.
   chooseEngine(role, engine) {
     if (role.engine === engine) return;
@@ -3114,7 +3122,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(div().font_semibold().child(title));
     const leadPanel = fullSettings(panel("Lead (you talk to it)").when(wide, el => el.w(426).flex_none())
       .child(line("Engine", LEAD_ENGINES.map(e => choice(`s-lead-e-${e}`, this.engineName(e),
-        lead.engine === e, () => this.chooseEngine(lead, e))))), "lead", lead, lead.engine);
+        lead.engine === e, () => this.chooseEngine(lead, e))))), "lead", lead, lead.engine)
+      .child(line("Integration", INTEGRATIONS.map(({ value, label, tip }) =>
+        choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip)
+          .when(value === "push", el => el.text_color(t.ansi3).opacity(lead.integration === value ? 1 : 0.75)))))
+      .child(note(INTEGRATIONS.find(i => i.value === lead.integration).tip))
+      .child(note("The lead still asks for deletions, migrations, CI, dependencies, secrets and anything it doubts."));
     const row = this.engines.find(e => e.key === this.selectedAgent);
     const devPanel = panel("Devs (driven by the lead)").when(wide, el => el.flex_1())
       .child(note("Devs use these settings at their next start."))

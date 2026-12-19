@@ -1,7 +1,7 @@
 # Claudex
 
 Claudex turns a [Herdr](https://herdr.dev) tab into a small AI dev team. You talk to one lead agent.
-It hands the work to several dev agents that code in parallel, and nothing merges without your go.
+It hands the work to several dev agents that code in parallel. By default, the lead asks before merging.
 
 ![The Claudex tab on a demo project. Left: the Claude Code lead has started three devs and reports their status. Middle: the Dev Team header with Codex, Claude Code and Antigravity badges above four dev cards (Dev #1 to #4: working, waiting for the lead, idle in review) with model, permissions and usage. Right: the side panel with the changed files and the Plan usage card. The bar on top shows the version, Check for updates, Swap, Board, Side panel and the ⋯ menu.](preview.png)
 
@@ -13,16 +13,14 @@ It hands the work to several dev agents that code in parallel, and nothing merge
   Herdr knows) in its own Git worktree, so devs never edit your working files or each other's.
 - **You watch them live.** Numbered cards (Dev #1, Dev #2…) show what each dev is doing and how much of your plan
   it uses. Click one to see its terminal.
-- **The lead reviews before you decide.** It reads each diff, reruns the checks and answers the devs' questions.
-- **You stay in control.** The lead merges only when you say so and never pushes unless you ask.
+- **The lead reviews each change.** It reads each diff, reruns the checks and answers the devs' questions.
+- **You stay in control.** Choose per project whether the lead asks before merging, merges locally or also pushes.
 
 ## Who it's for
 
 Claudex is for people who already use Claude Code or Codex and want several agents on one project at once,
 without juggling terminals, branches and copy-paste between sessions. You keep the product decisions and
 the final say. The lead handles the technical back-and-forth with the devs.
-
-It is not a hands-off autopilot. You still review what the lead reports and approve each merge.
 
 ### What you need
 
@@ -161,6 +159,9 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
 ![Settings: on the left the lead block (engine Claude Code, model, effort, permissions and account); on the right the Devs block with Codex, Claude Code and Antigravity allowed, Codex as the default, and Antigravity's detail with its models from agy, effort, permissions, account and Google sign-in](docs/settings.png)
 
 - **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
+- **Lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
+  each merge. **Merge** lets the lead merge locally when checks pass, without pushing. **Merge + push** also
+  pushes the branch after merging. Click **Save** to apply the choice without restarting the lead.
 - **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
   Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
   account and shows its weekly limit). Other agents Herdr knows have **basic support** (mode and an optional
@@ -185,11 +186,13 @@ The **Plan usage** card at the bottom of the side panel lists every account in u
 
 - **Isolation.** Each dev works in `.claudex/worktrees/<slug>` on its own `claudex/<slug>` branch and commits
   only there. Your working files stay untouched until a merge.
-- **Review.** The lead reads every diff and reruns the checks itself before it reports to you.
-- **Your go.** The lead merges only when you approve, task by task, into the branch you had checked out when the
-  task started. It never pushes or deploys unless you ask.
-- **Escalation.** The lead answers technical questions itself and brings you only product choices, credentials,
-  destructive or outward-facing actions, budget and merges, batched in one message.
+- **Review.** The lead reads every diff and reruns the checks itself. Merges target the branch you had checked
+  out when the task started.
+- **Integration.** Choose **Ask** (default) to approve each merge, **Merge** to allow local merges of reviewed
+  work once checks pass, or **Merge + push** to allow pushing the branch as well. The lead still asks
+  for deletions, migrations, CI, dependencies, secrets and anything it doubts.
+- **Escalation.** The lead groups questions about product choices, credentials, budget and any destructive
+  or outward-facing actions you haven't authorized in one message. It never deploys unless you ask.
 - **Stopping work.** Pause, resume, force or close any ticket from the editor. Closing a ticket stops its dev.
 - **Permissions.** Agents start with auto-approval by default. Switch a role to **Ask first** in Settings to keep
   the tool's own prompts.

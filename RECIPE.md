@@ -3,7 +3,7 @@
 A Herdr tab where one coding agent leads and others work for it. The lead (Claude Code or Codex) runs in the left
 half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code, Codex,
 Antigravity or another agent Herdr knows, each in its own Git worktree), answers their questions, reviews and
-integrates on your go. The right half lists the project's devs live, with their state and usage, and shows a dev's
+asks before merging by default. The right half lists the project's devs live, with their state and usage, and shows a dev's
 own terminal when you click it. A side panel on the far right shows what changed in each worktree, the project's tickets and each
 account's plan usage. A thin
 bar on top shows the project, notices and controls.
@@ -137,6 +137,14 @@ releases newest first. Expand **Older releases** for versions before the install
 At 1040px wide or more, **Lead** and **Devs** sit side by side. In narrower dialogs Devs comes first.
 The lead can use Claude Code or Codex (not Antigravity). Opening Settings refreshes `agents.json` from Herdr's local
 `knownAgents()`. Both roles offer **Auto-approve** and **Ask first**. Hover for the engine's own terms.
+
+In **Lead**, **Integration** sits below Account. **Ask** (default) waits for your go before merging a dev's
+work. **Merge** lets the lead merge reviewed work locally when checks pass. **Merge + push** (dim `ansi3`)
+also pushes the branch after merging. Hover for each choice's description. The selected description appears
+below the choices, followed by "The lead still asks for deletions, migrations, CI, dependencies, secrets and
+anything it doubts." **Save** records `ask`, `merge` or `push` in `state.json` under
+`projects[<root>].lead.integration`. Missing or invalid values mean **Ask**. The lead reads the choice before
+each integration without restarting. **⇄ Swap** keeps it with the lead.
 
 In **Devs**, click an agent's name for its project settings. The list scrolls independently on the left
 and moves above the detail below 680px. Expand **Not installed** to see unavailable agents. Each row has

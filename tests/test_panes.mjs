@@ -1908,6 +1908,45 @@ test("basic command overrides survive selection, clear to the redacted placehold
   assert.ok(first.released && second.released);
 });
 
+test("Settings shows Ask for missing or invalid lead integration", async () => {
+  for (const integration of [undefined, "auto", ["push"], null]) {
+    const h = host();
+    h.files[state] = JSON.stringify({ projects: { "/project": { lead: { integration } } } });
+    const popup = h.init({ ...space, part: "settings" });
+    await h.drain();
+    popup.renderSettings({ accent: "blue" });
+    assert.equal(h.controls["s-lead-integration-ask"].border_color, "blue");
+    assert.ok(h.labels.includes("The lead merges a dev's work only on your go."));
+  }
+});
+
+test("Save changes only this project's integration and keeps the lead running", async () => {
+  const h = host();
+  const lead = { engine: "claude", model: "sonnet", effort: "high", mode: "safe", account: "/lead", extra: 7 };
+  const dev = { engine: "codex", engines: ["codex"], agents: { codex: { mode: "safe" } } };
+  const projects = { "/project": { lead, dev }, "/other": { lead: { integration: "push" } } };
+  h.files[state] = JSON.stringify({ projects });
+  const { view } = await h.main();
+  view.restartLead = () => assert.fail("Save restarted the lead");
+  for (const integration of ["merge", "push", "ask"]) {
+    const popup = h.init({ ...space, part: "settings" });
+    await h.drain();
+    popup.renderSettings({ accent: "blue" });
+    assert.equal(h.controls[`s-lead-integration-${lead.integration ?? "ask"}`].border_color, "blue");
+    h.clicks[`s-lead-integration-${integration}`]({}, h.cx);
+    h.now++;
+    h.clicks["s-save"]({}, h.cx);
+    await h.drain();
+    lead.integration = integration;
+    assert.deepEqual(JSON.parse(h.files[state]), { projects });
+    assert.equal(h.shared["claudex.restart"], undefined);
+    h.props = space;
+    h.tick(200);
+    await h.drain();
+    assert.equal(view.roles().lead.integration, integration);
+  }
+});
+
 test("agent edits merge by field, preserve unknowns and reject competing edits", async () => {
   const h = host();
   const save = codex => { h.files[state] = JSON.stringify({ projects: { "/project": { dev: {
@@ -1983,7 +2022,7 @@ test("an explicit allow list wins over multi-account, conflicts are rejected and
 
 test("Swap uses the active agent's settings and keeps the remaining agents and extensions", async () => {
   const h = host();
-  const lead = { engine: "claude", model: "sonnet", effort: "max", account: "/lead", mode: "safe" };
+  const lead = { engine: "claude", model: "sonnet", effort: "max", account: "/lead", mode: "safe", integration: "merge" };
   const codex = { model: "custom", effort: "high", account: "/dev", mode: "yolo" };
   const agents = { codex, claude: { model: "haiku", mode: "yolo", extra: 1 }, gemini: { command: "g", mode: "safe" } };
   h.files[state] = JSON.stringify({ projects: { "/project": { lead, dev: {
@@ -1996,7 +2035,7 @@ test("Swap uses the active agent's settings and keeps the remaining agents and e
   view.swapRoles(h.cx);
   await h.drain();
   const project = JSON.parse(h.files[state]).projects[space.folder];
-  assert.deepEqual(project.lead, { engine: "codex", ...codex });
+  assert.deepEqual(project.lead, { engine: "codex", ...codex, integration: "merge" });
   assert.equal(project.dev.engine, "claude");
   assert.deepEqual(project.dev.agents, { ...agents,
     claude: { model: "sonnet", effort: "max", account: "/lead", mode: "safe", extra: 1 } });
