@@ -53,11 +53,13 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      dev's live terminal. With the list shown, that bottom pane is shrunk to its minimum, 12px above the
      window's bottom edge, and holds a blank, silent shell.
 4. **Files column** (optional, far right, full height under the bar, minimum + 320px, pane `Claudex files`). A
-   32px header with two segments, **Files** and **`N | Tickets`** (open tickets), and a ⟳ refresh.
+   32px header with two segments, **Files** and **Tickets** followed by a small pill showing the open ticket
+   count, and a ⟳ refresh.
    - **Files**: a 26px line `Git <repo> · <branch>` (`Git` in the accent; a `worktree` tag off the main
-     checkout), one chip per worktree (`Main · <branch>`, then each branch without
-     its `claudex/` prefix) carrying small tags of the devs working there (6px dot, green `#4ade80` while
-     working), `Since <branch>` / `Uncommitted` for a dev worktree, `Changed` / `All`, a total line
+     checkout), one chip per worktree (main branch first, then each linked branch without its `claudex/`
+     prefix). Each dev has a 6px state dot before the branch name, green `#4ade80` while working. Hover over
+     the chip for the checkout path, branch, devs, tasks and open tickets. Below the chips are
+     `Since <branch>` / `Uncommitted` for a dev worktree, `Changed` / `All`, a total line
      (`12 files · +340 −25`), and the files: name, folder dim, `+n` in `ansi2`, `−n` in `ansi1`, and a status
      letter (M `ansi3`, A `ansi2`, D `ansi1`, R `ansi6`, U conflict in `ansi9`). Outside Git, a plain tree of the folder.
    - **Tickets**: `N open`, **Done** (include completed) and **+ New**; one row per ticket: `NOW` badge
@@ -109,8 +111,9 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Files** toggles the column (remembered per project). Closing the Files pane by hand also hides it.
   **Layout** recreates missing panes and resets the sizes. A large change in window width or height resets
   the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
-- **Files column**: click a worktree chip or a dev tag to show that worktree; click a file to open it in the
-  editor. Git is polled every 10 s and on folder changes; the ticket count every 2 s.
+- **Files column**: click a worktree chip to show that worktree. Files remembers the selection per folder
+  and checks it against the next successful Git worktree listing. Click a file to open it in the editor.
+  Git is polled every 10 s and on folder changes, the ticket count every 2 s.
 - **Editor**: Ctrl+S saves, Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, `Aa` = match case), Ctrl+G goes
   to `42` or `42:7`, Esc closes the bar. A file changed on disk reloads silently, or shows **Reload (discard my
   changes)** / **Overwrite with my version** when you have edits. Files over 1 MB and binary files are refused.

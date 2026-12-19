@@ -348,6 +348,81 @@ function files(exec) {
   return { part, opened, ...view };
 }
 
+test("Files puts the open count after Tickets and keeps loading, zero and error states", () => {
+  const { part, labels, tooltips, clicks } = files();
+  for (const [tickets, count] of [[{}, "…"], [{ open: [] }, "0"], [{ open: Array(19) }, "19"],
+    [{ error: "Board unavailable", open: [] }, "!"]]) {
+    labels.length = 0;
+    part.tickets = tickets;
+    part.render();
+    assert.deepEqual(labels.slice(0, 3), ["Files", "Tickets", count]);
+    if (tickets.error) assert.ok(tooltips.includes(tickets.error));
+  }
+  let selected;
+  part.switchTab = tickets => { selected = tickets; };
+  clicks.get("cxf-tickets")({});
+  assert.equal(selected, true);
+});
+
+test("worktree chips show a branch with state dots, keeping dev and ticket details on hover", () => {
+  const { part, labels, tooltips, loops, clicks } = files();
+  const path = "/repo/.claudex/worktrees/auth", task = "Refactor session handling into an auth service";
+  part.worktrees = [{ path: "/repo", branch: "main" }, { path, branch: "claudex/auth" }];
+  part.view.engineName = () => "Claude Code";
+  part.devs = () => [
+    { address: "t1", name: "cx-auth", cwd: path + "/src", status: { state: "working" },
+      labels: { "claudex.slug": "auth", "claudex.task": task, "claudex.engine": "claude" } },
+    { address: "t2", name: "cx-docs", foreground: { cwd: path }, status: "blocked" },
+  ];
+  part.tickets.open = [{ id: "T-6", dev: "auth", title: "Rotate refresh tokens" }];
+  part.selector({});
+  assert.deepEqual(labels, ["main", "auth"]);
+  assert.deepEqual(loops, ["opacity"]);
+  assert.ok(tooltips.some(tip => tip.includes("Main checkout") && tip.includes("/repo")));
+  const tip = tooltips.find(tip => tip.includes(path));
+  for (const text of ["claudex/auth", "cx-auth", "Claude Code", "working", task, "T-6", "Rotate refresh tokens", "cx-docs", "blocked"])
+    assert.ok(tip.includes(text), text);
+  let selected;
+  part.select = value => { selected = value; };
+  clicks.get("cxf-wt-" + path)({});
+  assert.equal(selected, path);
+});
+
+test("Files restores the saved worktree on startup, even after a failed initial Git lookup", async () => {
+  const root = "/private/tmp/acme-shop", path = root + "/.claudex/worktrees/auth-refactor";
+  const saved = JSON.stringify({ [root]: { sel: path, filter: "changed", base: "head" } });
+  const main = "worktree " + root + "\nbranch refs/heads/main\n\n";
+  const both = { code: 0, stdout: main + "worktree " + path + "\nbranch refs/heads/claudex/auth-refactor\n" };
+  let result = both;
+  const FilesPart = load("files", "FilesPart", {
+    ...git, exec: async () => result,
+    localStorage: { getItem: key => key === "claudex.files.view" ? saved : null },
+    TicketsPart: class { constructor(root) { this.root = root; } poll() {} },
+  });
+  const tasks = [], cx = { timer: { every() {} }, notify() {}, spawn(fn) { tasks.push(fn(cx)); } };
+  async function start() {
+    const part = new FilesPart({ folder: () => root, space: () => ({ id: "s" }), reviewState: () => ({}), onScreen: () => true });
+    part.watch = () => {};
+    part.measure = async root => ({ root });
+    part.init(cx);
+    await tasks.shift();
+    return part;
+  }
+  assert.equal((await start()).stats.root, path);
+  result = { code: 1, stderr: "Temporary Git failure" };
+  const part = await start();
+  assert.equal(part.error, result.stderr);
+  result = both;
+  part.refresh(cx);
+  await tasks.shift();
+  assert.equal(part.stats.root, path);
+  assert.equal(part.baseMode, "head");
+  result = { code: 0, stdout: main };
+  part.refresh(cx);
+  await tasks.shift();
+  assert.equal(part.stats.root, root, "a successful lookup still drops a removed worktree");
+});
+
 test("Git names colliding with Object.prototype remain ordinary files and directories", async () => {
   const names = ["__proto__", "constructor", "toString", "hasOwnProperty"];
   for (const name of names) {
@@ -387,6 +462,9 @@ test("Changed draws only visible rows, uses one font lookup, ignores deleted and
   const click = clicks.get("cxf-changed");
   click(list.key(0));
   click(list.key(17));
+  part.mainPath = null; // a failed Git lookup keeps the selection but invalidates the displayed rows
+  click(list.key(19));
+  part.mainPath = "/repo";
   part.sel = "/another";
   click(list.key(18));
   assert.deepEqual(opened, ["/repo/file17"]);

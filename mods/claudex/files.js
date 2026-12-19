@@ -1,5 +1,5 @@
 // The Files column of a Claudex tab (copy {space, folder, part: "files"}, pane "Claudex files"): the changed files
-// and their +/− lines of the main checkout or of a dev's worktree. Tags on each worktree chip show which dev works
+// and their +/− lines of the main checkout or of a dev's worktree. Dots on each worktree chip show which dev works
 // where (a dev's terminal cwd under a `git worktree list` path). Click a file to edit it in Claudex's editor.
 // Stats: the main checkout is measured against HEAD (the empty tree before the first commit); a dev worktree from
 // merge-base(HEAD, <main checkout branch>) by default (its commits plus its uncommitted work), or against HEAD.
@@ -26,7 +26,6 @@ const cut = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + "…" : s || "");
 const base = (p) => norm(p).split("/").pop() || p;
 const parent = (rel) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
 const termState = (t) => (typeof t?.status === "string" ? t.status : t?.status?.state) || null;
-const devLabel = (t) => t?.labels?.["claudex.task"] || t?.name || t?.address || "?";
 const thousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 const plural = (n, word) => `${thousands(n)} ${word}${n === 1 ? "" : "s"}`;
 // Theme colours by state, as VS Code does; folders take their most severe child's colour, faded.
@@ -183,7 +182,7 @@ export class FilesPart {
   }
   devSig() {
     return this.devs().map((d) => [d.address, d.name, d.labels?.["claudex.engine"], termState(d),
-      d.cwd || d.foreground?.cwd, devLabel(d)].join(":")).join("|");
+      d.cwd || d.foreground?.cwd, d.labels?.["claudex.slug"], d.labels?.["claudex.task"]].join(":")).join("|");
   }
 
   // ── Watch the selected worktree while Files is visible. ──
@@ -230,7 +229,8 @@ export class FilesPart {
           this.cancelWatch();
           // A failed worktree lookup shouldn't discard a draft for the known checkout.
           if (!this.tickets?.form) this.tickets = null;
-          this.stats = this.sel = null;
+          // Keep the saved selection until a successful lookup can validate it.
+          this.stats = null;
           this.error = wt.code === 0 ? "No worktree" : cut(wt.stderr.trim(), 200) || "git worktree list failed";
           return;
         }
@@ -384,27 +384,34 @@ export class FilesPart {
       .when(v.d > 0, (el) => el.child(div().text_color(t.ansi1).child(`−${thousands(v.d)}`)));
   }
 
-  devTag(t, d, path) {
+  devTag(t, d) {
     const st = termState(d), eng = d.labels?.["claudex.engine"];
-    return h_flex().id(`cxf-dev-${d.address}`).flex_none().max_w_full().gap(4).px(5).h(16).items_center().rounded(4).bg(t.hover)
-      .tooltip(`${d.name || d.address} · ${eng ? this.view.engineName(eng) : "dev"} · ${st || "no status"}`)
-      .on_click((_e, cx) => { cx.stop_propagation(); this.select(path, cx); })
-      .child(div().size(6).flex_none().rounded_full().bg(st === "working" ? "#4ade80" : st === "blocked" ? t.ansi3 : t.dim)
-        .when(st === "working", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 })))
-      .child(div().min_w(0).truncate().text_size(10.5).text_color(t.foreground).child(cut(devLabel(d), 24)));
+    const slug = d.labels?.["claudex.slug"] || d.name?.replace(/^cx-/, "");
+    const tickets = slug && !this.tickets?.error ? (this.tickets?.open || []).filter((ticket) => ticket.dev === slug) : [];
+    const task = d.labels?.["claudex.task"];
+    const lines = [`${d.name || d.address} · ${eng ? this.view.engineName(eng) : "dev"} · ${st || "no status"}`];
+    if (task && !tickets.some((ticket) => ticket.title === task)) lines.push(task);
+    for (const ticket of tickets) lines.push(`${ticket.id} · ${ticket.title}`);
+    const tip = lines.join("\n");
+    const dot = div().id(`cxf-dev-${d.address}`).size(6).flex_none().rounded_full().tooltip(tip)
+      .bg(st === "working" ? "#4ade80" : st === "blocked" ? t.ansi3 : t.dim)
+      .when(st === "working", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
+    return { dot, tip };
   }
 
   wtChip(t, w, devs) {
     const on = w.path === this.sel, isMain = w.path === this.mainPath;
-    const name = isMain ? `Main · ${w.branch || (w.head ? w.head.slice(0, 7) : "detached")}`
+    const name = isMain ? w.branch || w.head?.slice(0, 7) || "detached"
       : w.branch ? w.branch.replace(/^claudex\//, "") : base(w.path);
-    return h_flex().id(`cxf-wt-${w.path}`).flex_none().max_w_full().flex_wrap().gap(5).px(7).py(2).min_h(22).items_center().rounded(7)
+    const tags = devs.map((d) => this.devTag(t, d));
+    const tip = [isMain ? "Main checkout" : "", w.path, w.branch ? `Branch ${w.branch}` : w.detached ? "Detached HEAD" : "",
+      ...tags.map((tag) => tag.tip)].filter(Boolean).join("\n");
+    return h_flex().id(`cxf-wt-${w.path}`).flex_none().max_w_full().gap(5).px(7).h(22).items_center().rounded(7)
       .cursor_pointer().border_1().border_color(on ? t.accent : t.border).text_size(11.5).text_color(on ? t.foreground : t.dim)
-      .hover((s) => s.bg(t.hover))
-      .tooltip(`${w.path}${w.branch ? `\nBranch ${w.branch}` : w.detached ? "\nDetached HEAD" : ""}`)
+      .hover((s) => s.bg(t.hover)).tooltip(tip)
       .on_click((_e, cx) => this.select(w.path, cx))
-      .child(div().min_w(0).truncate().child(name))
-      .children(devs.map((d) => this.devTag(t, d, w.path)));
+      .children(tags.map((tag) => tag.dot))
+      .child(div().min_w(0).truncate().child(name));
   }
 
   selector(t) {
@@ -477,7 +484,7 @@ export class FilesPart {
         .map((row) => tree ? this.treeRow(t, row, font, S) : this.fileRow(t, row, font)))
         .w_full().h(Math.max(1, (this.viewportHeight || 0) / (s.zoom || 1))).flex_none()
         .on_item_click((key, cx) => {
-          if (root !== this.sel) return;
+          if (root !== this.sel || (!this.local && !this.mainPath)) return;
           if (key[0] === "f") this.open(key.slice(1));
           else if (key[0] === "d" && this.treeRoot === root) this.toggleFolder(key.slice(1), cx);
         }))
@@ -508,8 +515,9 @@ export class FilesPart {
     const count = this.tickets?.error ? "!" : this.tickets?.open?.length ?? "…";
     const header = h_flex().h(32).flex_none().px(8).gap(4).items_center().border_b_1().border_color(t.border)
       .child(this.seg(t, "cxf-files", "Files", !this.showTickets, "Browse files", (cx) => this.switchTab(false, cx)))
-      .child(this.seg(t, "cxf-tickets", `${count} | Tickets`, this.showTickets,
-        this.tickets?.error || "Open project tickets across all worktrees", (cx) => this.switchTab(true, cx)))
+      .child(this.seg(t, "cxf-tickets", "Tickets", this.showTickets,
+        this.tickets?.error || "Open project tickets across all worktrees", (cx) => this.switchTab(true, cx))
+        .gap(5).child(div().flex_none().text_size(10.5).px(5).rounded(5).border_1().border_color(t.dim).child(String(count))))
       .child(div().flex_1())
       .when(Boolean(this.loading), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("…")))
       .child(h_flex().id("cxf-refresh").flex_none().px(6).h(22).items_center().rounded(5).cursor_pointer().text_color(t.dim)
