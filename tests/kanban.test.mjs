@@ -138,7 +138,7 @@ function host() {
   };
   const TicketsPart = load("tickets", "TicketsPart", imports);
   const seg = load("files", "FilesPart.prototype.seg", imports);
-  const live = new Map([["cx-fix", { engine: "codex", state: "idle" }]]);
+  const live = new Map([["cx-fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
     labels, colors, scroll, tips, styles, widths, commands, clicks, storage, items: tickets,
     async open(root = "/repo") {

@@ -7,7 +7,6 @@ const OWNERS = [["lead", "Lead"], ["dev", "Dev"], ["user", "You"]];
 const STATUSES = ["backlog", "todo", "doing", "blocked", "review", "done", "canceled"];
 const closed = (status) => status === "done" || status === "canceled";
 const needsReason = (status) => status === "blocked" || status === "canceled";
-const ENGINE_TINT = { claude: "#D97757", codex: "#4E8DEB" };
 const POLL_MS = 2000;
 const DEV_START_MS = 2 * 60 * 1000;
 const WAIT_DEV = "Waiting for its dev to start";
@@ -193,9 +192,9 @@ function ownerLabel(t, { assignee, dev, status }, live) {
   const terminal = live.get(termName(dev));
   let activity = "(stopped)";
   if (terminal) {
-    const { engine, state } = terminal;
+    const { tint, state } = terminal;
     activity = state === "working" ? "working" : state === "blocked" || state === "waiting" ? "waiting" : "idle";
-    row.child(div().size(7).flex_none().rounded_full().bg(ENGINE_TINT[engine] || t.accent)
+    row.child(div().size(7).flex_none().rounded_full().bg(tint || t.accent)
       .when(state === "working", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 })));
   }
   return row.child(div().min_w(0).truncate().text_color(terminal ? t.foreground : t.dim).tooltip(dev).child(dev))
@@ -500,7 +499,7 @@ export class TicketsPart {
 
   card(t, ticket, live) {
     const { id, title, detail, dev, status, assignee } = ticket;
-    const tint = dev && ENGINE_TINT[live.get(termName(dev))?.engine];
+    const tint = dev && /^#[0-9a-f]{6}$/i.test(live.get(termName(dev))?.tint || "") && live.get(termName(dev)).tint;
     const badge = this.activityBadge(t, ticket, live);
     const card = v_flex().id(`cxt-card-${id}`).relative().overflow_hidden().flex_none().p(7).gap(4).rounded(6).border_1()
       .border_color(this.form?.ticket?.id === id ? t.accent : t.border).bg(tint ? tint + "14" : t.chrome)
