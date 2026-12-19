@@ -40,7 +40,7 @@ function host() {
       h.panes.push({ pane: "hl", tab: "tab", mod: "claudex", name: "🧑‍💼 Tech Lead Dev" },
         { pane: "hf", tab: "tab", mod: "claudex", name: "🧑‍💻 Dev Team" },
         { pane: "files", tab: "tab", mod: "claudex", name: "Claudex files" });
-      storage["claudex.layout"] = "claudex-6";
+      storage["claudex.layout"] = "claudex-7";
       storage["claudex.panes"] = JSON.stringify({
         lead: { tab: "tab", marker: "claudex-lead-1", pane: "p-lead", terminal: "t-lead", created: h.now },
         feed: { tab: "tab", marker: "claudex-feed-1", pane: "p-feed", terminal: "t-feed", created: h.now },

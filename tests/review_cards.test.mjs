@@ -87,7 +87,7 @@ function host() {
   h.feed = newView();
   h.feed.loadSettings = async () => {};
   h.feed.init({}, cx);
-  h.counts = () => devCounts(h.feed.devs(h.terms));
+  h.counts = () => devCounts(h.feed.devs(h.terms)).tip;
   return h;
 }
 
@@ -101,8 +101,9 @@ test("a live card takes precedence until exit, then only live teammates count", 
   assert.equal(h.shared.get("claudex.pick").terminal, "t1");
   dev.state = "exited";
   const labels = h.render();
-  for (const text of [ticket.id, ticket.title, ticket.dev, branch, "in review", "1 · 0 working · 1 waiting"])
+  for (const text of [ticket.id, ticket.title, branch, "in review", "1 · 1 waiting", "Needs lead"])
     assert.ok(labels.includes(text), text);
+  assert.ok(!labels.includes(ticket.dev));
   assert.equal(h.counts(), "1 dev · 0 working · 1 waiting");
   h.terms = [];
   assert.ok(!h.render().includes("No dev running."));

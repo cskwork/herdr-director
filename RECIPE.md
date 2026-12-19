@@ -4,8 +4,8 @@ A Herdr tab where one coding agent leads and others work for it. The lead (Claud
 left half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code or Codex,
 each in its own Git worktree), answers their questions, reviews and integrates on your go. The right half lists
 the project's devs live, with their state and usage, and shows a dev's own terminal when you click it. A Files
-column on the far right shows what changed in each worktree and the project's tickets. A thin bar on top holds the
-roles, the dev counts and the controls.
+column on the far right shows what changed in each worktree and the project's tickets. A thin bar on top shows the
+project, notices and controls.
 
 ![Claudex](preview.png)
 
@@ -13,42 +13,41 @@ roles, the dev counts and the controls.
 
 The tab has four regions; every pane is a copy of the `claudex` mod except the two terminals.
 
-1. **Bar** (full width, top; Herdr's minimum height + 46px). Left to right: `claudex.svg` at 16px, **Claudex**
-   13.5px semibold, `v0.1.0 · <commit>` 10.5px dim (`*` after the commit when the install had local changes;
-   hover: commit date and copy or link install), the project folder name 12px dim, `· Claude leads · Codex devs`
-   11.5px dim. Then a spacer, a notice when there is one (11.5px, max 380px, `ansi3` for information, `ansi1` for an
-   error; click to dismiss), `N devs · W working · B waiting` 11.5px dim, and buttons 24px high, 6px radius,
-   12px text: **Start lead** (only while the lead pane holds a bare shell), **⇄ Swap**, **Settings**, **Files**
-   (accent border while the column is shown), **Layout**. During setup the bar shows a loader with
+1. **Bar** (full width, top, Herdr's minimum height + 46px). Hover over the Claudex logo for the installed
+   version, commit, date and install mode. An asterisk marks local changes at installation. The project name
+   comes next, followed by any notice. Hover to read its details. The controls include **Start lead** for
+   a bare shell, **Update** in the accent color when available, **Settings**, **Files** with a filled background
+   while open, and **⋯** for **Layout** and **⇄ Swap**. Hover over Swap to see the current roles.
+   During setup the bar shows a loader with
    `claudex.svg` 40px, "Setting up Claudex…" 15px, a dim 12px phase and a 240×5px progress bar in the theme
    accent. Below 140px high it switches to a row with a 16px icon, "Claudex" 13px, the same phase and a
    120×5px progress bar. The phase reads "Starting…", "Creating panes…", "Sizing panes…" or "Balancing columns…".
    While the window is hidden it reads "Waiting for this window to be on screen to set up Claudex…".
-2. **Lead column** (left half). On top, the header pane named `🧑‍💼 Tech Lead Dev` (minimum + 72px), then the
-   lead's terminal. The header has one or two lines, 11.5px:
+2. **Lead column** (left half). On top, the header pane named `🧑‍💼 Tech Lead Dev` (minimum + 62px), then the
+   lead's terminal. The header uses up to 52px, with one or two lines aligned to the top.
    - line 1: engine badge (`Claude` on `#D97757` or `Codex` on `#4E8DEB`, ink `#101722`, 18px high, 11px
-     semibold), account pill (accent border; the account's email or folder name), **Lead**, `repo · branch` dim
+     semibold), account pill from 700px wide (always in the badge tooltip), **Lead**, `repo · branch` dim
      (a `worktree` tag in a linked worktree; hover: the path), and a ⚙ gear on the right that opens Settings;
    - line 2: a 7px state dot, the model name, `effort: high` (Claude) or `reasoning: high` (Codex) pill, the
      access pill (`Bypass permissions`, `Full access`… with an `ansi1` border when nothing is asked), a 46×6px
      context meter (`ansi2` up to 60%, `ansi3` to 85%, `ansi1` above) with its percent, the session cost
      (`$1.60`, Claude only), usage bars `5h` and `week` (Claude) or `week` (Codex): 38×7px tracks showing what is
-     left, colored on a green→red sweep, then the token total (Codex) or a `skill: <name>` pill (Claude, `ansi5`
-     tint, a spinning gear while working). Narrow headers drop the skill and tokens first, then the second
-     usage bar, then cost and usage, then effort.
-3. **Devs column** (right half, same width as the lead's, balanced in terminal columns). On top, the header pane
-   named `🧑‍💻 Dev Team`: a banner laid out like the lead's, for the dev role as Settings will start it (engine,
-   account, **Devs**, `N · W working · B waiting`, access, the account's last known week usage), with a red
-   `⚠ MULTI` badge and a `multi user` pill instead of the engine when multiple account devs are on. Below it,
-   either the dev list or one dev:
-   - **list**: one card per live dev of the project, newest first, as tall as the lead header, tinted with its
-     engine color at alpha `0x14`: a `DEV` badge (engine color, rounded), the task title (semibold), the state
-     (`working`, `waiting for the lead` in `ansi3`, or `idle`), the terminal name, `repo · branch`, the engine
-     badge and account. Click a live card to watch its terminal unless it already has its own pane.
+     left, then the token total (Codex) or a `skill: <name>` pill (Claude). Narrow banners prioritize usage
+     and show percentages used instead of bars. Limits stay dim below 70% usage and turn orange to red above.
+3. **Devs column** (right half, balanced with the lead in terminal columns). The `🧑‍💻 Dev Team` header
+   shows the default engine and account (in the badge tooltip below 320px), **Devs** and a live count.
+   The count highlights waiting devs first, then working devs. Hover for both counts. The second line
+   shows access and the account's last known weekly usage. Multiple accounts replace the engine and account
+   with a red `⚠ MULTI` badge and a `multi user` pill and hide account usage.
+   - **list** — Live devs appear newest first, with an engine tint and content up to 640px wide. The title
+     gets its own line. The next shows the state, worktree slug and any progress report. **Needs lead**
+     marks a blocked dev. Hover over the state for the engine and account. Basic agents show the engine
+     and mode, using the configured mode when the agent reports none. Full agents show session figures
+     below. Click a live card to watch its terminal unless it already has its own pane.
      Below the live cards, each ticket in review whose dev has exited keeps a compact card while a linked
-     worktree has `claudex/<slug>` checked out. It shows the ticket ID and title, `in review` in `ansi3`, the
-     dev slug and branch. Click it to open **Files** on that branch. Only live devs count in the banner and
-     bar. With no cards, the list shows "No dev running." and a hint to ask the lead.
+     worktree has `claudex/<slug>` checked out. It shows the ticket ID, title, `in review` and branch.
+     Click it to open **Files** on that branch. With no cards, the list shows "No dev running." and a hint
+     to ask the lead.
    - **one dev**: its card with a **← Devs** button, then the bottom pane (named `Claudex · <task>`) shows that
      dev's live terminal. With the list shown, that bottom pane is shrunk to its minimum, 12px above the
      window's bottom edge, and holds a blank, silent shell.
@@ -76,33 +75,37 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
        title. Its footer shows the owner dot, estimate, nonzero time spent, comment count and progress
        when available. Whole hours read `1h`, `2h`, and so on.
 
-**Settings** opens a dialog covering 90% of the window width and 86% of its height. At 1040px wide or more
-the dialog shows **Lead** and **Devs** side by side. In narrower dialogs Devs comes first. The lead can use
-Claude Code or Codex. Opening Settings refreshes `agents.json` from Herdr's local `knownAgents()`.
+**Settings** opens a dialog covering 90% of the window width up to 1100px and 86% of its height. The
+header shows the installed version and highlights the active tab in the accent color. **Changelog** lists
+releases newest first. Expand **Older releases** for versions before the installed one.
 
-In **Devs**, click an agent's name to see its settings for this project. The list scrolls independently
-on the left and moves above the detail below 680px. Each row has an icon, an **Allowed** checkbox and
-markers for **Default** and **basic** where applicable. Unavailable agents are dimmed and marked **not
-installed**. **Use by default** also allows the agent. To disallow it, choose another default first.
-The first save records the explicit list of allowed agents and copies the original default's settings
-to its entry in `dev.agents`.
+At 1040px wide or more, **Lead** and **Devs** sit side by side. In narrower dialogs Devs comes first.
+The lead can use Claude Code or Codex. Opening Settings refreshes `agents.json` from Herdr's local
+`knownAgents()`. Both roles offer **Auto-approve** and **Ask first**. Hover for the engine's own terms.
 
-- **Full** agents have their own Model, Effort/Reasoning, Permissions/Approvals and Account. Hover over a
-  disabled account choice for help. The **Allow multiple account devs** switch requires ticking
-  **I have read and understood** below the red warning.
-- **Basic** agents have a Mode and an optional Command. An empty field uses the configured or catalog
-  command. The hint shows which flags **yolo** adds or tells you when to supply your own. **safe** adds
-  no flags. A basic default disables **⇄ Swap**.
+In **Devs**, click an agent's name for its project settings. The list scrolls independently on the left
+and moves above the detail below 680px. Expand **Not installed** to see unavailable agents. Each row has
+an icon and an **Allowed** checkbox. **Use by default** also allows the agent. The **Default** pill marks
+the current choice. Choose another default before disallowing it. The first save records the explicit list
+of allowed agents and copies the original default's settings to its entry in `dev.agents`.
 
-The footer offers **Cancel**, **Save** and **Save and restart lead** (`ansi3`).
+- **Full support** includes Model, Effort/Reasoning, Permissions/Approvals and Account. Account selectors
+  are at most 360px wide. When a saved account is restricted, a note names it and explains the fallback.
+  Expand **Multiple account devs** below Account to read the warning. Tick **I have read and understood**
+  before enabling the switch.
+- **Basic support** offers Mode and an optional Command. An empty field uses the configured or catalog
+  command. The hint shows which flags **Auto-approve** (`yolo`) adds or when to supply your own. **Ask first**
+  (`safe`) adds no flags. A basic default disables **⇄ Swap**.
+
+The footer explains restart behavior beside **Cancel**, **Save** and **Save and restart lead** (`ansi3`).
 The **editor** is a 1100×760 window: the file, a
 status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and **Save  Ctrl+S** when edited.
 
 ## How it behaves
 
-- **Agent states**, for the lead dot and dev cards: working = the dot in the engine color
-  (`#D97757` Claude, `#4E8DEB` Codex) pulsing opacity 0.4 → 1 every 1.2 s; blocked = `waiting for the lead`
-  in `ansi3` (dot `ansi3`); idle and done = dim dot, `idle`. Headers refresh every 4 s from `claudex-status`.
+- **Agent states**, for the lead dot, dev cards and ticket rows: working = the dot in the engine color
+  (`#D97757` Claude, `#4E8DEB` Codex) pulsing opacity 0.4 → 1 every 1.2 s; blocked = an `ansi3` dot
+  with **Needs lead** on dev cards; idle and done = dim dot, `idle`. Headers refresh every 4 s from `claudex-status`.
 - **Opening**: palette → **Claudex**, or New tab → **Claudex**. One Claudex tab per space: opening it again
   selects the existing tab. In a remote space it shows "Claudex needs a local space. Remote spaces are not
   supported." The first open builds the layout (one pane action per 150 ms step) and focuses the lead.
@@ -111,13 +114,13 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   **Start lead** types the lead command back into that shell.
 - **Dev cards**: click a live one to show its terminal in the bottom-right pane; **← Devs**, picking another, or the
   dev exiting brings the list back. A dev already open in a pane of its own is not clickable.
-- **⇄ Swap**: first click turns it into `Click again: swap` (`ansi3`) for 4 s; the second click exchanges the
-  lead and dev roles (engine, account, model, effort, mode) and restarts the lead.
+- **⋯ → ⇄ Swap** changes to `Click again: swap` (`ansi3`) for 4 s. Closing the menu cancels confirmation.
+  A second click exchanges the lead and dev roles (engine, account, model, effort, mode) and restarts the lead.
 - **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
   1.5 s, resuming its conversation (`claude --resume` / `codex resume`) when the engine and account folder are
   unchanged, else starting a new one. Devs take new settings at their next start.
 - **Files** toggles the column (remembered per project). Closing the Files pane by hand also hides it.
-  **Layout** recreates missing panes and resets the sizes. A large change in window width or height resets
+  **⋯ → Layout** recreates missing panes and resets the sizes. A large change in window width or height resets
   the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
 - **Files column**: click a worktree chip to show that worktree. Files remembers the selection per folder
   and checks it against the next successful Git worktree listing. Click a file to open it in the editor.
@@ -202,13 +205,13 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   It waits for the active tab and a visible window (`window()?.visible` must not be `false`). Automatic sizing
   also waits for a complete, unzoomed layout and any build to finish. It checks GPUI's window viewport against
   its size when sizing began (the first measurement on a restored tab). A change of at least 120 px on either
-  axis triggers another pass after 600 ms without a change. The layout stamp in `localStorage` is `claudex-6`.
+  axis triggers another pass after 600 ms without a change. The layout stamp in `localStorage` is `claudex-7`.
   Changing the stamp in the mod reapplies the layout.
 - **After a core restart** (reboot, `hc server stop`, crash), Herdr relaunches the lead and feed terminals as
   plain shells and their argv loses Claudex's split marker. Claudex finds them again through the
   `claudex.marker` core label it writes on its own terminals, and starts the lead once in the restarted lead
-  shell. Panes made by a version without the label still show "Unverified panes" after a restart; close them,
-  or use **Layout** to create new ones.
+  shell. Panes made by a version without the label still show "Panes not verified" after a restart. Close them
+  or use **⋯ → Layout** to create new ones.
 - **Codex needs `--no-daemon` and the inline TUI** (`-c tui.alternate_screen="never"`) inside Herdr: Claudex adds
   both to every Codex it starts.
 - **Usage limits**: a Claude session not started by Claudex shows `limits: n/a` until restarted from Claudex.
@@ -222,7 +225,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   chosen engine and its header fills (model, access, context) within a few seconds.
 - `claudex-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
   pulsing dot; clicking it shows the dev's terminal; **← Devs** returns to the list.
-- **⇄ Swap** clicked twice within 4 s swaps the engines in the bar and restarts the lead.
+- **⋯ → ⇄ Swap** clicked twice within 4 s swaps the roles in the headers and restarts the lead.
 - Files lists a changed file with `+`/`−` counts; clicking it opens the editor; Ctrl+S saves it.
 - **+ New** in Tickets delivers `Claudex: the user added T-n: "…"` to the idle lead.
 - `python3 -m pytest -q tests` and `node --test tests/*.mjs` pass in the repository.

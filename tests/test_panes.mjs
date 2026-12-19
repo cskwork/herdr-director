@@ -68,7 +68,7 @@ function host() {
   const labels = h.labels = [], clicks = h.clicks = {}, tips = h.tips = {};
   function element(id) {
     const el = new Proxy({}, { get: (_, method) => (...args) => {
-      if (["checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h"].includes(method)) (controls[id] ??= {})[method] = args[0];
+      if (["checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h", "max_w", "border_color", "bg", "on_open_change", "on_size_change"].includes(method)) (controls[id] ??= {})[method] = args[0];
       if (method === "id") id = args[0];
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
@@ -81,7 +81,7 @@ function host() {
   const imports = {
     ...terms,
     svg: element, image: element, div: element, h_flex: element, v_flex: element,
-    ...Object.fromEntries(["Checkbox", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
+    ...Object.fromEntries(["Checkbox", "Popover", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
     InputState: { new: ({ placeholder, value }) => ({
       placeholder, value: () => value, on(event, handler) { this[event] = handler; },
       type(text) { value = text; this.change({}, cx); }, release() { this.released = true; },
@@ -319,6 +319,46 @@ test("split markers disambiguate concurrent splits, survive reload and never ado
 
 const oldLead = (cmd = "env -u CLAUDE_CONFIG_DIR claude --settings 'claudex-statusline'") =>
   ["bash", "-c", `cd '/project' || exit 1; ${cmd}; exec "\${SHELL:-bash}" -i`];
+
+test("restored tabs retry both pinned and legacy panes when terminal data arrives late", async () => {
+  for (const pinned of [true, false]) {
+    const h = host();
+    h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+    const lead = h.add("lead", engine, pinned ? ["bash", "-c", "launch", "marker"] : oldLead());
+    const feed = h.add("feed", shell, h.feedArgv);
+    h.panes.push({ tab: "tab", pane: "hl", mod: "claudex", name: "🧑‍💼 Tech Lead Dev" },
+      { tab: "tab", pane: "hf", mod: "claudex", name: "🧑‍💻 Dev Team" },
+      { tab: "tab", pane: "files", mod: "claudex", name: "Claudex files" });
+    h.storage["claudex.layout"] = "claudex-7";
+    if (pinned) h.storage["claudex.panes"] = JSON.stringify({
+      lead: { tab: "tab", pane: "lead", terminal: "t-lead", marker: "marker", created: h.now },
+      feed: { tab: "tab", pane: "feed", terminal: "t-feed", marker: null, created: h.now },
+    });
+    h.terms = [];
+    const view = h.init(space);
+    await h.drain();
+    h.tick(150);
+    assert.match(view.notice, /Unverified panes/);
+    if (pinned) {
+      view.renderBar({});
+      assert.ok(h.labels.includes("Panes not verified · ⋯ → Layout"));
+      assert.match(h.tips["claudex-notice"], /Wait for reconnection/);
+    }
+    h.terms.push(feed.term, { ...lead.term, created_ms: undefined });
+    h.now += 60000;
+    h.tick(1500);
+    assert.match(view.notice, /Unverified panes/);
+    assert.equal(view.leadOf(view.inTab()), undefined);
+    h.terms[1] = lead.term;
+    h.tick(1500);
+    assert.equal(view.notice, null);
+    h.tick(4000);
+    await h.drain();
+    assert.equal(view.live.batch.lead, lead.term.address);
+    assert.equal(view.feedOf(view.inTab()), feed.pane);
+    assert.ok(!h.calls.some(([cmd]) => cmd === "pane.split"));
+  }
+});
 
 test("Layout adopts one legacy lead and feed, then validates only their saved identities across reloads", async () => {
   const h = host();
@@ -921,6 +961,40 @@ test("a project label for the opening worktree keeps the lead's original subdire
   assert.ok(main.leadArgv()[2].includes("cd -- '" + original + "'"));
 });
 
+test("the bar keeps roles behind More, cancels Swap on dismissal and offers Layout", async () => {
+  const h = host();
+  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  h.files["/app/data/claudex/install.json"] = JSON.stringify({ version: "1.2.3", commit: "abcdef0", dirty: true });
+  const { view } = await h.main();
+  const render = () => {
+    h.labels.length = 0;
+    view.renderBar({ accent: "blue", selected: "filled" });
+    return h.labels;
+  };
+  assert.deepEqual(render(), ["Claudex", "project", "Settings", "Files", "⋯"]);
+  assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
+  assert.equal(h.controls["claudex-files"].bg, "filled");
+  const open = value => h.controls["claudex-actions"].on_open_change(value, h.cx);
+  open(true);
+  assert.ok(render().includes("⇄ Swap"));
+  assert.match(h.tips["claudex-swap"], /Claude leads · Codex devs/);
+  h.clicks["claudex-swap"]({}, h.cx);
+  assert.ok(render().includes("Click again: swap"));
+  open(false);
+  assert.ok(!render().includes("Layout"));
+  open(true);
+  assert.ok(render().includes("⇄ Swap"));
+  h.clicks["claudex-swap"]({}, h.cx);
+  h.now += 4000;
+  h.timers.filter(t => t.ms === 4000).at(-1).fn(h.cx);
+  assert.ok(render().includes("⇄ Swap"));
+  let repaired;
+  view.ensure = force => { repaired = force; };
+  h.clicks["claudex-layout"]({}, h.cx);
+  assert.equal(repaired, true);
+  assert.ok(!render().includes("Layout"));
+});
+
 async function updateHost() {
   const h = host();
   h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
@@ -946,8 +1020,8 @@ async function updateHost() {
   h.render = (copy = view) => {
     h.labels.length = 0;
     h.props = copy === view ? space : h.overlay.props;
-    if (copy === view) view.renderBar({});
-    else copy.renderSettings({});
+    if (copy === view) view.renderBar({ accent: "blue", ansi3: "yellow" });
+    else copy.renderSettings({ accent: "blue", ansi3: "yellow" });
     return [...h.labels];
   };
   h.click = id => h.clicks[id]({}, h.cx);
@@ -968,6 +1042,7 @@ test("only an available release shows Update, with new notes shared across hourl
   hidden();
   await h.poll(4000);
   assert.ok(h.render().includes("Update to v0.1.5"));
+  assert.equal(h.controls["claudex-update"].border_color, "blue");
   assert.match(h.tips["claudex-update"], /Newest change[\s\S]*Another change/);
   assert.doesNotMatch(h.tips["claudex-update"], /Old change/);
   await h.poll(4000);
@@ -1034,11 +1109,14 @@ test("Changelog keeps the draft, marks releases newest first and shares busy and
   await h.poll(4000);
   const popup = await h.settings();
   assert.ok(h.render(popup).includes("Save and restart lead"));
+  assert.equal(h.controls["s-settings"].border_color, "blue");
+  assert.ok(h.labels.includes("v0.1.3"));
   h.click("s-lead-e-codex");
   h.click("s-changelog");
   await h.drain();
   const labels = h.render(popup);
   assert.ok(!labels.includes("Save"));
+  assert.equal(h.controls["s-changelog"].border_color, "blue");
   assert.deepEqual(labels.slice(labels.indexOf("v0.1.5")), [
     "v0.1.5", "2026-12-21", "new", "• Newest change",
     "v0.1.4", "2026-12-20", "new", "• Another change",
@@ -1070,6 +1148,12 @@ test("Changelog can load the installed notes without an available update", async
   assert.ok(labels.includes("installed"));
   assert.ok(!labels.includes("new"));
   assert.ok(!labels.some(label => label.startsWith("Update to")));
+  assert.ok(labels.includes("Older releases (2) ▸"));
+  assert.ok(!labels.includes("• Old change"));
+  h.click("s-older");
+  assert.ok(h.render(popup).includes("• Old change"));
+  h.click("s-older");
+  assert.ok(!h.render(popup).includes("• Old change"));
   assert.deepEqual(h.updates, ["check", "changelog"]);
 });
 
@@ -1139,7 +1223,19 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   const render = () => { h.labels.length = 0; popup.renderSettings({}); };
   render();
   assert.equal(h.labels.filter(x => x === "Account").length, 2);
-  assert.ok(h.labels.includes("not installed") && h.labels.includes("basic") && h.labels.includes("full"));
+  assert.ok(h.labels.includes("Not installed (1) ▸"));
+  assert.ok(h.labels.includes("Basic support") && h.labels.includes("Full support"));
+  assert.ok(!h.labels.includes("OpenCode"));
+  assert.equal(h.clicks["s-dev-agent-opencode"], undefined);
+  assert.equal(h.labels.filter(label => label === "Auto-approve").length, 2);
+  assert.equal(h.labels.filter(label => label === "Ask first").length, 2);
+  assert.match(h.tips["s-lead-o-yolo"], /Bypass permissions/);
+  assert.match(h.tips["s-dev-o-safe"], /Default approvals/);
+  assert.equal(h.controls["s-dev-default-codex"], undefined);
+  assert.ok(h.labels.includes("Default"));
+  h.clicks["s-dev-missing"]({}, h.cx);
+  render();
+  assert.ok(h.labels.includes("OpenCode"));
   assert.equal(h.controls["s-dev-allow-claude"].checked, false);
   assert.equal(h.controls["s-dev-allow-codex"].disabled, true);
   assert.equal(h.clicks["s-lead-e-gemini"], undefined);
@@ -1152,6 +1248,9 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   render();
   assert.equal(popup.draft.dev.engine, "codex");
   assert.ok(h.labels.includes("no known auto-approve flag: set one in Command"));
+  assert.match(h.tips["s-dev-o-yolo"], /yolo/);
+  assert.match(h.tips["s-dev-o-safe"], /safe/);
+  assert.ok(!h.labels.some(label => label.includes("Multiple account devs")));
   h.clicks["s-dev-default-gemini"]({}, h.cx);
   render();
   assert.equal(h.controls["s-dev-allow-gemini"].checked, true);
@@ -1179,7 +1278,10 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   });
   const { view } = await h.main();
   view.renderBar({});
-  assert.ok(h.labels.includes("· Codex leads · Gemini devs"));
+  assert.ok(!h.labels.some(label => label.includes("Codex leads")));
+  h.controls["claudex-actions"].on_open_change(true, h.cx);
+  view.renderBar({});
+  assert.match(h.tips["claudex-swap"], /Codex leads · Gemini devs/);
   assert.match(h.tips["claudex-swap"], /Only Claude Code or Codex/);
   assert.equal(h.clicks["claudex-swap"], undefined);
   view.swapRoles(h.cx);
@@ -1189,6 +1291,33 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   files.sub.devTag({}, { address: "t5", labels: { "claudex.engine": "gemini" } }, "/project");
   assert.match(h.tips["cxf-dev-t5"], /Gemini/);
   await h.drain();
+});
+
+test("restricted dev accounts stay saved and become available when the multi-account switch is enabled", async () => {
+  const h = host();
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: {
+    engine: "codex", agents: { codex: { account: "/extra" } },
+  } } } });
+  h.files["/app/data/claudex/install.json"] = JSON.stringify({ version: "1.0.0" });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.accounts = { codex: [{ dir: "/default", label: "Main", default: true }, { dir: "/extra", label: "devs@example.com" }] };
+  const render = () => { h.labels.length = 0; popup.renderSettings({}); return h.labels.join("\n"); };
+  const click = id => h.clicks[id]({}, h.cx);
+  assert.match(render(), /Main \(default\)[\s\S]*Saved account devs@example.com needs Multiple account devs. Using the default./);
+  assert.ok(h.labels.includes("v1.0.0"));
+  assert.ok(h.labels.includes("Multiple account devs (not recommended) ▸"));
+  assert.ok(!h.labels.includes("I have read and understood"));
+  assert.equal(popup.draft.dev.agents.codex.account, "/extra");
+  click("s-dev-multi");
+  assert.match(render(), /I have read and understood/);
+  h.controls["s-dev-multi-ack"].on_change(true, h.cx);
+  render();
+  h.controls["s-dev-multi-allow"].on_change(true, h.cx);
+  click("s-dev-multi");
+  assert.doesNotMatch(render(), /Saved account|I have read and understood/);
+  assert.ok(h.labels.includes("devs@example.com"));
+  assert.ok(h.labels.includes("Multiple account devs · On (not recommended) ▸"));
 });
 
 test("full agents retain separate choices and enforce the account gate in both the picker and its callbacks", async () => {
@@ -1207,15 +1336,18 @@ test("full agents retain separate choices and enforce the account gate in both t
   popup.accounts = { claude: accounts };
   const render = () => popup.renderSettings({});
   const click = id => h.clicks[id]({}, h.cx);
-  popup.sw = 1120;
   render();
-  assert.equal(h.controls["s-dev-list"].max_h, 268);
+  const resize = (width, height) => h.controls["claudex-settings"].on_size_change({ width, height }, h.cx);
+  resize(1100, 900);
+  render();
+  assert.equal(h.controls["s-dev-list"].max_h, 680);
+  for (const role of ["lead", "dev"]) assert.equal(h.controls[`s-${role}-account-field`].max_w, 360);
   click("s-dev-m-small");
   click("s-dev-f-xhigh");
   click("s-dev-agent-claude");
-  popup.sw = 540;
+  resize(540, 500);
   render();
-  assert.equal(h.controls["s-dev-list"].max_h, 112);
+  assert.equal(h.controls["s-dev-list"].max_h, 150);
   assert.equal(popup.draft.dev.agents.claude.model, "haiku");
   h.controls["s-dev-allowed"].on_change(true, h.cx);
   click("s-dev-m-sonnet");
@@ -1233,6 +1365,9 @@ test("full agents retain separate choices and enforce the account gate in both t
   assert.equal(popup.draft.dev.agents.claude.account, "");
   click("s-dev-account-1");
   assert.equal(popup.draft.dev.agents.claude.account, "/lead");
+  assert.equal(h.controls["s-dev-multi-allow"], undefined);
+  click("s-dev-multi");
+  render();
   assert.equal(h.controls["s-dev-multi-allow"].disabled, true);
   h.controls["s-dev-multi-ack"].on_change(true, h.cx);
   render();
@@ -1347,7 +1482,7 @@ test("the first save records the CLI's inherited default and effective legacy pe
       agents: { gemini: { mode: "yolo", command: "" } } }, extra: 7 });
   h.labels.length = 0;
   popup.devBanner({}, { address: "t5", status: "working" }, { engine: "other", engine_name: "Other CLI", mode: "yolo" });
-  assert.ok(h.labels.includes("Other CLI"));
+  assert.ok(h.labels.includes("Other CLI · yolo"));
   assert.ok(!h.labels.includes("Bypass permissions") && !h.labels.includes("default model"));
 });
 

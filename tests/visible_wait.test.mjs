@@ -32,7 +32,7 @@ function host() {
     View: class {}, checking: () => false, props: () => ({ space: "s", folder: "/project" }),
     spaces: () => [{ id: "s", active: true, tabs: [tab] }], window: () => win,
     panes: () => panes, terminals: () => terms, Date: { now: () => now },
-    theme: () => ({}), div: element, h_flex: element, v_flex: element, image: element,
+    theme: () => ({}), div: element, h_flex: element, v_flex: element, image: element, Popover: { new: element },
     shared() {}, localStorage: { getItem() {}, setItem() {} },
     run(cmd, args) { calls.push([cmd, args]); },
   });
@@ -74,7 +74,7 @@ test("waiting also covers a partial tab without a lead, but leaves an existing l
   h.panes.push({ tab: "tab", pane: "lead", terminal: "t1" });
   h.terms.push({ address: "t1", state: "live", created_ms: 1, argv: ["lead-marker"] });
   h.view.owned.lead = { tab: "tab", marker: "lead-marker" };
-  assert.ok(h.render().includes("Layout"));
+  assert.ok(h.render().includes("⋯"));
   h.win.visible = true;
   h.tick();
   assert.ok(!h.view.building);
@@ -105,7 +105,7 @@ test("hiding the window after a stalled split does not cover Layout again", () =
   const h = host();
   h.win.visible = true;
   for (let i = 0; i < 180; i++) h.tick(); // No terminal appears before the loader expires.
-  assert.ok(h.render().includes("Layout"));
+  assert.ok(h.render().includes("⋯"));
   h.win.visible = false;
-  assert.ok(h.render().includes("Layout"));
+  assert.ok(h.render().includes("⋯"));
 });
