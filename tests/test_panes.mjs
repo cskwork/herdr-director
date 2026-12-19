@@ -2193,3 +2193,45 @@ test("Herdr's antigravity launcher is published as the agy engine, once, with it
   assert.equal(view.engineName("agy"), "Antigravity");
   assert.equal(terms.engineTint("agy", null, "#abcabc"), "#8AB4F8");
 });
+
+test("Antigravity model list settles on failure, empty output and timeout instead of staying on Loading", async () => {
+  const runCase = async (reply) => {
+    const h = host();
+    h.files[state] = JSON.stringify({ projects: { "/project": { dev: { engine: "agy", engines: ["agy"] } } } });
+    h.engines = [{ key: "agy", name: "Antigravity", support: "full", installed: true, allowed: true, default: true,
+      settings: { model: "", effort: "", mode: "safe", account: "" } }];
+    const popup = h.init({ ...space, part: "settings" });
+    await h.drain();
+    h.exec = (_cmd, args) => args[1] === "models" ? reply() : { code: 1, stdout: "" };
+    const render = () => { h.labels.length = 0; popup.render(h.cx); return [...h.labels]; };
+    assert.ok(render().includes("Loading agy models…"));
+    await h.drain();
+    return render();
+  };
+  const failed = await runCase(() => ({ code: 1, stdout: "" }));
+  assert.ok(failed.includes("Could not load agy models."));
+  assert.ok(!failed.includes("Loading agy models…"));
+  const badJson = await runCase(() => ({ code: 0, stdout: "not json" }));
+  assert.ok(badJson.includes("Could not load agy models."));
+  assert.ok(!badJson.includes("Loading agy models…"));
+  const rejected = await runCase(() => { throw new Error("timeout"); });
+  assert.ok(rejected.includes("Could not load agy models."));
+  assert.ok(!rejected.includes("Loading agy models…"));
+  const empty = await runCase(() => ({ code: 0, stdout: "[]" }));
+  assert.ok(empty.includes("No models returned by agy models."));
+  assert.ok(!empty.includes("Loading agy models…"));
+});
+
+test("UiTest harness forwards cx to Claudex.render so Settings spawns defaults and agy models", () => {
+  const uitest = readFileSync(new URL("../scripts/ui-sandbox-lib/uitest/main.js", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "").replace("export default class", "class");
+  const seen = [];
+  class Claudex { render(cx) { seen.push(cx); return "rendered"; } }
+  const UiTest = vm.runInNewContext(`${uitest}\nUiTest;`, { Claudex, div: () => "blank" });
+  const view = Object.create(UiTest.prototype);
+  const cx = { spawn() {} };
+  assert.equal(view.render(cx), "rendered");
+  assert.equal(seen[0], cx);
+  view.opener = true;
+  assert.equal(view.render(cx), "blank");
+});

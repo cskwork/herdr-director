@@ -296,15 +296,25 @@ let agyModelCache = null;
 function agyModels(cx) {
   const now = Date.now();
   if (agyModelCache?.expires > now || !cx) return agyModelCache?.list || [];
-  const entry = agyModelCache = { expires: now + 600000, list: agyModelCache?.list || [] };
+  const list = agyModelCache?.list || [];
+  const entry = agyModelCache = { expires: now + 600000, list, status: list.length ? "ready" : "loading" };
   cx.spawn(async () => {
     try {
       const r = await tool("claudex-status", ["models", "--engine", "agy", "--json"], 45000);
-      const list = r.code === 0 ? JSON.parse(r.stdout) : null;
-      if (!Array.isArray(list)) throw new Error();
-      entry.list = list.filter((m) => validText(m?.id)).map((m) => ({ id: m.id, label: validText(m.label) ? m.label : m.id }));
-      if (!entry.list.length) entry.expires = Date.now() + 60000;
-    } catch { entry.expires = Date.now() + 60000; }
+      const parsed = r.code === 0 ? JSON.parse(r.stdout) : null;
+      if (!Array.isArray(parsed)) throw new Error();
+      const models = parsed.filter((m) => validText(m?.id)).map((m) => ({ id: m.id, label: validText(m.label) ? m.label : m.id }));
+      if (models.length) {
+        entry.list = models;
+        entry.status = "ready";
+      } else {
+        entry.status = entry.list.length ? "ready" : "empty";
+        entry.expires = Date.now() + 60000;
+      }
+    } catch {
+      entry.status = entry.list.length ? "ready" : "error";
+      entry.expires = Date.now() + 60000;
+    }
     redraw();
   }, { owner: null });
   return entry.list;
@@ -3094,7 +3104,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           this.modelLabel(engine, m) || defaultChoice(defaults.model), R.model === m, () => { R.model = m; },
           agy && m ? m : null))))
         .child(note(agy ? (this.config.models?.agy ? 'Models from "models" in data/claudex/config.json.'
-          : agyModels(null).length ? "Models from agy models (refreshed daily)." : "Loading agy models…")
+          : agyModels(null).length ? "Models from agy models (refreshed daily)."
+          : agyModelCache?.status === "error" ? "Could not load agy models."
+          : agyModelCache?.status === "empty" ? "No models returned by agy models."
+          : "Loading agy models…")
           : 'Add models under "models" in data/claudex/config.json.'))
         .child(line(terms.effort, efforts.map((e) => choice(`s-${role}-f-${e || "def"}`,
           e || defaultChoice(defaults.effort), R.effort === e, () => { R.effort = e; }))))

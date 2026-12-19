@@ -87,7 +87,7 @@ export default class UiTest extends Claudex {
     }
   }
 
-  render() {
-    return this.opener ? div() : super.render();
+  render(cx) {
+    return this.opener ? div() : super.render(cx);
   }
 }
