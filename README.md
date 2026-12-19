@@ -90,8 +90,8 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 
 ### The Claudex tab
 
-- **Bar**, across the top: the Claudex logo and version, with **Update to v…** beside it when a new version
-  is out, then the project name and notices, and **Start lead** when the lead is not running. On the right:
+- **Bar**, across the top: the Claudex logo and version, with a quiet **Check for updates** beside it that
+  becomes **Update to v…** when a new version is out, then the project name and notices, and **Start lead** when the lead is not running. On the right:
   **⇄ Swap** to exchange the lead and dev roles, **Board** with the open ticket count, **Files**, and **⋯**
   for **Settings** and **Layout** (rebuild the panes).
 - **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
@@ -111,7 +111,9 @@ Git repository, the bar, devs, Files and Settings switch to that repository.
 The lead opens a ticket for each change. You can add your own with **+ New** in **Files → Tickets** or on the Board.
 New tickets go to a **Dev** by default. You can also assign them to the **Lead** or to **You**.
 
-**Board** opens a Kanban in its own Herdr tab, with one column per status:
+**Board** opens **Claudex Board** in its own Herdr tab. Switch between **Board** (Kanban, one column per status)
+and **List** (compact rows under collapsible status headings). Each project remembers your choice, and both views
+share the filters, **Show done** and the editor. The statuses are:
 
 | Status | Meaning |
 | --- | --- |
