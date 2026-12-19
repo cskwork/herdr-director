@@ -243,8 +243,8 @@ const ACCOUNT_ENV = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" }; // how
 const IDLE = [
   "trap : INT TERM HUP QUIT TSTP; stty -echo 2>/dev/null",
   "printf '\\033[?25l'; while :; do sleep 3600 & wait $!; done",
-].join("\n");
-const FEED_ARGV = ["bash", "-c", IDLE];
+];
+const FEED_ARGV = ["bash", "-c", IDLE.join("\n")];
 
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
 const tilde = (p) => (p?.startsWith("~/") ? `${home()}${p.slice(1)}` : p);
@@ -573,7 +573,10 @@ export default class Claudex extends View {
       if (!broken && this.notice === unverified) { this.notice = null; cx.notify(); }
       if (broken && Date.now() - (this.builtAt || 0) > 5000) { this.builtAt = Date.now(); this.ensure(false, cx); }
       this.labelPanes(cx, t);
-      if (!broken) this.recoverLead(cx);
+      if (!broken) {
+        this.recoverLead(cx);
+        this.recoverFeed(cx);
+      }
     });
     // Respond to picks promptly. Only scan the terminals once a second when the feed is settled.
     cx.timer.every(150, (cx) => {
@@ -1174,7 +1177,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       run("tab.select", { id: other.tab });
     else {
       const from = this.launcherFrom, folder = from?.cwd && (!from.space || from.space === sp.id) ? from.cwd : norm(sp.folder);
-      run("tab.new", { space: sp.id, mod: MOD, name: TAB_NAME, props: { space: sp.id, folder } });
+      // Herdr keys localStorage by serialized props. Match the key order it restores after a reboot.
+      run("tab.new", { space: sp.id, mod: MOD, name: TAB_NAME, props: { folder, space: sp.id } });
     }
     if (current()) run("tab.close", { id: id.tab });
   }
@@ -1311,15 +1315,21 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (p.tab !== this.live.bar.tab || !p.terminal || p.mod) continue;
       const t = all.find((t) => t.address === p.terminal);
       if (!t || (localTerminal(t) && !Number.isFinite(t.created_ms))) { incomplete = true; continue; }
-      if (!localTerminal(t)) continue;
+      if (!localTerminal(t) || t.labels?.[ROLE] === "dev") continue;
       const argv = Array.isArray(t.argv) ? t.argv : [];
       if (Object.values(this.owned).some((id) => id?.pane === p.pane || id?.terminal === p.terminal
         || (id?.marker && argv.includes(id.marker)))) continue;
+      // A restored tab can have a fresh store. Count labelled and legacy matches together,
+      // keeping the label even if the feed would also match by name.
+      const marker = t.labels?.[MARKER];
+      const labelled = typeof marker === "string" && marker.match(/^claudex-(lead|feed)-.+$/)?.[1];
+      if (labelled && t.labels["herdr.tab"] && t.labels["herdr.tab"] !== p.tab) { incomplete = true; continue; }
       const feed = p.name === FEED || p.name?.startsWith(`${FEED} · `)
         || (argv.length === FEED_ARGV.length && FEED_ARGV.every((word, i) => argv[i] === word));
-      const slot = feed ? "feed" : "lead";
-      if (this.owned[slot] || (!feed && !this.legacyLead(argv))) continue;
-      candidates[slot].push({ tab: p.tab, pane: p.pane, terminal: p.terminal, created: t.created_ms, marker: null });
+      const slot = labelled || (feed ? "feed" : "lead");
+      if (this.owned[slot] || (!labelled && !feed && !this.legacyLead(argv))) continue;
+      candidates[slot].push({ tab: p.tab, pane: p.pane, terminal: p.terminal, created: t.created_ms,
+        marker: labelled ? marker : null });
     }
     // A partial terminal snapshot cannot establish uniqueness. Retry on the next lookup.
     const ambiguous = [];
@@ -1389,7 +1399,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (this.needsConsent() || this.recovering || this.launching || this.restarting || this.restartPending || this.building || !this.onScreen()) return;
     const id = this.owned.lead, pane = this.currentLead(id);
     const term = pane && id.marker && terminals().find((t) => t.address === pane.terminal);
-    if (!term || !Array.isArray(term.argv) || term.argv.includes(id.marker) || !this.leadShell(pane)) return;
+    if (!term || !Array.isArray(term.argv) || term.argv.includes(id.marker) || !this.paneShell(pane)) return;
     this.recovering = true;
     cx.spawn(async (cx) => {
       try {
@@ -1404,6 +1414,28 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           if (await this.loadSettings()) await this.launchLead(id, null, cx);
         } finally { this.launching = false; cx.notify(); }
       } catch {} finally { this.recovering = false; }
+    });
+  }
+  // The feed's own terminal must stay alive even when it has nothing to show.
+  recoverFeed(cx) {
+    const id = this.owned.feed;
+    if (!id?.marker || this.recoveringFeed || !this.paneShell(this.feedOf(this.inTab()))) return;
+    const term = terminals().find((t) => t.address === id.terminal);
+    if (term?.labels?.[MARKER] !== id.marker || !this.shellArgv(term.argv) || (id.recovered && id.recovered === term.pid)) return;
+    this.recoveringFeed = true;
+    cx.spawn(async () => {
+      try {
+        const r = await exec("hc", ["get", id.terminal, "--json"], { timeout: 500 });
+        const current = r.code === 0 && JSON.parse(r.stdout);
+        if (!this.verifiedShell(id, current) || current.labels?.[MARKER] !== id.marker || !this.shellArgv(current.argv)
+            || current.pid === id.recovered || id !== this.owned.feed || this.building || !this.onScreen()
+            || !this.paneShell(this.feedOf(this.inTab()))) return;
+        id.recovered = current.pid;
+        localStorage.setItem("claudex.panes", JSON.stringify(this.owned));
+        // Send one line, clearing the login prompt and echoed command from inside the new Bash.
+        const idle = `printf "\\033[2J\\033[H"; ${IDLE.join("; ")}`;
+        await hcSend(id.terminal, `exec bash -c ${quote(idle)}`);
+      } catch {} finally { this.recoveringFeed = false; }
     });
   }
   headOf(tab, slot) { return tab.find((p) => p.mod === MOD && (p.name === HEAD[slot] || OLD_HEAD[slot].includes(p.name))); }
@@ -1682,29 +1714,30 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const model = concrete(lead.model) || accountDefaults(cx, lead.engine, this.leadDir ?? lead.account).model || "Default";
     return `${this.engineName(lead.engine)} · account ${this.leadLabel} · ${mode.label} · model ${model}`;
   }
-  leadShell(pane) {
+  paneShell(pane) {
     if (pane?.program?.shell !== true) return false;
     const term = terminals().find((t) => t.address === pane.terminal);
     return localTerminal(term) && (!term.program || term.program.shell === true);
   }
+  shellArgv(argv) {
+    // A core restart relaunches a lost terminal as its login shell, or with no arguments on older cores.
+    return Array.isArray(argv) && (argv.length === 1 || (argv.length === 2 && ["-i", "-l", "--login"].includes(argv[1])))
+      && typeof argv[0] === "string" && ["bash", this.leadShellName].includes(base(argv[0]));
+  }
+  verifiedShell(target, term) {
+    // A bash -c launcher can have the same PID as the interactive shell it eventually execs.
+    return localTerminal(term) && term.address === target.terminal && Number.isFinite(target.created)
+      && term.created_ms === target.created && term.status === null
+      && Number.isSafeInteger(term.pid) && term.pid > 0 && term.foreground?.pid === term.pid
+      && this.shellArgv(term.foreground.argv);
+  }
   async interactiveLeadShell(target, launching = false) {
-    if (!this.leadShell(this.currentLead(target))) return false;
+    if (!this.paneShell(this.currentLead(target))) return false;
     try {
       const r = await exec("hc", ["get", target.terminal, "--json"], { timeout: 500 });
       if (r.code !== 0) return false;
       const term = JSON.parse(r.stdout);
-      if (!localTerminal(term) || term.address !== target.terminal || !Number.isFinite(target.created)
-          || term.created_ms !== target.created || term.status !== null
-          || !Number.isSafeInteger(term.pid) || term.pid <= 0
-          || term.foreground?.pid !== term.pid) return false;
-      // On first launch bash -c execs the interactive shell in place. Even the PID can stay the same.
-      // A core restart relaunches a lost terminal as its login shell (bash -l), or with no arguments on older cores:
-      // interactive on its terminal too.
-      const argv = term.foreground.argv;
-      const verified = Array.isArray(argv) && (argv.length === 1 || (argv.length === 2 && ["-i", "-l", "--login"].includes(argv[1])))
-        && typeof argv[0] === "string"
-        && ["bash", this.leadShellName].includes(base(argv[0]))
-        && this.leadShell(this.currentLead(target));
+      const verified = this.verifiedShell(target, term) && this.paneShell(this.currentLead(target));
       // Start anyway can be the first launch after core recovery. Do not recover again on quit.
       if (verified && launching && target.marker && target.recovered !== term.pid
           && Array.isArray(term.argv) && !term.argv.includes(target.marker)) {
@@ -1720,7 +1753,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (this.restarting && !this.restarting.stopping) this.restarting.cancelled = true;
     const l = this.leadOf(this.inTab());
     if (!l) { this.ensure(true, cx); return; }
-    const shell = this.leadShell(l);
+    const shell = this.paneShell(l);
     if (shell && !this.restarting?.stopping && !this.launching) {
       if (this.needsConsent()) {
         if (allowFolder !== this.folder()) { cx.notify(); return; }
@@ -1741,7 +1774,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   async launchLead(target, resume, cx) {
     const prepared = this.leadBase;
-    if (this.needsConsent() || this.settingsError || this.loadingSettings || !prepared || !this.leadShell(this.currentLead(target))) {
+    if (this.needsConsent() || this.settingsError || this.loadingSettings || !prepared || !this.paneShell(this.currentLead(target))) {
       this.notice = "Could not verify the lead shell and settings. Try Start lead.";
       return;
     }
@@ -1791,13 +1824,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   restartLead(cx, why) {
     const target = this.owned.lead, pane = this.currentLead(target);
-    if (!pane || (!engineIn(pane) && !this.leadShell(pane))) return false;
+    if (!pane || (!engineIn(pane) && !this.paneShell(pane))) return false;
     if (this.needsConsent()) {
       this.notice = outsideGit;
       cx.notify();
       return true;
     }
-    if (this.leadShell(pane) && !this.restarting && !this.launching) {
+    if (this.paneShell(pane) && !this.restarting && !this.launching) {
       this.startLead(cx);
       return true;
     }
@@ -1823,7 +1856,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   cancelIfStale(req, cx) {
     if (req.cancelled) return true;
-    const shell = this.leadShell(this.leadOf(this.inTab()));
+    const shell = this.paneShell(this.leadOf(this.inTab()));
     if (!shell && Date.now() < req.deadline) return false;
     req.cancelled = true;
     if (req === this.restartPending) this.restartPending = null;

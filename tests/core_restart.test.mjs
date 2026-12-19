@@ -60,6 +60,21 @@ function host() {
         pane.program = shell;
       }
     },
+    async reboot() {
+      const { lead, feed } = await h.built();
+      h.tick(1500); // label both terminals before shutdown
+      await h.drain();
+      h.restartCore(lead, feed);
+      for (const { term } of [lead, feed]) {
+        term.labels["herdr.tab"] = "tab";
+        term.argv = term.foreground.argv = ["/bin/bash", "-l"];
+      }
+      delete storage["claudex.panes"];
+      delete storage["claudex.layout"];
+      const view = h.init({ folder: space.folder, space: space.space });
+      await h.drain();
+      return { view, lead, feed };
+    },
   };
   function register(ms, fn) {
     const t = { ms, fn, cancel() { this.done = true; } };
@@ -116,6 +131,55 @@ const labels = (h) => h.execs.filter(([cmd, verb]) => cmd === "hc" && verb === "
 const splits = (h) => h.calls.filter(([cmd]) => cmd === "pane.split");
 const sends = (h) => h.keys.filter(([verb]) => verb === "send");
 
+test("after a reboot with empty storage the labelled login shells recover in place once", async () => {
+  const h = host(), { view, lead, feed } = await h.reboot();
+  h.tick(150);
+  h.tick(1500);
+  // With the layout stamp gone too, let the real sizing steps finish.
+  for (let i = 0; i < 100 && view.building; i++) {
+    h.now += 150;
+    h.tick(150);
+    await h.drain();
+  }
+  assert.ok(!view.building);
+  assert.equal(splits(h).length, 0);
+  assert.equal(view.leadOf(view.inTab()), lead.pane);
+  assert.equal(view.feedOf(view.inTab()), feed.pane);
+  for (let i = 0; i < 2; i++) {
+    h.tick(1500);
+    await h.drain();
+    const saved = JSON.parse(h.storage["claudex.panes"]);
+    for (const [slot, { term, pane }] of Object.entries({ lead, feed })) {
+      assert.deepEqual(saved[slot], { tab: "tab", pane: pane.pane, terminal: term.address, created: term.created_ms,
+        marker: term.labels["claudex.marker"], recovered: term.pid });
+    }
+    assert.equal(sends(h).length, 2);
+    assert.match(sends(h).find((a) => a[1] === "t-lead")[2], /^bash -c .*source .*\/lead/);
+    assert.match(sends(h).find((a) => a[1] === "t-feed")[2], /^exec bash -c .*stty -echo .*sleep 3600/);
+    h.init(space);
+    await h.drain();
+  }
+  assert.equal(splits(h).length, 0);
+});
+
+test("label adoption waits for a complete snapshot and refuses two matches even on Layout", async () => {
+  for (const slot of ["lead", "feed"]) {
+    const h = host(), { view } = await h.reboot();
+    const other = h.add("other", shell, ["/bin/bash", "-l"]);
+    other.term.labels["claudex.marker"] = `claudex-${slot}-2`;
+    h.terms.pop();
+    view.ensure(false, h.cx);
+    assert.equal(h.storage["claudex.panes"], undefined);
+    h.terms.push(other.term);
+    view.ensure(true, h.cx);
+    assert.match(view.notice, new RegExp(`Ambiguous ${slot}`));
+    assert.equal(view.owned[slot], undefined);
+    assert.ok(!view.building);
+    other.pane.tab = "elsewhere";
+    assert.equal(view.ownedPane(view.inTab(), slot).terminal, "t-" + slot);
+  }
+});
+
 test("the repair check copies each owned marker to a core label once, and retries a failed label", async () => {
   const h = host(), { lead, feed } = await h.built();
   h.labelFails = true;
@@ -151,7 +215,7 @@ test("after a core restart the labelled panes are still Claudex's: no Unverified
   assert.ok(!h.calls.some(([cmd]) => cmd === "pane.close"));
 });
 
-test("an unlabelled shell, a reused address or a label alone never makes a pane Claudex's", async () => {
+test("an unlabelled shell, a reused address or a label alone cannot override a saved identity", async () => {
   // Restarted before the label was written: the old safety holds, nothing is adopted.
   const h = host(), { lead, feed } = await h.built();
   h.restartCore(lead, feed);
@@ -188,10 +252,10 @@ test("an unlabelled shell, a reused address or a label alone never makes a pane 
 });
 
 test("a restarted lead shell starts the lead once per relaunched shell, with the verified send", async () => {
-  const h = host(), { lead, feed } = await h.built();
+  const h = host(), { lead } = await h.built();
   h.tick(1500);
   await h.drain();
-  h.restartCore(lead, feed);
+  h.restartCore(lead);
   h.init(space);
   await h.drain();
   h.tick(1500);
@@ -213,6 +277,38 @@ test("a restarted lead shell starts the lead once per relaunched shell, with the
   h.tick(1500);
   await h.drain();
   assert.equal(sends(h).length, 2);
+});
+
+test("feed recovery requires a verified idle shell and sends only once per PID", async () => {
+  const h = host(), { feed, view } = await h.built();
+  h.tick(1500);
+  await h.drain();
+  assert.equal(sends(h).length, 0); // original idle program
+  h.restartCore(feed);
+  const { term } = feed;
+  for (const change of [
+    { status: "working" },
+    { foreground: { pid: term.pid + 1, argv: ["vim"] } },
+    { foreground: { pid: term.pid, argv: ["bash", "-c", "some script"] } },
+    { created_ms: term.created_ms + 1 },
+    { labels: {} },
+  ]) {
+    const saved = { ...term };
+    h.tick(1500);
+    Object.assign(term, change); // changed by the time hc get answers
+    await h.drain();
+    assert.equal(sends(h).length, 0);
+    Object.assign(term, saved);
+  }
+  for (let i = 1; i <= 2; i++) {
+    h.tick(1500);
+    h.tick(1500);
+    await h.drain();
+    assert.equal(sends(h).length, i);
+    assert.equal(sends(h).at(-1)[1], "t-feed");
+    assert.equal(view.owned.feed.recovered, term.pid);
+    h.restartCore(feed);
+  }
 });
 
 test("no automatic start in the launcher's own shell, next to a running engine or in a shell running something", async () => {

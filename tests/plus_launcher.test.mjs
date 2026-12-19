@@ -77,7 +77,8 @@ test("a main copy born before its tab is published never takes the launcher's pa
   const h = host();
   const launcher = h.init({});
   h.tick(250); // the launcher opens the real tab
-  assert.equal(JSON.stringify(h.calls.find(([cmd]) => cmd === "tab.new")?.[1]?.props), JSON.stringify({ space: "s", folder: "/project" }));
+  // Herdr keys localStorage by the serialized props and restores them in sorted order.
+  assert.equal(JSON.stringify(h.calls.find(([cmd]) => cmd === "tab.new")?.[1]?.props), JSON.stringify({ folder: "/project", space: "s" }));
   // Herdr runs the main copy's init before it lists the new tab: only the launcher's pane is there.
   const main = h.init(space);
   assert.equal(main.mine(), null);
