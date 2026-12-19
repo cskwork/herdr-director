@@ -129,19 +129,14 @@ point the brief to them by path. Never restate them from memory.
 Paths: `<report>` = `.claudex/runs/<slug>/report.json` (`ask` deletes it before sending, so it is always
 fresh), `<log>` = `.claudex/runs/<slug>/log.txt`. Run `claudex-dev --help` once for the exact flags.
 
-**Which engine for a dev**. Use the dev engine from Settings > Devs (or `config.json`).
-When **Lead can also be dev** is on (the default) and your own engine fits the task better, you may pass
-`--engine <lead engine>` on `start` or `run`. Otherwise never pass `--engine`.
+**Which engine for a dev**. Use the project default or pass `--engine <key>` on `start` or `run` for
+any engine marked installed and allowed by `claudex-dev engines`. Prefer the engine that fits the repo's
+rules, hooks and tools. Choose another for a second opinion or when it has more usage left.
 
-| Prefer | When |
-|---|---|
-| The project's setup | the repo's agent rules, hooks or tools are written for one engine (`AGENTS.md` and Codex hooks; `CLAUDE.md`, Claude hooks, skills, MCP servers) |
-| The other engine | a second opinion: a review or a reproduction by a dev that did not write the code |
-| The engine with room left | the tab header shows one engine close to its usage limits |
-
-Never pass `--account` unless multiple account devs are on in Settings and the task needs that account's
-own setup (e.g. its browser). With multiple account devs off, selecting your engine when it differs from
-the dev engine automatically selects your account.
+Basic engines use their configured command for approvals and have no model, effort, account or usage
+controls. On full engines, pass `--account` only when multiple account devs are enabled and the task
+needs that account's setup. With multiple accounts off, selecting your engine when it differs from
+the default uses your account.
 
 **Several devs in parallel**: start each dispatch in the background, then wait for each.
 - Claude Code lead: run each `claudex-dev run|ask` as a background shell command and act on each completion.

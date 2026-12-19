@@ -9,6 +9,7 @@ Read-only on every file it looks at, except its own cache (`$XDG_CACHE_HOME/clau
 Sources
 - The terminal: `hc get <t> --json` (cwd, created_ms, labels, status.state, pid) and its process tree (/proc or ps).
 - Engine: label `claudex.engine`, else the agent hc detected (`status.app`), else the argv of the terminal's processes.
+- Other dev engines report their key, display name and Herdr state without an account or usage limits.
 - Claude Code:
   * the snapshot `claudex-statusline` saves (`$XDG_CACHE_HOME/claudex/claude/<terminal>.json`: the statusline JSON
     Claude Code pipes to it): model, cost, context_window, rate_limits, effort, session_id, transcript_path;
@@ -364,13 +365,13 @@ def _proc_env(pid: int, key: str) -> str | None:
 
 
 def detect_engine(info: dict, procs: list[tuple[int, list[str]]]) -> str | None:
-    """claude / codex from the label, hc's agent detection, then the processes' argv."""
+    """Trust the engine label first, then hc's agent detection, then recognizable CLI processes."""
     label = _dict(info.get("labels")).get("claudex.engine")
-    if label in ("claude", "codex"):
+    if isinstance(label, str) and label:
         return label
     app = _dict(info.get("status")).get("app")
-    if isinstance(app, str) and app in ENGINE_BY_APP:
-        return ENGINE_BY_APP[app]
+    if isinstance(app, str) and app:
+        return ENGINE_BY_APP.get(app, app)
     argvs = [_dict(info.get("foreground")).get("argv") or [], info.get("argv") or []]
     argvs += [argv for _, argv in procs]
     for argv in argvs:
@@ -1108,6 +1109,25 @@ def _codex_limits(rl: dict) -> list[dict] | None:
 # ---------------------------------------------------------------- main
 
 
+@lru_cache(maxsize=1)
+def basic_names() -> dict[str, str]:
+    """Read display names once per status batch, without launching or inspecting agent commands."""
+    folder = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config" / "herdr-app") / "data" / "claudex"
+    names = {}
+    agents = _read_json(folder / "agents.json").get("agents")
+    for item in agents if isinstance(agents, list) else []:
+        entry = _dict(item)
+        key, name, run = entry.get("key"), entry.get("name"), entry.get("run")
+        if isinstance(key, str) and key and isinstance(run, list) and run and all(isinstance(a, str) for a in run):
+            names[key] = name if isinstance(name, str) and name.strip() else key
+    for key, entry in _dict(_read_json(folder / "config.json").get("engines")).items():
+        name, command = _dict(entry).get("name"), _dict(entry).get("command")
+        if key in names or (isinstance(command, str) and command.strip()):
+            names[key] = name if isinstance(name, str) and name.strip() else names.get(key, key)
+    names.pop("claudex", None)
+    return names
+
+
 def status_of(addr: str, cache: Cache) -> dict:
     """The Status of one terminal; any failure leaves the fields it could not fill as null."""
     info = hc_get(addr)
@@ -1115,14 +1135,19 @@ def status_of(addr: str, cache: Cache) -> dict:
         return empty_status()
     state = _dict(info.get("status")).get("state") or info.get("state")
     try:
-        procs = process_tree(info.get("pid") or _dict(info.get("foreground")).get("pid"))
-        engine = detect_engine(info, procs)
+        engine = detect_engine(info, [])
+        if engine in (None, "claude", "codex"):
+            procs = process_tree(info.get("pid") or _dict(info.get("foreground")).get("pid"))
+            engine = engine or detect_engine(info, procs)
         if engine == "claude":
             st = claude_status(addr, info, procs, cache)
         elif engine == "codex":
             st = codex_status(addr, info, procs, cache)
         else:
             st = empty_status()
+            if engine:
+                st["engine"] = engine
+                st["engine_name"] = basic_names().get(engine, engine)
     except Exception as exc:  # noqa: BLE001 - never fail: a header must still render
         log.debug("status of %s failed: %s", addr, exc, exc_info=True)
         st = empty_status()
@@ -1200,6 +1225,8 @@ def _newest_claude_limits(config: Path) -> list[dict] | None:
 def profile_of(engine: str, account: str, cache: Cache | None) -> dict:
     """What a role would run on before any session exists: its account and the account's last known usage limits."""
     if engine not in ("claude", "codex"):
+        if engine in basic_names():
+            return {"engine": engine, "engine_name": basic_names()[engine], "account": None, "limits": None}
         return {"engine": None, "account": None, "limits": None}
     directory = Path(os.path.expanduser(account)) if account else Path.home() / (".claude" if engine == "claude" else ".codex")
     limits = _newest_claude_limits(directory) if engine == "claude" else _newest_codex_limits(directory, cache)
@@ -1223,6 +1250,7 @@ def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.DEBUG if os.environ.get("CLAUDEX_DEBUG") else logging.WARNING,
                         format="claudex-status: %(message)s")
     _ps_table.cache_clear()
+    basic_names.cache_clear()
     out: dict = {}
     try:
         cache = Cache()

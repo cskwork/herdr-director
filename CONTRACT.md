@@ -7,12 +7,24 @@ instructions) agrees on what is below. Change a contract here first, then every 
 
 - **Lead**: the one session the user talks to. It splits the work, briefs devs, answers their questions, reviews,
   integrates, and only asks the user what belongs to the user. Engine: `claude` or `codex`.
-- **Devs**: sessions driven by the lead with `claudex-dev`, each in its own worktree. Engine: `codex` or `claude`
-  (Settings decides which engines and accounts devs may use: the Devs block, plus **Lead can also be dev** in
-  the Lead block).
-- Engines: `claude` = Claude Code CLI, `codex` = OpenAI Codex CLI.
+- **Devs** run in individual worktrees. The lead can choose any installed engine allowed for this project.
+  Claude Code (`claude`) and OpenAI Codex CLI (`codex`) have `full` support. Other engines have `basic`
+  support for launch, brief, wait, reply, stop, status and labels.
 
 ## Settings: `$HERDR_APP_HOME/data/claudex/` (default `~/.config/herdr-app/data/claudex/`)
+
+The mod writes `agents.json` from Herdr's local `knownAgents()`. The CLI only reads it.
+
+```json
+{
+  "updated_at": "2026-12-19T10:00:00Z",
+  "agents": [{"key": "gemini", "name": "Gemini", "run": ["gemini"], "installed": true}]
+}
+```
+
+`updated_at` is an ISO timestamp. Keep `run` as an argv array, including arguments with spaces.
+Skip `claudex` itself and entries without a usable command. A missing or invalid catalog leaves just
+`claude` and `codex` before applying config. Those two keys are always known.
 
 `config.json` (hand-written, optional): defaults.
 
@@ -20,6 +32,7 @@ instructions) agrees on what is below. Change a contract here first, then every 
 {
   "claude": "claude",                 // base command of each engine (before Claudex's own flags)
   "codex": "codex",
+  "engines": { "gemini": { "name": "Gemini", "command": "gemini --yolo" } },
   "rules": [{ "prefix": "~/work", "claude": "…", "codex": "…" }],
   "projects": { "/abs/root": { "claude": "…", "codex": "…" } },
   "roles": { "lead": "claude", "dev": "codex" },
@@ -35,7 +48,13 @@ clears its screen on every resize, so only its first draw lands at the bottom, u
 then a stdout-only PTY filter pads its short redraws down. It depends on Codex's current redraw sequences (checked
 with Codex 0.178), hence off by default.
 
-- `roles`: the default engine of each role (`claude` or `codex`) until Settings saves one for the project.
+- `roles` sets the defaults until Settings saves them. The lead must use `claude` or `codex`.
+  The dev can use any known key.
+- `engines.<key>` adds a dev engine or overrides its name or command. Supply a command for a new key.
+  Dev command precedence is `$CLAUDEX_CODEX` or `$CLAUDEX_CLAUDE` when applicable, then
+  `projects[<root>].<key>`, the longest matching `rules[].prefix` with that key, the top-level
+  `<key>`, `engines.<key>.command`, Herdr's `run`, then the built-in CLI. Command strings use
+  shell word splitting (`shlex`) and the same leading environment assignment expansion as Claude and Codex.
 - `models`: per-engine lists of the model names Settings offers as choices (after `default`, the engine's own
   default model). Each key is optional and must be an array of strings; when absent, Claude offers `opus`,
   `sonnet`, `haiku` and Codex offers only `default`. Any other value pauses the lead with
@@ -58,6 +77,7 @@ fields into the current project and reports conflicting edits. A final expected-
     "/abs/root": {
       "lead": { "engine": "claude", "model": "", "effort": "", "mode": "yolo", "account": "" },
       "dev":  { "engine": "codex",  "model": "", "effort": "", "mode": "yolo", "account": "/home/me/.codex-work",
+                "engines": ["codex", "gemini"],
                 "lead_as_dev": true,
                 "multi_account": { "enabled": true, "ack_at": "2026-12-17T13:20:00Z" } }
     }
@@ -68,6 +88,15 @@ fields into the current project and reports conflicting edits. A final expected-
 - Lead and dev engines default independently to Claude and Codex. Both roles can use the same engine.
   Selecting the current engine leaves both roles untouched. Swap exchanges the engines, accounts, models,
   effort and mode even when the engines match. Dev permissions stay with the dev role.
+- Optional `dev.engines` lists the allowed dev keys. The default (`dev.engine` > `roles.dev` > `codex`)
+  is always allowed, even with an empty list. With a list, only the default and listed known keys
+  are allowed, regardless of `lead_as_dev` or `multi_account`. A refusal exits 2 and lists the allowed
+  keys with a pointer to Settings > Devs. Without a list the legacy engine selection and refusal
+  rules in **Dev engines and accounts** below apply. Multiple accounts then allow both full engines.
+- Account rules still apply to full engines. With multiple accounts off, use the dev account on the
+  default engine, the lead account on a distinct lead engine, and the engine's default account otherwise.
+  With multiple accounts on, switching engines uses the engine's default account unless explicitly selected.
+- The following model, effort, mode and account controls apply to full engines.
 - `model`: empty = the engine's default. `effort`: `""|low|medium|high|xhigh`, plus `max` for Claude (Codex
   `model_reasoning_effort`; Claude: Claude Code's own `--effort`).
 - `mode`: `yolo` (no approvals, no sandbox) or `safe` (the engine's default approvals). Devs always need `yolo` to
@@ -77,8 +106,8 @@ fields into the current project and reports conflicting edits. A final expected-
   when a role's engine changes, `account` goes back to `""` (Swap moves whole roles, accounts included). A path
   that is not a folder is ignored (default used, `claudex-dev` warns).
 - `dev.lead_as_dev` is the **Lead can also be dev** checkbox in the Lead block of Settings (stored with the dev
-  role, which `claudex-dev` reads). This boolean defaults to `true` when absent. It lets the lead start a dev
-  on its own engine and account when the engines differ.
+  role, which `claudex-dev` reads). This boolean defaults to `true` when absent. Without `dev.engines`,
+  it lets the lead start a dev on its own engine and account when the engines differ.
   With the same engine, devs use the dev account by default.
 - `dev.multi_account` is off by default. It requires both `enabled: true` and a nonempty `ack_at` timestamp.
   Settings > Devs records `ack_at` when the user ticks “I have read and understood”. Unticking it clears
@@ -170,6 +199,19 @@ need one reinstall to record the path. Commands print one JSON object on success
   if absent). A refusal or failure exits 1 with a message on stderr.
 
 ## Commands built from an engine + settings
+
+`claudex-dev engines` lists all known engines for the calling project. With `--json` it returns an array
+of objects like `{"key":"gemini","name":"Gemini","installed":true,"allowed":true,"default":false,"support":"basic","command":["gemini","--yolo"]}`.
+`command` is the resolved base argv with the same redaction as a dry run. `allowed` describes project
+permission independently of installation. Use Herdr's installation result for its command and check
+the executable locally for config commands and built-in fallbacks. An unavailable basic engine can
+still be previewed, but starting a new session on it exits 2.
+
+Use `--engine <key>` with `start` or `run`. A `start --dry-run` without `--cwd` previews the current directory.
+Basic engines get the base command unchanged. Both `--mode yolo` and `--mode safe` leave its flags alone.
+For unattended approval, configure the engine's own option, e.g. `"command": "gemini --yolo"`.
+Basic engines ignore saved model, effort and account fields and refuse explicit `--model`, `--effort`
+or `--account` with exit 2. The table covers full engines.
 
 | Engine | yolo flags | model | effort | resume a session |
 |---|---|---|---|---|
@@ -271,7 +313,7 @@ A herdr-core terminal **without a pane**, name `cx-<slug>` (≤ 32 chars of `[a-
 | Label | Value |
 |---|---|
 | `claudex.role` | `dev` |
-| `claudex.engine` | `codex` or `claude` |
+| `claudex.engine` | the selected engine key, including basic engines |
 | `claudex.task` | `--task`, else the first Markdown heading (`#` through `######`) for `run`, else the slug. Separate `start` needs `--task` for a title |
 | `claudex.slug` | full original dev slug, before normalization or truncation |
 | `claudex.launch` | SHA-256 of the resolved working directory, mode, feed setting and effective engine command including the account |
@@ -286,6 +328,11 @@ kill and removal by the verified hc address. Check the instance on subsequent lo
 engine, working directory and launch settings.
 
 - `ask` accepts only idle or done devs. A busy or starting dev receives no input and keeps its report.
+  For every engine, `hc send` submits a single line pointing to the brief with Enter. Herdr reports state
+  via OSC 7501. Without a status the terminal stays starting, startup times out after 90 seconds and
+  `wait` exits 2 at `--timeout` (default 3600 seconds). After a send, an idle or done report can finish
+  the wait after 60 seconds even if the turn counter never advances. Silence alone cannot confirm completion.
+  Basic status includes the engine key, `engine_name` and state. Account and limits stay null.
 - `run` exits 2 on readiness or turn timeout, 3 on a block or engine error and 4 if the dev disappears,
   including at startup. Engine or account refusals also exit 2. Bad input and missing reports exit 1
   except for the paused ticket case below. Automatic stop after success requires a dev created by this

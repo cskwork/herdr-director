@@ -87,11 +87,14 @@ def settings(tmp_path, monkeypatch):
     """Isolated config.json / state.json, no env overrides, no claudex-statusline."""
     monkeypatch.setattr(cd, "CONFIG", tmp_path / "config.json")
     monkeypatch.setattr(cd, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(cd, "AGENTS", tmp_path / "agents.json")
     monkeypatch.delenv("CLAUDEX_CODEX", raising=False)
     monkeypatch.delenv("CLAUDEX_CLAUDE", raising=False)
     monkeypatch.setattr(cd, "statusline_command", lambda: "")
 
-    def write(config=None, state=None):
+    def write(config=None, state=None, agents=None):
+        if agents is not None:
+            cd.AGENTS.write_text(json.dumps({"updated_at": "2026-12-19T10:00:00Z", "agents": agents}))
         if config is not None:
             (tmp_path / "config.json").write_text(json.dumps(config))
         if state is not None:
@@ -163,6 +166,112 @@ def test_resolve_spec_rejects_unknown(settings):
         cd.resolve_spec(settings.root, engine="gemini")
     with pytest.raises(ValueError):
         cd.resolve_spec(settings.root, mode="wild")
+
+
+GEMINI = {"key": "gemini", "name": "Gemini", "run": ["gemini"], "installed": True}
+
+
+@pytest.mark.parametrize("data", [None, "{oops", "[]", '{"agents": {}}', '{"agents": [false, {"key":"x"}]}'])
+def test_catalog_fallback(settings, data):
+    if data is not None:
+        cd.AGENTS.write_text(data)
+    rows = cd.list_engines(settings.root)
+    assert {r["key"] for r in rows} == {"claude", "codex"}
+    assert all(r["allowed"] and r["support"] == "full" for r in rows)
+    assert [r["key"] for r in rows if r["default"]] == ["codex"]
+
+
+def test_engines_json_and_text(settings, started, capsys):
+    agents = [GEMINI, dict(GEMINI, key="claudex"), {"key": "bad", "run": ["bad", 1]},
+              {"key": "none", "run": []}, {"key": "wrong", "run": "wrong"},
+              {"key": "cursor", "name": "Cursor", "run": ["agent", "a b", "$HOME"], "installed": False}]
+    dev = {"engines": ["gemini", "unknown", []], "lead_as_dev": True}
+    settings.write(agents=agents, state={"projects": {settings.root: {"dev": dev}}})
+    before = cd.AGENTS.read_bytes()
+    assert cd.main(["engines", "--json"]) == 0
+    rows = {r["key"]: r for r in json.loads(capsys.readouterr().out)}
+    assert set(rows) == {"codex", "claude", "gemini", "cursor"}
+    assert rows["gemini"] == {"key": "gemini", "name": "Gemini", "installed": True, "allowed": True,
+                              "default": False, "support": "basic", "command": ["gemini"]}
+    assert rows["codex"]["default"] and rows["codex"]["allowed"]
+    assert not rows["claude"]["allowed"] and not rows["cursor"]["installed"]
+    assert rows["cursor"]["command"] == ["agent", "a b", "$HOME"]
+    assert cd.main(["engines"]) == 0
+    out = capsys.readouterr().out
+    assert "gemini\tGemini\tyes\tyes\tno\tbasic\tgemini" in out
+    assert cd.AGENTS.read_bytes() == before
+
+
+def test_basic_config_commands(settings, monkeypatch):
+    root = settings.root
+    monkeypatch.setenv("MY_DIR", "/a b")
+    config = {"engines": {"gemini": {"command": 'X="$MY_DIR" gemini --yolo --api-key private', "name": "Work"},
+                          "other": {"command": shlex.quote(sys.executable) + " 'a b'"},
+                          "claudex": {"command": "ignored"}, "broken": {"command": "bad '"}},
+              "roles": {"dev": "gemini"}}
+    settings.write(config=config, agents=[GEMINI])
+    rows = {r["key"]: r for r in cd.list_engines(root)}
+    assert rows["gemini"]["name"] == "Work" and rows["gemini"]["default"]
+    assert rows["gemini"]["command"] == ["env", "X=<redacted>", "gemini", "--yolo", "--api-key", "<redacted>"]
+    assert rows["other"]["command"] == [sys.executable, "a b"] and rows["other"]["installed"]
+    assert not rows["broken"]["installed"] and "claudex" not in rows
+    for mode in ("safe", "yolo"):
+        assert cd.build_argv(cd.resolve_spec(root, mode=mode)) == [
+            "env", "X=/a b", "gemini", "--yolo", "--api-key", "private"]
+    for override, expected in [({"gemini": "top"}, "top"),
+                               ({"rules": [{"prefix": str(settings.tmp), "gemini": "short"},
+                                           {"prefix": str(settings.tmp / "work"), "gemini": "long"}]}, "long"),
+                               ({"projects": {root: {"gemini": "project"}}}, "project")]:
+        config.update(override)
+        settings.write(config=config)
+        assert cd.resolve_spec(root).base == [expected]
+
+
+@pytest.mark.parametrize("command", ["./bin/local-agent", "PATH=bin local-agent"])
+def test_custom_installation_uses_dev_cwd(settings, command):
+    executable = settings.tmp / "worktree/bin/local-agent"
+    executable.parent.mkdir(parents=True)
+    executable.symlink_to(sys.executable)
+    settings.write(config={"engines": {"local": {"command": command}}, "roles": {"dev": "local"}})
+    assert not cd.resolve_spec(settings.root).installed
+    assert cd.resolve_spec(settings.root, cwd=str(executable.parent.parent)).installed
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_explicit_engines_control_even_multi_account(settings, multi):
+    root, acc = settings.root, str(settings.tmp)
+    dev = {"engine": "gemini", "engines": ["claude", "codex"], "lead_as_dev": False,
+           "model": "stale", "effort": "max", "account": acc, "multi_account": {"enabled": multi, "ack_at": "yes"}}
+    project = {"dev": dev, "lead": {"engine": "claude", "account": acc}}
+    settings.write(agents=[GEMINI], state={"projects": {root: project}})
+    spec = cd.resolve_spec(root)
+    assert spec.engine == "gemini" and not (spec.account or spec.model or spec.effort)
+    assert cd.resolve_spec(root, engine="claude").account == ("" if multi else acc)
+    assert cd.resolve_spec(root, engine="codex").account == ""
+    if multi:
+        assert cd.resolve_spec(root, engine="codex", account=acc).account == acc
+    else:
+        with pytest.raises(cd.AccountMismatch):
+            cd.resolve_spec(root, engine="codex", account=acc)
+    dev.update(engines=[], lead_as_dev=True)
+    settings.write(state={"projects": {root: project}})
+    assert cd.resolve_spec(root).engine == "gemini"
+    with pytest.raises(cd.EngineMismatch, match="Allowed engines: gemini"):
+        cd.resolve_spec(root, engine="claude")
+    del dev["engines"]
+    dev["engine"] = "codex"
+    settings.write(state={"projects": {root: project}})
+    with pytest.raises(cd.EngineMismatch):
+        cd.resolve_spec(root, engine="gemini")
+
+
+@pytest.mark.parametrize("flag", ["--model", "--effort", "--account"])
+def test_basic_unsupported_flags(settings, started, flag, caplog):
+    hc = started([])
+    settings.write(agents=[GEMINI], state={"projects": {settings.root: {"dev": {"engines": ["gemini"]}}}})
+    assert cd.main(["start", "x", "--engine", "gemini", flag, "custom", "--dry-run"]) == 2
+    assert flag in caplog.text and "basic engine gemini" in caplog.text
+    assert not hc.calls
 
 
 # ---------------------------------------------------------------- argv
@@ -268,18 +377,23 @@ def _dev_argv(run, engine):
     return launch[4:]
 
 
-@pytest.mark.parametrize("engine", ["codex", "claude"])
+@pytest.mark.parametrize("engine", ["codex", "claude", "gemini", "codex-bottom"])
 def test_feed_exec_starts_at_bottom_and_keeps_argv(settings, monkeypatch, engine):
     """No shell interpolation of settings, wrapper arguments, account paths or worktree names."""
     spec = _spec(engine, ["mise", engine, "a b", "$HOME", "$(exit 1)"], account="/home/a b")
     args = cd.run_args("probe", '/x "y"', spec, "task", "/x")
-    argv = _dev_argv(args, engine)
+    mode = "basic" if engine == "codex-bottom" else engine
+    argv = _dev_argv(args, mode)
     calls = []
     monkeypatch.setattr(cd.os, "isatty", lambda fd: True)
     monkeypatch.setattr(cd.os, "write", lambda fd, data: calls.append((fd, data)))
     monkeypatch.setattr(cd, "codex_stdout", lambda: calls.append("filter"))
     monkeypatch.setattr(cd.os, "execvp", lambda cmd, args: calls.append((cmd, args)))
-    cd.feed_exec(engine, argv)
+    cd.feed_exec(mode, argv)
+    if engine not in cd.FULL_ENGINES:
+        assert argv == spec.base
+        assert calls == [(1, b"\033[999B"), ("mise", argv)]
+        return
     assert argv[:6] == ["env", f"{cd.ACCOUNT_ENV[engine]}=/home/a b", "mise", engine, "a b", "$HOME"]
     assert argv[6] == "$(exit 1)"
     assert calls == ([(1, b"\033[999B"), ("env", argv)] if engine == "codex"
@@ -692,6 +806,51 @@ def test_start_codex_until_idle(started, tmp_path):
     (run,) = hc.sent("run")
     assert "claudex.engine=codex" in run and not any(a.startswith("claudex.lead") for a in run)
     assert _dev_argv(run, "codex")[:4] == ["env", "-u", "CODEX_HOME", "codex"]
+
+
+def test_basic_dev_lifecycle(started, settings, tmp_path):
+    command = ["agent", "two words", "$HOME"]
+    settings.write(agents=[dict(GEMINI, key="cursor", name="Cursor", run=command)],
+                   state={"projects": {settings.root: {"dev": {"engines": ["cursor"]}}}})
+    hc = started([None, "starting", ("idle", 0), ("idle", 0), ("working", 0), ("blocked", 0),
+                  ("blocked", 0), ("working", 0), ("done", 1), ("idle", 1)])
+    brief = _brief(tmp_path)
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", brief, "--engine", "cursor"]) == 3
+    assert _dev_argv(hc.sent("run")[0], "cursor") == command
+    assert hc.labels["claudex.engine"] == "cursor" and not hc.sent("keys")
+    line = hc.sent("send")[0][-1]
+    assert line.startswith(f"Read the file {brief} ") and "\n" not in line
+    assert cd.reply("x", "continue") == 0
+    assert hc.sent("send")[1][-3:] == ["t9", "--force", "continue"]
+    assert cd.wait("x") == 0
+    cd.stop("x")
+    assert hc.sent("kill")[0][-1] == hc.sent("rm")[0][-1] == "t9"
+
+
+def test_basic_missing_status_and_counter(started, settings, tmp_path, caplog):
+    settings.write(agents=[GEMINI], config={"roles": {"dev": "gemini"}})
+    hc = started([None, "starting"])
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 2
+    assert not hc.sent("send")
+    assert cd.wait("x", timeout=5) == 2 and "no agent status" in caplog.text
+    hc.states = [("idle", None), ("idle", None)]
+    assert cd.ask("x", _brief(tmp_path), timeout=70) == 0
+
+
+@pytest.mark.parametrize("timeout", ["inf", "nan"])
+def test_wait_refuses_unbounded_timeout(timeout):
+    with pytest.raises(SystemExit) as exc:
+        cd.main(["wait", "x", "--timeout", timeout])
+    assert exc.value.code == 2
+
+
+def test_uninstalled_basic_engine(started, settings, tmp_path, capsys):
+    settings.write(agents=[dict(GEMINI, installed=False)], config={"roles": {"dev": "gemini"}})
+    hc = started([None])
+    assert cd.main(["start", "x", "--dry-run"]) == 0
+    assert _dev_argv(shlex.split(capsys.readouterr().out), "gemini") == ["gemini"]
+    assert cd.main(["start", "x", "--cwd", str(tmp_path)]) == 2
+    assert not hc.sent("run")
 
 
 def test_start_reuses_live_dev(started, settings, tmp_path):

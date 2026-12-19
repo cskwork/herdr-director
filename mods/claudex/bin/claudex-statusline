@@ -12,6 +12,7 @@ On each refresh Claude Code pipes its statusline JSON on stdin; this command
    in the environment overrides it (empty = none);
 3. without a user command (or when it prints nothing), prints a compact line: `Opus 5.5 · ctx 9% · $1.60`.
 
+For a basic engine's explicit Claudex status object, print just its name and state. Skip Claude's snapshot and hook.
 Never fails: any error still prints a line and exits 0.
 """
 from __future__ import annotations
@@ -98,8 +99,18 @@ def _num(value: object) -> float | None:
     return None
 
 
+def basic_engine(data: dict) -> str:
+    engine = data.get("engine")
+    return engine if isinstance(engine, str) and engine not in ("claude", "codex") else ""
+
+
 def compact_line(data: dict) -> str:
     """'Opus 5.5 · ctx 9% · $1.60' from the statusline JSON (parts that are missing are left out)."""
+    if engine := basic_engine(data):
+        name = data.get("engine_name")
+        state = data.get("state")
+        return (name if isinstance(name, str) and name else engine) + (
+            f" · {state}" if isinstance(state, str) and state else "")
     parts = []
     model = data.get("model")
     if isinstance(model, dict):
@@ -138,6 +149,9 @@ def main() -> int:
         data = parsed if isinstance(parsed, dict) else {}
     except (OSError, ValueError, UnicodeDecodeError):
         data = {}
+    if basic_engine(data):
+        print(compact_line(data))
+        return 0
     try:
         if data:
             save_snapshot(data)

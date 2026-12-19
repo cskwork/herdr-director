@@ -39,6 +39,8 @@ def env(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HERDR_APP_HOME", str(tmp_path / "herdr"))
+    cs.basic_names.cache_clear()
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "HC_TERMINAL_ID", "CLAUDEX_USER_STATUSLINE"):
         monkeypatch.delenv(var, raising=False)
@@ -424,6 +426,26 @@ def test_engine_detection_order(env):
     assert cs.detect_engine({"foreground": {"argv": ["mise", "codex"]}}, []) == "codex"
     assert cs.detect_engine({}, [(1, ["bash"]), (2, ["/usr/bin/claude", "-c"])]) == "claude"
     assert cs.detect_engine({"argv": ["bash"]}, []) is None
+    assert cs.detect_engine({"status": {"app": "gemini"}}, []) == "gemini"
+
+
+def test_basic_status_and_profile_skip_accounts(env, monkeypatch):
+    folder = env["tmp"] / "herdr/data/claudex"
+    folder.mkdir(parents=True)
+    agent = {"key": "cursor", "name": "Cursor", "run": ["agent"], "installed": True}
+    (folder / "agents.json").write_text(json.dumps({"agents": [agent, None]}))
+    # A wrapper or the underlying app must never override the selected engine label.
+    _claude_term(env, labels={"claudex.engine": "cursor"})
+    monkeypatch.setattr(cs, "process_tree", lambda pid: pytest.fail("no process inspection for basic engines"))
+    st = _run_status("t1")["t1"]
+    assert (st["engine"], st["engine_name"], st["state"]) == ("cursor", "Cursor", "working")
+    assert all(st[k] is None for k in ("account", "limits", "model", "effort", "mode"))
+    assert st["place"]["cwd"] == "/work/app"
+    (folder / "config.json").write_text(json.dumps({"engines": {"cursor": {"name": "Work Cursor"}}}))
+    assert _run_status("--profile", "cursor", "--account", "/other") == {
+        "engine": "cursor", "engine_name": "Work Cursor", "account": None, "limits": None}
+    (folder / "agents.json").write_text("oops")
+    assert _run_status("t1")["t1"]["engine_name"] == "cursor"
 
 
 def test_engine_proc_skips_wrappers():
@@ -511,6 +533,15 @@ def test_statusline_saves_snapshot_and_passes_through(tmp_path):
     snap = json.loads((tmp_path / "cache" / "claudex" / "claude" / "t42.json").read_text())
     assert snap["session_id"] == "s-9" and abs(snap["saved_at"] - time.time()) < 30
     assert not list((tmp_path / "cache" / "claudex" / "claude").glob(".*tmp"))
+
+
+def test_basic_statusline_skips_claude(tmp_path):
+    data = dict(STATUS_JSON, engine="gemini", engine_name="Gemini", state="blocked")
+    res, _, _ = _statusline(tmp_path, json.dumps(data).encode(), HC_TERMINAL_ID="t4",
+                            CLAUDEX_USER_STATUSLINE="echo unexpected")
+    assert res.returncode == 0 and res.stdout.decode().strip() == "Gemini · blocked"
+    assert not (tmp_path / "cache" / "claudex" / "claude").exists()
+    assert sl.compact_line({"engine": "agy"}) == "agy"
 
 
 def test_statusline_config_dir_and_self_reference(tmp_path):
