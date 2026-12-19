@@ -143,6 +143,51 @@ def test_bad_settings_fall_back(settings):
     assert (spec.engine, spec.model, spec.effort, spec.mode, spec.base) == ("codex", "", "", "yolo", ["codex"])
 
 
+@pytest.mark.parametrize("lead, roles, level, source", [
+    ({}, {}, "ask", "default"),
+    ({}, {"lead": "codex"}, "ask", "default"),
+    ({"engine": "claude"}, {"lead": "codex", "integration": "merge"}, "merge", "config"),
+    ({}, {"lead": {"integration": "push"}}, "push", "config"),
+    ({}, {"integration": "PUSH"}, "ask", "config"),
+    ({"integration": "ask"}, {"integration": "push"}, "ask", "project"),
+    ({"integration": "merge"}, {"integration": "push"}, "merge", "project"),
+    ({"integration": "push"}, {}, "push", "project"),
+    ({"integration": "invalid"}, {"integration": "push"}, "ask", "project"),
+    ({"integration": None}, {"integration": "push"}, "ask", "project"),
+    ({"integration": ["push"]}, {"integration": "merge"}, "ask", "project"),
+])
+def test_integration(settings, monkeypatch, capsys, lead, roles, level, source):
+    """Only an absent setting falls through, and --json identifies the winning layer."""
+    monkeypatch.chdir(settings.tmp)
+    settings.write(config={"roles": roles}, state={"projects": {str(settings.tmp.resolve()): {"lead": lead}}})
+    assert cd.main(["integration"]) == 0
+    assert capsys.readouterr().out == level + "\n"
+    assert cd.main(["integration", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"integration": level, "source": source}
+
+
+def test_integration_from_dev_worktree(settings, monkeypatch, capsys):
+    """Read the main checkout's latest setting, even under a linked dev worktree."""
+    repo = settings.tmp / "repo"
+    work = repo / ".claudex" / "worktrees" / "one"
+    _git("init", "-q", "-b", "main", str(repo), cwd=settings.tmp)
+    _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x", cwd=repo)
+    _git("worktree", "add", "-q", str(work), "-b", "claudex/one", cwd=repo)
+    (work / "src").mkdir()
+    monkeypatch.chdir(work / "src")
+    assert cd.main(["integration", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"integration": "ask", "source": "default"}
+    settings.write(config={"roles": {"integration": "push"}})
+    assert cd.main(["integration"]) == 0
+    assert capsys.readouterr().out == "push\n"
+    settings.write(state={"projects": {str(repo.resolve()): {"lead": {"integration": "merge"}}}})
+    assert cd.main(["integration"]) == 0
+    assert capsys.readouterr().out == "merge\n"
+    cd.STATE.write_text("{bad")
+    assert cd.main(["integration"]) == 0
+    assert capsys.readouterr().out == "ask\n"
+
+
 def test_resolve_spec_precedence(settings):
     """flags > state.json dev > config.json roles > defaults."""
     root = settings.root

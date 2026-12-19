@@ -15,6 +15,7 @@ is the source of truth for settings, commands and labels.
     claudex-dev reply <name> <text...> | --file F | --keys KEY... [--expect OUT] [--log LOG] [--timeout S]
     claudex-dev stop  <name> [--log LOG]
     claudex-dev engines [--json]            (known dev engines and project permissions)
+    claudex-dev integration [--json]        (lead integration level: ask, merge or push)
     claudex-dev ls    [--all]               (devs of the current repository; --all: every project)
     claudex-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
 
@@ -34,6 +35,7 @@ start --dry-run defaults to the current directory when --cwd is omitted. It prev
 
 Settings (precedence: permitted flags > state.json projects[<root>] > config.json > defaults), in
 $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
+    integration  state lead.integration > config roles.integration > ask. Invalid values mean ask.
     engine  state dev.engine > config roles.dev > codex. The default is always allowed. dev.engines lists
             other permitted keys. Without it, "Lead can also be dev" (dev.lead_as_dev,
             on by default) also permits the lead engine (state lead.engine > config roles.lead
@@ -168,13 +170,20 @@ class DevSpec:
     installed: bool = True
 
 
-def _read_json(path: Path) -> dict:
-    """A JSON object from path, {} when missing or unreadable (settings never stop a dispatch)."""
+def _load_json(path: Path) -> dict | None:
+    """Missing settings are empty. Unreadable settings must not grant integration permissions."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _read_json(path: Path) -> dict:
+    """Missing or unreadable settings never stop a dispatch."""
+    return _load_json(path) or {}
 
 
 def _norm(path: str) -> str:
@@ -182,14 +191,39 @@ def _norm(path: str) -> str:
     return str(Path(os.path.expanduser(path)).resolve()) if path else ""
 
 
-def _for_root(table: object, root: str) -> dict:
+def _root_entry(table: dict, root: str) -> object:
     """The entry of a {path: {...}} table for root (keys may use ~ or trailing slashes)."""
-    if not isinstance(table, dict):
-        return {}
-    entry = table.get(root)
-    if entry is None:
-        entry = next((v for k, v in table.items() if isinstance(k, str) and _norm(k) == root), None)
+    if root in table:
+        return table[root]
+    return next((v for k, v in table.items() if isinstance(k, str) and _norm(k) == root), {})
+
+
+def _for_root(table: object, root: str) -> dict:
+    entry = _root_entry(table, root) if isinstance(table, dict) else {}
     return entry if isinstance(entry, dict) else {}
+
+
+def integration(root: str) -> tuple[str, str]:
+    """Resolve the lead's current permission. Only a missing key inherits the global default."""
+    state = _load_json(STATE)
+    projects = state.get("projects", {}) if state is not None else None
+    project = _root_entry(projects, root) if isinstance(projects, dict) else None
+    lead = project.get("lead", {}) if isinstance(project, dict) else None
+    if not isinstance(lead, dict):
+        return "ask", "default"
+    if "integration" in lead:
+        level, source = lead["integration"], "project"
+    else:
+        roles = _read_json(CONFIG).get("roles")
+        if not isinstance(roles, dict):
+            return "ask", "default"
+        # Settings uses roles.lead for the engine string. Also accept nested lead defaults.
+        if "integration" not in roles and isinstance(roles.get("lead"), dict):
+            roles = roles["lead"]
+        if "integration" not in roles:
+            return "ask", "default"
+        level, source = roles["integration"], "config"
+    return (level if level in ("merge", "push") else "ask"), source
 
 
 def project_root(cwd: str) -> str:
@@ -1643,6 +1677,8 @@ def parser() -> argparse.ArgumentParser:
         if cmd == "run":
             p.add_argument("--keep", action="store_true", help="leave the dev running afterwards")
     sub.add_parser("engines").add_argument("--json", action="store_true", help="print the engine array as JSON")
+    sub.add_parser("integration", description="Print the lead's integration level (ask, merge or push).").add_argument(
+        "--json", action="store_true", help="include the source (project, config or default) as JSON")
     sub.add_parser("ls").add_argument("--all", action="store_true", help="devs of every project")
     sub.add_parser("name").add_argument("name")
     return ap
@@ -1691,6 +1727,10 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
             return 0
         if a.cmd == "name":
             print(term_name(a.name))
+            return 0
+        if a.cmd == "integration":
+            level, source = integration(project_root(os.getcwd()))
+            print(json.dumps({"integration": level, "source": source}) if a.json else level)
             return 0
         if a.cmd == "engines":
             cwd = os.getcwd()

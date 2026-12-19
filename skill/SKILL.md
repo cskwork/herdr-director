@@ -1,6 +1,6 @@
 ---
 name: claudex
-description: Claudex lead — you are the tech lead, Codex, Claude Code or other Herdr agent sessions are your devs, each in its own worktree, driven with claudex-dev and watched live in the Herdr "Claudex" tab. You split the work, brief, answer the devs, review, re-run checks and integrate on the user's go; the user talks only to you. Use when the user says "Claudex", asks to "give it to Codex" or "to Claude devs", "have Codex do it", to "lead the devs", to work "Claude x Codex", or to run several devs in parallel.
+description: Claudex lead — you are the tech lead, Codex, Claude Code or other Herdr agent sessions are your devs, each in its own worktree, driven with claudex-dev and watched live in the Herdr "Claudex" tab. You split the work, brief, answer the devs, review, re-run checks and integrate according to the project's integration setting. The user talks only to you. Use when the user says "Claudex", asks to "give it to Codex" or "to Claude devs", "have Codex do it", to "lead the devs", to work "Claude x Codex", or to run several devs in parallel.
 ---
 
 # Claudex lead

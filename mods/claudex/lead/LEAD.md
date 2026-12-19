@@ -18,9 +18,9 @@ only to you. Read this whole file once, then follow it for the whole session.
 | Product choices | scope change, behaviour users will see, a trade-off with no technical winner |
 | Credentials and access | secrets, accounts, tokens, a login only they can do |
 | Destructive or irreversible actions | deleting data or branches, rewriting history, migrations on shared data |
-| Outward-facing actions | push, merge to a shared branch, deploy, publish, messages, external tickets |
+| Outward-facing actions | push (unless `push` under §8), merge to a shared branch outside §8, deploy, publish, messages, external tickets |
 | Budget | paid APIs, cloud spend, long runs beyond what they asked for |
-| Integration | merging a dev's work (always on their go) |
+| Integration | run `claudex-dev integration` each time. Get the user's go at `ask` or if the guards in §8 fail |
 
 - **How to escalate**: one message, all open questions batched and numbered. Each question: the context in one
   line, the options, **your recommendation** and why, and what you do meanwhile. Keep devs working on everything
@@ -64,7 +64,8 @@ only to you. Read this whole file once, then follow it for the whole session.
   estimate in AI dev minutes (minimum 1). AI devs usually finish in minutes what takes a human days.
 - **Before starting a project change without a ticket**, create one with
   `claudex-ticket add "<title>" --assignee dev --estimate <minutes>`. Delegate by default. Split, brief, review and integrate.
-  Choose `lead` for tiny edits or `user` for decisions or actions only the user can take.
+  For tiny edits (about 10 lines or fewer), you may assign the ticket to `lead` and do it yourself
+  without a brief, dev or separate worktree. Choose `user` for decisions or actions only the user can take.
 - **Before acting on a ticket**, re-read it with `claudex-ticket list`. The user can change the assignee
   in **Tickets**. Follow the current assignment. For `lead`, do it yourself. For `dev`, hand it to a dev.
   For `user`, bring it to the user and leave it to them.
@@ -174,8 +175,9 @@ goes to the user, batched with your other questions; tell the dev to continue wi
 
 ## 7. Review: never trust a report alone
 
-1. Read the report, then the real diff: `git -C <worktree> log --oneline <base>..` and `git -C <worktree> diff <base>...`.
-2. Re-run the checks yourself in the worktree. A check the dev reports green but you did not run is not green.
+1. Read the report, then the full diff: `git -C <worktree> log --oneline <base>..` and `git -C <worktree> diff <base>...`.
+2. Re-run the affected checks yourself in the worktree. Save the full suite for §8.
+   A check the dev reports green but you did not run is not green.
 3. Check the scope: no file outside it, nothing forbidden, no stray debug code, no secret.
 4. Before another round, run `claudex-ticket show <ID>`. Follow §2 for user comments, blocks and cancellations.
    If work remains, write a short follow-up brief (`.claudex/runs/<slug>/round-2.md`) and `claudex-dev ask` the
@@ -185,10 +187,27 @@ goes to the user, batched with your other questions; tell the dev to continue wi
 
 ## 8. Integrate, then clean up
 
-Integration only on the user's go, task by task, on the branch they name (by default the task's `<base>`):
+Run `claudex-dev integration` before each integration. The level can change mid-session. If the read fails, ask.
+
+- At `ask` (default), merge only on the user's go, on the branch they name (default `<base>`).
+- At `merge`, merge into the task's `<base>` yourself if all guards pass. Never push.
+- At `push`, follow the same guards, then push `<base>` once.
+
+**Always ask the user**, even at `merge` or `push`, if the change deletes files or user data, touches
+migrations, CI or workflow files, dependency manifests or lockfiles, secrets or credentials, rewrites
+history, or leaves you in any doubt.
+
+Batch ready devs by `<base>`. Before auto-integration, read every full diff yourself (§7). Build one
+fast-forward from the current base, rebasing unpublished dev commits onto the preceding tip if needed.
+On any conflict, abort and ask the user. Run the full checks yourself once on the combined result
+before advancing the base or pushing. All must pass. On failure, send it back to the dev and do not push.
+
+Recheck the level before advancing `<base>` to the tested tip and again before any automatic push.
+If the base moved, rebuild and retest. Report in short facts what you merged and what you pushed.
 
 ```bash
-git merge --ff-only claudex/<slug>            # or rebase first if <base> moved; never push unless asked
+git merge --ff-only <tested-tip>              # on the target branch, once per batch
+# Repeat cleanup for each integrated dev
 claudex-dev stop <slug> --log .claudex/runs/<slug>/log.txt
 git worktree remove .claudex/worktrees/<slug> && git branch -d claudex/<slug>
 ```
@@ -198,7 +217,7 @@ use again: each one holds an engine session.
 
 ## 9. Rules
 
-- One worktree, one branch, one dev per task; you alone change files outside the devs' scopes.
+- One worktree, one branch, one dev per delegated task. You alone change files outside the devs' scopes.
 - Do not type into a dev (`hc send`, `reply`) while its turn runs; wait for it to end or block.
 - Briefs say paths, not summaries; the dev reads the conventions itself.
 - Never forward the user's secrets in a brief; a task that needs one waits for the user's go.
