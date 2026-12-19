@@ -269,15 +269,18 @@ Choose **⋯ → Layout** in the bar to recreate missing panes and reset their s
 ## Develop and test
 
 Run `./install.sh --link` to run Claudex straight from your checkout. Repeat it after edits to reload the tab.
-Run the checks from the repository root with pytest and Node.js installed:
+Run the checks from the repository root with pytest, pytest-xdist and Node.js installed. The two suites are
+independent: run them at the same time (two terminals or two background jobs).
 
 ```bash
 ./install.sh --check
-python3 -m pytest -q tests
+python3 -m pytest -q -n auto tests
 node --test tests/*.mjs
 ```
 
-Without a global pytest, `uv run --offline --no-project --with pytest python -m pytest -q tests` works too.
+Without a global pytest, `uv run --no-project --with pytest --with pytest-xdist python -m pytest -q -n auto tests`
+works too (about 25 s instead of 105 s on 8 cores). Offline without pytest-xdist in uv's cache, drop
+`--with pytest-xdist` and `-n auto`.
 See [RECIPE.md](RECIPE.md) for the tab's layout and behavior and [CONTRACT.md](CONTRACT.md) for the
 command-line tools and file formats.
 

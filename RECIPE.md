@@ -311,4 +311,4 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - **⋯ → ⇄ Swap** clicked twice within 4 s swaps the roles in the headers and restarts the lead.
 - Files lists a changed file with `+`/`−` counts; clicking it opens the editor; Ctrl+S saves it.
 - **+ New** in Tickets delivers `Claudex: the user added T-n: "…"` to the idle lead.
-- `python3 -m pytest -q tests` and `node --test tests/*.mjs` pass in the repository.
+- `python3 -m pytest -q -n auto tests` and `node --test tests/*.mjs` pass in the repository (run them concurrently).
