@@ -1,187 +1,246 @@
 # Claudex
 
-Claudex adds a tab to [Herdr](https://herdr.dev) where AI coding agents work on your project in parallel.
+Claudex turns a [Herdr](https://herdr.dev) tab into a small AI dev team. You talk to one lead agent.
+It hands the work to several dev agents that code in parallel, and nothing merges without your go.
 
-![Claudex in Herdr with the lead terminal on the left, dev activity on the right and project files alongside](preview.png)
+![The Claudex tab: the lead terminal on the left, live dev cards in the middle and changed files on the right](preview.png)
 
-- Talk to one **lead** agent. It divides the work and answers questions.
-- Watch each **dev** agent work in its own folder.
-- Review changes by task and decide what to merge.
-- Use Claude Code, Codex or both.
+## What it does
 
-## Quick start
+- **You talk to one lead.** Claude Code or Codex plays the tech lead. You describe what you want in plain words.
+- **The lead splits the work into tickets.** Each ticket has a status, an owner, an estimate and a comment thread.
+- **Devs work in parallel.** Each dev is its own agent session (Claude Code, Codex or another agent Herdr knows)
+  in its own Git worktree, so devs never edit your working files or each other's.
+- **You watch them live.** Numbered cards (Dev #1, Dev #2…) show what each dev is doing. Click one to see its terminal.
+- **The lead reviews before you decide.** It reads each diff, reruns the checks and answers the devs' questions.
+- **You stay in control.** The lead merges only when you say so and never pushes unless you ask.
+
+## Who it's for
+
+Claudex is for people who already use Claude Code or Codex and want several agents on one project at once,
+without juggling terminals, branches and copy-paste between sessions. You keep the product decisions and
+the final say. The lead handles the technical back-and-forth with the devs.
+
+It is not a hands-off autopilot. You still review what the lead reports and approve each merge.
 
 ### What you need
 
-- [Herdr](https://herdr.dev) (`herdr-app` and `hc`), Bash, Git and Python 3.9+ (`python3`).
-- [Claude Code](https://claude.com/claude-code) (`claude`) or the [Codex CLI](https://github.com/openai/codex) (`codex`) installed and signed in.
-- A Git project in a **local** Herdr space. Linux is tested. macOS and Windows through WSL are untested.
+- [Herdr](https://herdr.dev), with its `herdr-app` and `hc` commands, and a **local** Herdr space. Remote spaces are not supported.
+- macOS or Linux. Windows only through WSL, untested.
+- Git, Bash and Python 3.9 or later (`python3`).
+- [Claude Code](https://claude.com/claude-code) (`claude`) or the [Codex CLI](https://github.com/openai/codex)
+  (`codex`), installed and signed in. One is enough: it can play both roles.
+- A Git project to work on. Claudex can run outside Git, but only after you confirm it.
+
+### What it costs
+
+Claudex itself is free and open source. Every lead and dev is a real agent session on your own plan,
+so three devs working at once use roughly three times the usage. The lead and dev headers show how
+much of your five-hour and weekly limits is left.
 
 > [!IMPORTANT]
-> **By default, agents run commands without approval prompts or a sandbox.** Use a trusted project.
-> Claudex reads local account and session files. Agents can edit files and access the network.
-> You can [change permissions](#settings) before your first request.
+> **By default, agents run commands without approval prompts or a sandbox.** Use Claudex on projects you trust.
+> Agents can edit files and access the network. Claudex reads local account and session files to show usage.
+> You can switch each role to **Ask first** in [Settings](#settings) before your first request.
 
-### Install
+## Quick start
+
+### 1. Install
 
 ```bash
-git clone https://github.com/leo-kling/herdr-claudex.git && cd herdr-claudex && ./install.sh
+git clone https://github.com/leo-kling/herdr-claudex.git
+cd herdr-claudex
+./install.sh
 ```
 
-### Your first session
+The installer checks Herdr, `hc`, Git and Python before it changes anything. It adds the Claudex tab to
+Herdr's **New tab** menu, installs the Claude Code skill and copies the command-line tools to `~/.local/bin`.
+Run `./install.sh --help` for the options.
 
-1. In your project’s Herdr space, choose **New tab → Claudex**.
-   Keep the Claudex tab on screen while it sets up.
-   If the space opens outside Git, Claudex leaves the lead at a shell prompt. Open a space in the
-   project folder, or click **Start anyway** to run the lead in the displayed folder.
-2. Claude leads by default. Codex handles dev tasks. **Only have one?** Choose it for both roles in **Settings**
-   and click **Save**.
-   If Claude Code asks about the folder on first launch, choose **Yes, I trust this folder** only if you trust
-   the project. If you chose the default **No, exit** or see a shell prompt in the left pane, click **Start lead**.
-3. Type this in the **lead terminal** on the left.
+### 2. Open the tab
 
-   > Have a dev add a short overview to README.md. Check it against the code and show me the changes before merging.
+In your project's Herdr space, choose **New tab → Claudex**. Keep the tab on screen while it sets up.
 
-4. Click the dev’s card on the right to watch it work. Select its branch in **Files** to inspect changes.
-   Once the dev has finished, its card shows **in review**: click it to open the branch in **Files**.
-5. After the lead reviews the work, ask for revisions or approve the merge in the **lead terminal**.
+- Claude Code leads and Codex runs the devs by default. **Only have one?** Open **Settings**, choose it for
+  both roles and click **Save**.
+- On first launch, Claude Code may ask whether you trust the folder. Choose **Yes, I trust this folder** only
+  if you trust the project. If the lead exits or you see a shell prompt on the left, click **Start lead** in the bar.
+- If the space is not a Git project, the bar says so. Open a space in your project folder, or click
+  **Start anyway** to run the lead in the folder shown.
 
-   > Merge the README change locally. Don’t push.
+### 3. Ask for something
 
-## How it works
+Type a request in the lead terminal on the left, for example:
 
-Claudex starts with the space folder. When the lead creates or updates a ticket or starts a dev in
-another Git repository, the bar, Tickets, Devs, Files and project settings follow the latest repository.
-Changing directories alone leaves the panel in place. Linked worktrees share their main checkout’s
-project. Switching projects leaves the running lead alone. Its next launch uses the selected project.
-If you’re editing a ticket, save or cancel it to let the Files column switch projects.
+> Have a dev add a short overview to README.md. Check it against the code and show me the changes before merging.
 
-The lead opens a **ticket** to track each project change. It can handle tiny edits itself.
-For larger requests, it gives each dev an independent task and a separate set of files to edit.
+The lead opens a ticket, creates a worktree and starts a dev. A **Dev #1** card appears on the right.
+Click it to watch the dev work and **← Devs** to return to the list. When the dev finishes, its card shows
+**in review**. Click it to see the branch's changes in **Files**.
 
-Each dev gets a **Git worktree**, a separate folder with its own branch of the same repository.
-Devs can work at the same time without editing your working files. They commit locally.
-The lead reviews each change, reruns the checks and asks before merging each task.
-By default, it merges into the branch you had checked out in the main project folder when the task started.
+### 4. Approve the merge
 
-Click **← Devs** to return from a dev’s terminal to the list. In **Files**, click a file to open the editor.
-Use **Ctrl+F** to find text, **Ctrl+G** to jump to a line and **Ctrl+S** to save.
+The lead reviews the work, reruns the checks and reports back. Ask for changes or give your go:
+
+> Merge the README change locally. Don't push.
+
+## A short tour
+
+[RECIPE.md](RECIPE.md) describes every screen in detail.
+
+### The Claudex tab
+
+- **Bar**, across the top: the project name, notices, **Start lead** when the lead is not running,
+  **Update** when a new version is out, **Settings**, **Files**, **⋯** (**Layout** to rebuild the panes,
+  **⇄ Swap** to exchange the lead and dev roles) and **Board** with the open ticket count.
+- **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
+  above the lead's own terminal. This is where you type.
+- **Devs**, in the middle: one live card per dev, newest first, with its number, task, state and usage.
+  **Needs lead** means the dev is waiting for an answer. Finished devs stay as **in review** cards until
+  their branch is merged.
+- **Files**, on the right (toggle it with **Files**): one chip per worktree, the files each branch changed
+  with `+`/`−` counts, and a compact **Tickets** list. Click a file to open it in the built-in editor
+  (**Ctrl+S** saves, **Ctrl+F** finds, **Ctrl+G** goes to a line).
+
+Claudex follows the project the lead works on. When the lead creates a ticket or starts a dev in another
+Git repository, the bar, devs, Files and Settings switch to that repository.
+
+### Tickets and the Board
+
+The lead opens a ticket for each change. You can add your own with **+ New** in **Files → Tickets** or on the Board.
+New tickets go to a **Dev** by default. You can also assign them to the **Lead** or to **You**.
+
+**Board** opens a Kanban in its own Herdr tab, with one column per status:
+
+| Status | Meaning |
+| --- | --- |
+| `backlog` | Parked. The lead ignores it until you move it to `todo`. |
+| `todo` | Ready to start. |
+| `doing` | A dev or the lead is working on it. |
+| `blocked` | Waiting for you or an external dependency. Needs a comment that says why. |
+| `review` | Work is done and waits for review and your go. |
+| `done` / `canceled` | Closed. Shown with **Show done**. |
+
+Click a ticket to edit its title, detail, estimate, dependencies, owner and status, or to post a comment.
+Cards show the estimate, the time spent in `doing`, the progress the dev reports and the comment count.
+**Filters** narrows the Board by status or owner, or to `NOW`, paused or waiting tickets.
+
+In the editor you can also steer the work:
+
+| Action | What happens |
+| --- | --- |
+| **Pause** / **Resume** | Claudex interrupts the working dev. On resume, the lead continues with the same dev. |
+| **Force now** | Moves the ticket to the front of the queue and resumes it if paused. |
+| Status `done` or `canceled` | Stops the work. With unmerged work, the lead asks you what to keep, merge or drop. |
+
+Claudex types your ticket actions into the lead terminal once the lead is idle, so keep the tab open.
+**dispatching** means a ticket is waiting for the lead or a dev to pick it up.
+
+### Settings
+
+Open **Settings** from the bar or the ⚙ in the lead header. Settings apply to the current project.
+
+- **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
+- **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code and Codex
+  have **full support** (model, effort, permissions, account). Other agents Herdr knows have **basic support**
+  (mode and an optional command).
+- **Auto-approve** lets an agent act without asking. **Ask first** keeps the tool's own approval prompts.
+  The lead answers the devs' prompts within the scope of their task.
+- **Save** keeps the lead running. **Save and restart lead** restarts it once it is idle and resumes the conversation
+  when the engine and account are unchanged. Devs pick up new settings at their next start.
+- **Changelog** lists the releases and has the same **Update** button as the bar.
+
+[CONTRACT.md](CONTRACT.md) covers account discovery, custom commands, model lists and `config.json` defaults.
+
+### Usage limits
+
+The bars in the lead and dev headers and on each dev card show the usage left over five hours and one week.
+In narrow panes, `5h 13%` and `wk 54%` show the percentage **used**. Hover for exact figures and reset times.
+
+## Safety and control
+
+- **Isolation.** Each dev works in `.claudex/worktrees/<slug>` on its own `claudex/<slug>` branch and commits
+  only there. Your working files stay untouched until a merge.
+- **Review.** The lead reads every diff and reruns the checks itself before it reports to you.
+- **Your go.** The lead merges only when you approve, task by task, into the branch you had checked out when the
+  task started. It never pushes or deploys unless you ask.
+- **Escalation.** The lead answers technical questions itself and brings you only product choices, credentials,
+  destructive or outward-facing actions, budget and merges, batched in one message.
+- **Stopping work.** Pause, resume, force or close any ticket from the editor. Closing a ticket stops its dev.
+- **Permissions.** Agents start with auto-approval by default. Switch a role to **Ask first** in Settings to keep
+  the tool's own prompts.
+- **One account per engine.** **Multiple account devs** is off by default. Running devs on several accounts can breach
+  Anthropic's and OpenAI's terms. Read the warning in **Settings → Devs** before you turn it on.
+- **Privacy.** Claudex makes no network requests of its own. It reads account emails and usage from your
+  local Claude Code and Codex folders and never reads out tokens.
 
 ## Update
 
-Claudex checks for releases after startup and about once an hour. It reuses the result for 24 hours.
-When **Update to v…** appears in the bar, hover over it to see what's new. Open **Settings → Changelog**
-for the full release history and the same update button.
+Claudex checks for new releases after startup and about once an hour. When **Update to v…** appears in the bar,
+hover over it to see what's new, then click it. Commit or stash any tracked changes in your Claudex clone first.
+The button pulls the latest version and reruns the installer with your saved options.
+Then click **Restart lead** in the bar.
 
-Commit or stash any tracked changes in your Claudex clone before clicking **Update**. The button pulls
-the latest changes and runs the installer with your saved options, including any changes to the installer
-or hooks. After the update, click **Restart lead** in the bar to use the new version.
-
-**Versions older than 0.1.3 need one manual update first.** If the button is missing, you can also update
-manually from your Claudex clone. Repeat any `--link` or `--no-bin` options you used at install time.
+Versions older than 0.1.3 have no Update button. Update them once by hand from your Claudex clone,
+repeating any `--link` or `--no-bin` option you installed with:
 
 ```bash
 git pull && ./install.sh
 ```
 
 <details>
-<summary>Install locations, backups and optional automatic updates</summary>
+<summary>Install locations, backups and automatic updates</summary>
 
-The installer adds the Herdr extension, a **New tab** entry, editor shortcuts and the lead’s instructions.
-It also installs the Claude Code skill and copies the command-line tools to `~/.local/bin`.
-Use `--no-bin` to skip those copies. Claudex has its own copies in the extension folder.
+The installer adds the Herdr extension, the **New tab** entry, editor shortcuts and the lead's instructions.
+It installs the Claude Code skill and copies the command-line tools to `~/.local/bin`.
+Use `--no-bin` to skip those copies: Claudex runs its own copies from the extension folder.
 
-Herdr’s default data folder for Claudex is `~/.config/herdr-app/data/claudex/`.
-The installer records its files in `install.json` there and backs up edited files under `backup/` before replacing them.
-If it reports a conflict with files it didn’t install, inspect the paths first.
-Run `./install.sh --backup` to move those files into the backup folder and continue.
+Claudex keeps its data in `~/.config/herdr-app/data/claudex/` (Herdr's default). The installer records
+its files in `install.json` there and backs up files you edited under `backup/` before replacing them.
+If it reports a conflict with files it didn't install, inspect the paths first. Then run
+`./install.sh --backup` to move those files into the backup folder and continue.
 
-To reinstall automatically when a Git update changes Claudex, run `./install.sh --hooks` in this clone.
-If the installer or hooks themselves change, review the changes and reinstall manually.
-Run `./install.sh --no-hooks` to turn automatic updates off.
-
-</details>
-
-## Tickets
-
-Open **Files → Tickets**. Choose **+ New**, enter a title and assign it to **Dev** (the default), **Lead** or **You**.
-All worktrees share the project’s `.claudex/tickets.json`.
-
-A ticket normally moves through `todo` → `doing` → `review` → `done`.
-A failed dev run can also reach `review`. Check the lead’s report before approving a merge.
-
-| Action | What happens |
-| --- | --- |
-| **Pause** / **Resume** | Claudex tries to interrupt the working dev. On resume, the lead continues with that dev. |
-| **Force now** | Moves the ticket to the front of the queue and resumes it if paused. |
-| **Close** / **Reopen** | Stops or restarts work. If you close a ticket with unmerged work, the lead asks what to keep, merge or discard. |
-
-Keep the tab visible so Claudex can deliver requests when the lead is idle.
-**dispatching** means the ticket is waiting for the lead or a dev.
-**not sent** means a request came with the project files, such as through a pull. Claudex won’t forward it to the lead.
-
-## Settings
-
-Choose Claude Code or Codex as the lead. In **Settings → Devs**, tick the engines the lead may use for
-this project and pick a default. The default is always allowed. Claude Code and Codex have **full** support
-for accounts, models, effort and permissions. Other installed Herdr agents have **basic** support and run
-their own command unchanged. To set flags, use `engines.<key>.command` in
-`$HERDR_APP_HOME/data/claudex/config.json`, for example `{"engines":{"gemini":{"command":"gemini --yolo"}}}`
-for unattended Gemini runs.
-
-- For the tool’s usual approval rules, select **Default permissions** for Claude or **Default approvals** for Codex.
-  The lead handles dev approval prompts.
-- **Save** leaves the current lead running. **Save and restart lead** waits for it to be idle, then tries to resume
-  the conversation. Changing the engine or account starts a new conversation. Devs use new settings at their next start.
-  At a shell prompt, the same button starts the lead immediately. If the lead quits or stays busy for a minute,
-  Claudex cancels the queued restart. To apply the saved settings then, quit the lead if needed and click **Start lead**.
-- Click **⇄ Swap** twice within four seconds to exchange the role settings and restart the lead.
-  This requires a full engine as the dev default.
-
-<details>
-<summary>Accounts and custom defaults</summary>
-
-Saving the allowed engines replaces the old **Lead can also be dev** rule. To keep that option, tick the
-lead’s engine under **Devs**. When both roles use the same engine, devs use the dev account by default.
-**Allow multiple account devs** is off by default. Read the warning in **Settings → Devs** before enabling it.
-
-See [CONTRACT.md](CONTRACT.md) for account discovery, custom commands, model lists and optional `config.json` defaults.
+To reinstall automatically whenever a Git pull changes Claudex, run `./install.sh --hooks` in your clone.
+If the installer or hooks themselves change, the hook shows the diff and you reinstall by hand.
+`./install.sh --no-hooks` turns automatic updates off.
 
 </details>
 
-## FAQ
+## Uninstall
 
-**Claudex is missing from New tab. How do I open it?**
+Run this in your Claudex clone:
 
-Search for **Claudex** in Herdr’s command palette. If you installed from the gallery, run `./install.sh`
-from a clone of this repository to add the menu entry, editor shortcuts and Claude Code skill.
+```bash
+./install.sh --uninstall
+```
 
-**The installer says Claude Code or Codex is missing. Can I still use Claudex?**
+It removes the installed files and menu entries that you haven't changed and turns off this clone's update hooks.
+Your settings, tickets, backups and edited files stay.
 
-Yes. If you have one working tool, select it for both roles in **Settings**. With Codex alone, the first Claude
-launch may leave you at a shell prompt. Save your selection and click **Start lead**.
+## Troubleshooting
 
-**Why does a dev say “waiting for the lead”?**
+**Claudex is missing from New tab.**
+Search for **Claudex** in Herdr's command palette. If you installed Claudex from the Herdr gallery, also run
+`./install.sh` from a clone of this repository. It adds the menu entry, the editor shortcuts and the Claude Code skill.
 
-The dev needs an answer or approval. Click its card to see the prompt. The lead handles technical questions
-and brings decisions to you. If a ticket says **dev stopped**, ask the lead to check the run.
+**The installer says Claude Code or Codex is missing.**
+One tool is enough. Select it for both roles in **Settings** and click **Save**. With Codex alone, the first
+Claude launch may leave a shell prompt in the lead pane: click **Start lead** after saving.
 
-**How much usage do I have left?**
+**A dev card says Needs lead.**
+The dev is waiting for an answer or an approval. Click its card to see the prompt. The lead answers technical
+questions and brings decisions to you. If a ticket shows **dev stopped**, ask the lead to check the run.
 
-The bars in the Lead and Devs headers and on each dev card show remaining usage. In narrow panes,
-`5h 13%` and `wk 54%` show the percentage **used** over five hours and one week. Hover over a bar or
-percentage to see the exact usage and reset time when available.
-If a Claude lead started outside Claudex shows `limits: n/a`, restart it from Claudex.
+**The lead header shows `limits: n/a`.**
+The Claude lead was started outside Claudex. Restart it from Claudex with **Start lead** or **Save and restart lead**.
 
-**How do I uninstall Claudex?**
-
-Run `./install.sh --uninstall` in the Claudex clone. It removes unchanged installed files and menu entries
-and disables this clone’s update hooks. You keep your settings, tickets, backups and edited files.
+**Panes are missing or sized oddly.**
+Choose **⋯ → Layout** in the bar to recreate missing panes and reset their sizes.
 
 ## Develop and test
 
-Use `./install.sh --link` to run Claudex directly from this checkout. Repeat it after edits to reload the tab.
-Run these checks from the repository root with pytest and Node.js installed.
+Run `./install.sh --link` to run Claudex straight from your checkout. Repeat it after edits to reload the tab.
+Run the checks from the repository root with pytest and Node.js installed:
 
 ```bash
 ./install.sh --check
@@ -189,30 +248,39 @@ python3 -m pytest -q tests
 node --test tests/*.mjs
 ```
 
-See [RECIPE.md](RECIPE.md) for the tab layout and behavior, and [CONTRACT.md](CONTRACT.md) for the command-line tools and file formats.
+Without a global pytest, `uv run --offline --no-project --with pytest python -m pytest -q tests` works too.
+See [RECIPE.md](RECIPE.md) for the tab's layout and behavior and [CONTRACT.md](CONTRACT.md) for the
+command-line tools and file formats.
 
 ### UI sandbox
 
-`scripts/ui-sandbox start` opens a separate Herdr window to review the tab without touching your own.
-It installs this checkout with `--link --no-bin` into a private `HERDR_APP_HOME` under `/tmp/claudex-ui-sandbox`
-and runs its own herdr-core (`HC_SESSION=cxui-sandbox`). It creates a Git project with worktrees and about
-25 tickets in every state, and starts a stand-in lead and three stand-in devs. They don't call any model.
-Use `scripts/ui-sandbox shot FILE.png` to capture the window and `view list|board` to switch the Tickets view.
-Use `open settings|form|tickets` for views that need a click and `size narrow|wide` to change the size.
-`scripts/ui-sandbox stop` closes the window, ends its core and deletes the sandbox.
-The window must be on screen, so the Mac or desktop must be unlocked. Run `scripts/ui-sandbox --help` for details.
+`scripts/ui-sandbox start` opens a separate Herdr window so you can review the tab without touching your own.
+It installs this checkout into a private Herdr home under `/tmp/claudex-ui-sandbox` with its own herdr-core,
+creates a sample Git project with worktrees and about 25 tickets in every status, and starts a stand-in lead
+and stand-in devs that call no model.
+
+```bash
+scripts/ui-sandbox start
+scripts/ui-sandbox view list          # or: view board, view files
+scripts/ui-sandbox open settings      # views that need a click: settings, form, tickets
+scripts/ui-sandbox size narrow        # or: size wide
+scripts/ui-sandbox shot board.png
+scripts/ui-sandbox stop               # close the window, end its core, delete the sandbox
+```
+
+The window must be on screen, so keep your desktop unlocked. Run `scripts/ui-sandbox --help` for every option.
 
 ## Versioning
 
-Use `git push` as usual. On each push to `main`, including a merged pull request, the
-[Release workflow](.github/workflows/release.yml) bumps the patch version in `VERSION`, adds commit
-subjects to [`CHANGELOG.md`](CHANGELOG.md) and tags the release commit with `vX.Y.Z`.
-After the workflow finishes, run `git pull` on `main` to get the release commit.
+Push as usual. On each push to `main`, including a merged pull request, the
+[Release workflow](.github/workflows/release.yml) bumps the patch version in `VERSION`, adds the commit
+subjects to [`CHANGELOG.md`](CHANGELOG.md) and tags the release commit `vX.Y.Z`.
+When the workflow finishes, run `git pull` on `main` to get the release commit.
 
-For a minor or major release, set `VERSION` to the new version (for example, `0.2.0`) in your commit
-or pull request. The workflow keeps that version.
+For a minor or major release, set `VERSION` to the new version (for example, `0.2.0`) in your commit or
+pull request. The workflow keeps it.
 
-If you installed the old Claudex hook, check that `.git/hooks/pre-push` still starts with the
+If you installed the old Claudex pre-push hook, check that `.git/hooks/pre-push` still starts with the
 `# Installed by scripts/push --install-hook` comment after the shebang. Only then run
 `rm .git/hooks/pre-push` from the main checkout.
 

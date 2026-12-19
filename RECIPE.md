@@ -1,11 +1,11 @@
 # Claudex
 
-A Herdr tab where one coding agent leads and others work for it. The lead (Claude Code or Codex) runs in the
-left half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code or Codex,
-each in its own Git worktree), answers their questions, reviews and integrates on your go. The right half lists
-the project's devs live, with their state and usage, and shows a dev's own terminal when you click it. A Files
-column on the far right shows what changed in each worktree and the project's tickets. A thin bar on top shows the
-project, notices and controls.
+A Herdr tab where one coding agent leads and others work for it. The lead (Claude Code or Codex) runs in the left
+half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code, Codex or
+another agent Herdr knows, each in its own Git worktree), answers their questions, reviews and integrates on your
+go. The right half lists the project's devs live, with their state and usage, and shows a dev's own terminal when
+you click it. A Files column on the far right shows what changed in each worktree and the project's tickets. A thin
+bar on top shows the project, notices and controls.
 
 ![Claudex](preview.png)
 
@@ -217,8 +217,8 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - **First Claude lead launch.** When Claude Code asks whether you trust the project folder, Herdr shows
   **Needs you** in the lead terminal’s header. Choose **Yes, I trust this folder** only if you trust the project.
   The default **No, exit** quits the lead. Click **Start lead** to try again.
-- **Platforms**: Linux tested. macOS should work but is untested (`claudex-status` falls back to `ps` where
-  Linux reads `/proc`). Windows only through WSL, untested. **Local spaces only**: remote spaces are refused.
+- **Platforms**: macOS and Linux (`claudex-status` falls back to `ps` on macOS where Linux reads `/proc`).
+  Windows only through WSL, untested. **Local spaces only**: remote spaces are refused.
 - **The name `claudex` is hard-coded** (`mods/claudex/` paths, `tab.new {mod: "claudex"}`, tool paths,
   `programs.json` icon). If the name is taken, renaming the folder means renaming every one of those.
 - **Layout rules learnt the hard way**. One pane action per timer turn. `pane.resize` moves the *nearest* border,
