@@ -42,7 +42,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HERDR_APP_HOME", str(tmp_path / "herdr"))
     cs.basic_names.cache_clear()
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_MODEL", "HC_TERMINAL_ID", "CLAUDEX_USER_STATUSLINE"):
+    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_MODEL", "HC_TERMINAL_ID", "CLAUDEX_USER_STATUSLINE",
+                "CLAUDEX_AGY"):
         monkeypatch.delenv(var, raising=False)
     terms: dict = {}
     procs: dict = {}
@@ -1147,3 +1148,152 @@ def test_defaults_fallback_is_not_a_live_session(env):
         st = batch[addr]
         assert st["model_label"] == st["model_default"] == label and st["effort"] == level
         assert st["model"] is None and st["session_id"] is None and st["tokens"] is None
+
+
+# ---------------------------------------------------------------- Antigravity CLI (agy)
+
+AGY_USAGE = {"status": "SUCCESS", "response": "Gemini Models\tWeekly Limit Remaining\t75%\t2030-01-08T10:00:00Z\n",
+             "command": {"name": "usage", "data": {"groups": [
+                 {"name": "Gemini Models", "buckets": [{"id": "g-weekly", "name": "Weekly Limit Remaining",
+                                                        "window": "weekly", "remaining_fraction": 0.75,
+                                                        "reset_time": "2030-01-08T10:00:00Z"}]},
+                 {"name": "Other Models", "buckets": [{"window": "daily", "remaining_fraction": "0.1",
+                                                       "reset_time": "2030-01-02T10:00:00Z"},
+                                                      {"window": "weekly", "remaining_fraction": None}]}]}}}
+AGY_MODELS = "Fetching available models...\nmodel-a-high\tModel A (High)\nmodel-a-low\tModel A (Low)\n"
+
+
+def _agy_home(env, settings=None, log=""):
+    home = env["home"] / ".gemini" / "antigravity-cli"
+    (home / "log").mkdir(parents=True)
+    if settings is not None:
+        (home / "settings.json").write_text(json.dumps(settings))
+    if log:
+        (home / "log" / "cli-20300101_100000.log").write_text(log)
+    return home
+
+
+def _fake_agy(env, monkeypatch, outputs):
+    """agy on PATH answers from outputs ({subcommand: stdout}); every call is recorded."""
+    calls = []
+    monkeypatch.setattr(cs, "agy_command", lambda: ["agy"])
+
+    def run(argv, **kw):
+        calls.append(argv)
+        out = outputs.get(argv[1])
+        return subprocess.CompletedProcess(argv, 0 if out is not None else 1, out or "", "")
+    monkeypatch.setattr(cs.subprocess, "run", run)
+    return calls
+
+
+def test_agy_usage_json_and_text():
+    limits = cs.parse_agy_usage(AGY_USAGE)
+    assert limits == [{"label": "day", "percent": 90.0, "resets_at": 1893578400, "group": "Other Models"},
+                      {"label": "week", "percent": 25.0, "resets_at": 1894096800, "group": "Gemini Models"}]
+    assert cs.parse_agy_usage_text(AGY_USAGE["response"]) == [
+        {"label": "week", "percent": 25.0, "resets_at": 1894096800, "group": "Gemini Models"}]
+    assert cs.parse_agy_usage({"command": {"data": {"groups": "x"}}}) is None
+    assert cs.parse_agy_usage_text("garbage\nA\tB\tnope") is None
+
+
+def test_agy_limits_refresh_in_the_background(env, monkeypatch):
+    """A stale cache starts one detached refresh and returns at once; the refresh caches the limits."""
+    started = []
+    monkeypatch.setattr(cs, "agy_command", lambda: ["agy"])
+    monkeypatch.setattr(cs.subprocess, "Popen", lambda argv, **kw: started.append((argv, kw)))
+    assert _run_status("--profile", "agy")["limits"] is None
+    assert len(started) == 1 and started[0][0][-1] == "_agy-usage" and started[0][1]["start_new_session"]
+    assert _run_status("--profile", "agy")["limits"] is None and len(started) == 1  # still refreshing
+    calls = _fake_agy(env, monkeypatch, {"usage": json.dumps(AGY_USAGE)})
+    assert cs.main(["_agy-usage"]) == 0
+    assert calls == [["agy", "usage", "--json"]]
+    out = _run_status("--profile", "agy", "--account", "/ignored")
+    assert out["engine"] == "agy" and out["limits"][1]["label"] == "week" and len(started) == 1
+    assert out["account"] == {"dir": str(env["home"] / ".gemini/antigravity-cli"), "label": "default", "default": True}
+    # A failed refresh keeps the last limits.
+    _fake_agy(env, monkeypatch, {})
+    cs.refresh_agy_usage()
+    assert _run_status("--profile", "agy")["limits"][1]["percent"] == 25.0
+
+
+def test_agy_limits_without_agy_never_spawn(env, monkeypatch):
+    monkeypatch.setattr(cs, "agy_command", lambda: None)
+    monkeypatch.setattr(cs.subprocess, "Popen", lambda *a, **k: pytest.fail("agy is not installed"))
+    assert _run_status("--profile", "agy")["limits"] is None
+
+
+def test_agy_models_cached_a_day(env, monkeypatch):
+    calls = _fake_agy(env, monkeypatch, {"models": AGY_MODELS})
+    want = [{"id": "model-a-high", "label": "Model A (High)"}, {"id": "model-a-low", "label": "Model A (Low)"}]
+    assert _run_status("models", "--engine", "agy") == want
+    assert _run_status("models", "--engine", "agy", "--json") == want and len(calls) == 1
+    _fake_agy(env, monkeypatch, {})
+    assert _run_status("models", "--engine", "agy", "--refresh") == want  # a failure keeps the cache
+
+
+def test_agy_command_from_env_and_config(env, monkeypatch):
+    monkeypatch.setattr(cs.shutil, "which", lambda name: None)
+    monkeypatch.delenv("CLAUDEX_AGY", raising=False)
+    assert cs.agy_command() is None
+    folder = env["tmp"] / "herdr/data/claudex"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(json.dumps({"agy": "FOO=$HOME/x mise x -- agy --sandbox"}))
+    assert cs.agy_command() == ["env", f"FOO={env['home']}/x", "mise", "x", "--", "agy"]
+    monkeypatch.setenv("CLAUDEX_AGY", "~/bin/antigravity --flag")
+    assert cs.agy_command() == [f"{env['home']}/bin/antigravity"]
+    monkeypatch.setenv("CLAUDEX_AGY", "wrapper-without-agy")
+    assert cs.agy_command()[:3] == ["env", f"FOO={env['home']}/x", "mise"]  # falls through to config.json
+
+
+def test_agy_defaults_settings_log_and_auth(env, monkeypatch):
+    """settings.json's model as the CLI resolved it; effort from its label; sign-in from the newest log."""
+    monkeypatch.setattr(cs, "agy_command", lambda: None)
+    log = ('I0101 auth.go] applyAuthResult: email=user@example.com, authMethod=consumer, quotaProject=\n'
+           'I0101 model_resolver.go] model alias "Model Old (High)" resolved to "Model A (High)"\n')
+    _agy_home(env, {"model": "Model Old (High)"}, log)
+    out = _run_status("defaults", "--engine", "agy", "--account", "/ignored")
+    assert out == {"engine": "agy", "account": {"dir": str(env["home"] / ".gemini/antigravity-cli"),
+                                                "label": "user@example.com", "default": True},
+                   "model": "Model A (High)", "model_label": "Model A (High)", "effort": "high",
+                   "source": {"model": "settings", "effort": "settings"},
+                   "auth": "Signed in with Google", "auth_method": "consumer"}
+    # Once agy models is cached, the id is known.
+    _fake_agy(env, monkeypatch, {"models": AGY_MODELS})
+    _run_status("models", "--engine", "agy")
+    assert _run_status("defaults", "--engine", "agy")["model"] == "model-a-high"
+
+
+def test_agy_defaults_unknown_method_and_last_session(env):
+    log = ('applyAuthResult: email=, authMethod=somethingelse, quotaProject=\n'
+           'Propagating selected model override to backend: label="Model B (Low)"\n')
+    _agy_home(env, {}, log)
+    out = _run_status("defaults", "--engine", "agy")
+    assert (out["model_label"], out["effort"], out["source"]["model"]) == ("Model B (Low)", "low", "last_session")
+    assert (out["auth"], out["auth_method"], out["account"]["label"]) == (None, "somethingelse", "default")
+
+
+def test_agy_defaults_nothing_known(env):
+    out = _run_status("defaults", "--engine", "agy")
+    assert out["model"] is None and out["effort"] is None and out["auth"] is None
+    assert out["source"] == {"model": "unknown", "effort": "unknown"}
+
+
+def test_agy_dev_status_from_flags(env, monkeypatch):
+    """Herdr reports the app as antigravity; the label names the engine agy; flags give model, effort and mode."""
+    monkeypatch.setattr(cs, "agy_command", lambda: None)
+    _agy_home(env, {"model": "Model A (High)"})
+    env["terms"]["t5"] = {"address": "t5", "cwd": "/work/app", "created_ms": NOW_MS, "pid": 50,
+                          "labels": {"claudex.engine": "agy"}, "status": {"app": "antigravity", "state": "done"}}
+    env["procs"][50] = [(50, ["python3", "claudex-dev", "_feed", "agy"]),
+                        (51, ["/opt/agy", "--dangerously-skip-permissions", "--model", "model-a-low",
+                              "--effort", "low", "--settings", "{}"])]
+    st = _run_status("t5")["t5"]
+    assert (st["engine"], st["engine_name"], st["state"]) == ("agy", "Antigravity", "done")
+    assert (st["model"], st["model_label"], st["effort"], st["mode"]) == ("model-a-low", "model-a-low", "low", "yolo")
+    assert st["account"]["default"] and st["limits"] is None
+    env["procs"][50] = [(51, ["/opt/antigravity", "--settings", "{}"])]
+    del env["terms"]["t5"]["labels"]["claudex.engine"]
+    st = _run_status("t5")["t5"]
+    assert (st["engine"], st["model"], st["model_default"], st["effort"], st["mode"]) == (
+        "agy", None, "Model A (High)", "high", "safe")
+    assert cs.detect_engine({}, [(1, ["/usr/local/bin/agy"])]) == "agy"

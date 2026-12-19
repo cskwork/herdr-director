@@ -2,7 +2,8 @@
 """claudex-status: live status of Claudex terminals (lead and devs), for the mod's headers.
 
     claudex-status <terminal>...      prints {"<terminal>": Status, ...} (see CONTRACT.md, "Status")
-    claudex-status defaults --engine claude|codex [--account DIR|default] [--json]
+    claudex-status defaults --engine claude|codex|agy [--account DIR|default] [--json]
+    claudex-status models --engine agy [--refresh] [--json]
 
 Never fails: an unknown terminal or an unreadable file gives `null` fields, never an error, and the exit code is 0.
 Read-only on every file it looks at, except its own cache (`$XDG_CACHE_HOME/claudex/status-cache.json`).
@@ -11,6 +12,13 @@ Sources
 - The terminal: `hc get <t> --json` (cwd, created_ms, labels, status.state, pid) and its process tree (/proc or ps).
 - Engine: label `claudex.engine`, else the agent hc detected (`status.app`), else the argv of the terminal's processes.
 - Other dev engines report their key, display name and Herdr state without an account or usage limits.
+- Antigravity CLI (`agy`, Herdr app `antigravity`): model (`--model`), effort (`--effort`, else the reasoning level in
+  the model label) and mode (yolo when `--dangerously-skip-permissions`) from the launch flags; one account (the CLI
+  keeps its sign-in in the OS keyring), labelled with the email of the newest `applyAuthResult` line of
+  `~/.gemini/antigravity-cli/log/cli-*.log`; limits from `agy usage --json` (window weekly → "week", used = 1 -
+  remaining_fraction), cached 5 minutes in `$XDG_CACHE_HOME/claudex/agy-usage.json` and refreshed by a detached
+  `claudex-status _agy-usage`, never waited on. `models` caches `agy models` a day (`agy-models.json`). The agy
+  executable: $CLAUDEX_AGY, else config.json's "agy" command up to its agy word, else agy on PATH.
 - Claude Code:
   * the snapshot `claudex-statusline` saves (`$XDG_CACHE_HOME/claudex/claude/<terminal>.json`: the statusline JSON
     Claude Code pipes to it): model, cost, context_window, rate_limits, effort, session_id, transcript_path;
@@ -57,6 +65,8 @@ import json
 import logging
 import os
 import re
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -83,7 +93,7 @@ STANDARD_WINDOW = 200_000
 LONG_WINDOW = 1_000_000
 # Claude models whose standard window is not 200k (see the module docstring). Pattern on the model id or alias.
 MODEL_WINDOWS = ((re.compile(r"claude-opus-(?:[5-9]|\d{2})(?:\b|-)|^opus$", re.I), 1_000_000),)
-ENGINE_BY_APP = {"claude-code": "claude", "claude": "claude", "codex": "codex"}
+ENGINE_BY_APP = {"claude-code": "claude", "claude": "claude", "codex": "codex", "antigravity": "agy", "agy": "agy"}
 CLAUDE_YOLO_FLAGS = ("--dangerously-skip-permissions",)
 CODEX_YOLO_FLAGS = ("--dangerously-bypass-approvals-and-sandbox", "--yolo")
 # Claude Code built-in slash commands: not skills (ccstatusline counts every /command; we do not).
@@ -396,6 +406,8 @@ def detect_engine(info: dict, procs: list[tuple[int, list[str]]]) -> str | None:
             return "claude"
         if "codex" in words:
             return "codex"
+        if any(w in AGY_PROGRAMS for w in words):
+            return "agy"
     return None
 
 
@@ -1139,6 +1151,271 @@ def _codex_limits(rl: dict) -> list[dict] | None:
     return limits or None
 
 
+# ---------------------------------------------------------------- Antigravity CLI (agy)
+
+AGY_PROGRAMS = ("agy", "antigravity")
+AGY_YOLO = "--dangerously-skip-permissions"
+AGY_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+AGY_MODELS_TTL = 24 * 3600
+AGY_USAGE_TTL = 300  # seconds before a usage read is refreshed in the background
+AGY_REFRESH_S = 120  # a background refresh started this recently is still running
+AGY_TIMEOUT_S = 30
+AGY_AUTH_RE = re.compile(r"applyAuthResult: email=([^,\s]*), authMethod=([A-Za-z0-9_-]+)")
+AGY_SELECTED_RE = re.compile(r'Propagating selected model override to backend: label="([^"]+)"')
+# authMethod values seen in Antigravity's log, as Settings words. Unverified values are not shown.
+AGY_AUTH_LABELS = {"consumer": "Signed in with Google"}
+AGY_WINDOWS = {"weekly": "week", "daily": "day", "hourly": "1h"}
+
+
+def agy_home() -> Path:
+    """The Antigravity CLI's folder: settings.json, conversations and its logs (no environment override exists)."""
+    return Path.home() / ".gemini" / "antigravity-cli"
+
+
+def _herdr_data() -> Path:
+    return Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config" / "herdr-app") / "data" / "claudex"
+
+
+def agy_command() -> list[str] | None:
+    """argv that runs the agy executable for a subcommand: $CLAUDEX_AGY or config.json's "agy" up to the agy
+    word (a launcher like `mise x -- agy` stays, flags after it go), else agy on PATH."""
+    for command in (os.environ.get("CLAUDEX_AGY"), _read_json(_herdr_data() / "config.json").get("agy")):
+        if not isinstance(command, str) or not command.strip():
+            continue
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            continue
+        index = next((i for i, w in enumerate(words) if Path(w).name in AGY_PROGRAMS), None)
+        if index is None:
+            continue
+        words = words[:index + 1]
+        sets = 0
+        while sets < len(words) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[sets]):
+            name, _, value = words[sets].partition("=")
+            words[sets] = f"{name}={os.path.expanduser(os.path.expandvars(value))}"
+            sets += 1
+        words[sets:] = [os.path.expanduser(w) for w in words[sets:]]
+        return ["env", *words] if sets else words
+    found = next((shutil.which(name) for name in AGY_PROGRAMS if shutil.which(name)), None)
+    return [found] if found else None
+
+
+def _agy_run(*args: str, timeout: float = AGY_TIMEOUT_S) -> str | None:
+    """stdout of `agy <args>`, None when agy is missing, fails or times out."""
+    argv = agy_command()
+    if not argv:
+        return None
+    try:
+        res = subprocess.run([*argv, *args], capture_output=True, text=True, timeout=timeout, check=False,
+                             stdin=subprocess.DEVNULL, cwd=str(Path.home()))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.stdout if res.returncode == 0 else None
+
+
+def _agy_logs(limit: int = 5) -> list[Path]:
+    """The newest CLI logs first (one per run)."""
+    return [path for _, path, _, _ in _by_mtime((agy_home() / "log").glob("cli-*.log"))[:limit]]
+
+
+def _agy_log_last(pattern: re.Pattern, limit: int = 5) -> re.Match | None:
+    """The last match of pattern in the newest log that has one."""
+    for path in _agy_logs(limit):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        matches = list(pattern.finditer(text))
+        if matches:
+            return matches[-1]
+    return None
+
+
+def agy_auth() -> dict:
+    """How the CLI last signed in, from its log: {"method": raw authMethod, "label": Settings words or None,
+    "email": ...}. The email stays local (account label), like Claude's and Codex's."""
+    match = _agy_log_last(AGY_AUTH_RE)
+    if not match:
+        return {"method": None, "label": None, "email": None}
+    email, method = match[1].strip() or None, match[2]
+    return {"method": method, "label": AGY_AUTH_LABELS.get(method), "email": email if email and "@" in email else None}
+
+
+def agy_account() -> dict:
+    """The one Antigravity account: the CLI keeps its sign-in in the OS keyring, not in a folder."""
+    return {"dir": str(agy_home()), "label": agy_auth()["email"] or "default", "default": True}
+
+
+def _write_cache(name: str, data: dict) -> None:
+    path = cache_root() / name
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
+        try:
+            with tmp:
+                json.dump(data, tmp)
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    except OSError as exc:
+        log.debug("%s not saved: %s", name, exc)
+
+
+def parse_agy_models(text: str) -> list[dict]:
+    """`agy models` rows ("id<TAB>label") as [{"id", "label"}]; other lines (progress) are skipped."""
+    models = []
+    for line in text.splitlines():
+        model_id, tab, label = line.partition("\t")
+        if tab and model_id.strip() and " " not in model_id.strip():
+            models.append({"id": model_id.strip(), "label": label.strip() or model_id.strip()})
+    return models
+
+
+def agy_models(refresh: bool = False, cached_only: bool = False) -> list[dict]:
+    """The models `agy models` lists, cached a day in $XDG_CACHE_HOME/claudex/agy-models.json."""
+    data = _read_json(cache_root() / "agy-models.json")
+    models = [m for m in data.get("models") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
+    fresh = (_num(data.get("at")) or 0) > time.time() - AGY_MODELS_TTL
+    if cached_only or (fresh and models and not refresh):
+        return models
+    out = _agy_run("models")
+    found = parse_agy_models(out) if out else []
+    if found:
+        _write_cache("agy-models.json", {"at": _now(), "models": found})
+        return found
+    return models
+
+
+def _agy_effort_of(label: str | None) -> str | None:
+    """'Gemini Helium (High)' → 'high': Antigravity names a model with its reasoning level."""
+    match = re.search(r"\(([A-Za-z]+)\)\s*$", label or "")
+    effort = match[1].lower() if match else None
+    return effort if effort in AGY_EFFORTS else None
+
+
+def agy_label(model: str | None, models: list[dict] | None = None) -> str | None:
+    """The label `agy models` gives an id (an id or a label as is otherwise)."""
+    if not model:
+        return None
+    for item in agy_models(cached_only=True) if models is None else models:
+        if model in (item.get("id"), item.get("label")):
+            return item.get("label") or model
+    return model
+
+
+def agy_defaults() -> dict:
+    """What agy uses without --model: settings.json's "model" (a label), as the CLI resolved it in its log when the
+    name was retired, else the model the last session selected; the effort is the label's reasoning level."""
+    model = _model(_read_json(agy_home() / "settings.json").get("model"))
+    label = last = None
+    if model:
+        resolved = _agy_log_last(re.compile(r'model alias "' + re.escape(model) + r'" resolved to "([^"]+)"'), 3)
+        label = resolved[1] if resolved else agy_label(model)
+    else:
+        selected = _agy_log_last(AGY_SELECTED_RE, 3)
+        last = selected[1] if selected else None
+        label = last
+    ids = {item.get("label"): item.get("id") for item in agy_models(cached_only=True)}
+    effort = _agy_effort_of(label)
+    source = "settings" if model else "last_session" if last else "unknown"
+    return {"model": ids.get(label) or label, "model_label": label, "effort": effort,
+            "source": {"model": source, "effort": source if effort else "unknown"}}
+
+
+def parse_agy_usage(data: object) -> list[dict] | None:
+    """`agy usage --json` groups and buckets as limits (most used first): window → label, the remaining
+    fraction → percent used, reset_time → resets_at."""
+    groups = _dict(_dict(_dict(data).get("command")).get("data")).get("groups")
+    limits = []
+    for group in groups if isinstance(groups, list) else []:
+        buckets = _dict(group).get("buckets")
+        for bucket in buckets if isinstance(buckets, list) else []:
+            bucket = _dict(bucket)
+            remaining = _num(bucket.get("remaining_fraction"))
+            if remaining is None:
+                continue
+            window = bucket.get("window") if isinstance(bucket.get("window"), str) else ""
+            limits.append({"label": AGY_WINDOWS.get(window, window or "?"),
+                           "percent": round(max(0.0, min(100.0, (1 - remaining) * 100)), 1),
+                           "resets_at": _int(_iso_ts(bucket.get("reset_time"))),
+                           "group": _dict(group).get("name") if isinstance(_dict(group).get("name"), str) else None})
+    return sorted(limits, key=lambda l: -l["percent"]) or None
+
+
+def parse_agy_usage_text(text: str) -> list[dict] | None:
+    """`agy usage` text rows: "<group>\t<limit name>\t<N>%\t<reset ISO>"."""
+    limits = []
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.split("\t")]
+        if len(cells) < 3 or not cells[2].endswith("%"):
+            continue
+        value = _num(cells[2][:-1])
+        if value is None:
+            continue
+        name = cells[1].lower()
+        label = "week" if "week" in name else "day" if "dai" in name else "?"
+        used = 100 - value if "remaining" in name else value
+        limits.append({"label": label, "percent": round(max(0.0, min(100.0, used)), 1),
+                       "resets_at": _int(_iso_ts(cells[3])) if len(cells) > 3 else None, "group": cells[0] or None})
+    return sorted(limits, key=lambda l: -l["percent"]) or None
+
+
+def refresh_agy_usage() -> list[dict] | None:
+    """Run `agy usage --json` once and cache its limits; keep the previous limits on failure."""
+    old = _read_json(cache_root() / "agy-usage.json")
+    out = _agy_run("usage", "--json")
+    limits = None
+    if out:
+        try:
+            limits = parse_agy_usage(json.loads(out))
+        except ValueError:
+            limits = parse_agy_usage_text(out)
+    _write_cache("agy-usage.json", {"at": _now(), "limits": limits if limits else old.get("limits"),
+                                    "ok": bool(limits)})
+    return limits
+
+
+def agy_limits(background: bool = True) -> list[dict] | None:
+    """Antigravity's limits from the cache; a stale cache starts one background `agy usage` (never waits on it)."""
+    path = cache_root() / "agy-usage.json"
+    data = _read_json(path)
+    now = time.time()
+    if background and (_num(data.get("at")) or 0) < now - AGY_USAGE_TTL \
+            and (_num(data.get("refresh_at")) or 0) < now - AGY_REFRESH_S and agy_command():
+        _write_cache("agy-usage.json", {**data, "refresh_at": _now()})
+        try:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_agy-usage"], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            log.debug("agy usage refresh failed: %s", exc)
+    limits = data.get("limits")
+    if not isinstance(limits, list):
+        return None
+    limits = [l for l in limits if isinstance(l, dict) and _num(l.get("percent")) is not None]
+    return _fresh(limits, now) if limits else None
+
+
+def agy_status(info: dict, procs: list[tuple[int, list[str]]]) -> dict:
+    """An Antigravity dev: model, effort and permissions from its launch flags; account and cached limits."""
+    st = empty_status()
+    st["engine"], st["engine_name"] = "agy", basic_names().get("agy") or basic_names().get("antigravity") or "Antigravity"
+    proc = engine_proc(procs, "agy") or engine_proc(procs, "antigravity")
+    argv = proc[1] if proc else (_dict(info.get("foreground")).get("argv") or info.get("argv") or [])
+    argv = [a for a in argv if isinstance(a, str)]
+    model = _flag_value(argv, "--model")
+    st["model"] = model
+    st["model_label"] = agy_label(model)
+    if not model:
+        st["model_default"] = agy_defaults().get("model_label")
+    effort = _flag_value(argv, "--effort")
+    st["effort"] = effort if effort in AGY_EFFORTS else _agy_effort_of(st["model_label"] or st["model_default"])
+    st["mode"] = "yolo" if AGY_YOLO in argv else "safe" if argv else None
+    st["account"] = agy_account()
+    st["limits"] = agy_limits()
+    return st
+
+
 # ---------------------------------------------------------------- account defaults
 
 
@@ -1303,6 +1580,10 @@ def _defaults(engine: str, directory: Path, *, env_model: str | None = None, pro
 
 
 def defaults_of(engine: str, account: str | None) -> dict:
+    if engine == "agy":  # one account: --account is ignored
+        auth = agy_auth()
+        return {"engine": engine, "account": agy_account(), **agy_defaults(), "auth": auth["label"],
+                "auth_method": auth["method"]}
     if account is None:
         account = os.environ.get("CLAUDE_CONFIG_DIR" if engine == "claude" else "CODEX_HOME")
     directory = Path(os.path.expanduser(account)) if account and account != "default" else Path.home() / f".{engine}"
@@ -1340,13 +1621,15 @@ def status_of(addr: str, cache: Cache) -> dict:
     state = _dict(info.get("status")).get("state") or info.get("state")
     try:
         engine = detect_engine(info, [])
-        if engine in (None, "claude", "codex"):
+        if engine in (None, "claude", "codex", "agy", "antigravity"):
             procs = process_tree(info.get("pid") or _dict(info.get("foreground")).get("pid"))
             engine = engine or detect_engine(info, procs)
         if engine == "claude":
             st = claude_status(addr, info, procs, cache)
         elif engine == "codex":
             st = codex_status(addr, info, procs, cache)
+        elif engine in ("agy", "antigravity"):
+            st = agy_status(info, procs)
         else:
             st = empty_status()
             if engine:
@@ -1409,6 +1692,8 @@ def _newest_claude_limits(config: Path) -> list[dict] | None:
 
 def profile_of(engine: str, account: str, cache: Cache | None) -> dict:
     """What a role would run on before any session exists: its account and the account's last known usage limits."""
+    if engine in ("agy", "antigravity"):
+        return {"engine": "agy", "account": agy_account(), "limits": agy_limits()}
     if engine not in ("claude", "codex"):
         if engine in basic_names():
             return {"engine": engine, "engine_name": basic_names()[engine], "account": None, "limits": None}
@@ -1421,7 +1706,8 @@ def profile_of(engine: str, account: str, cache: Cache | None) -> dict:
 
 def main(argv: list[str]) -> int:
     usage = ("usage: claudex-status TERMINAL... | --profile ENGINE [--account DIR]\n"
-             "       claudex-status defaults --engine claude|codex [--account DIR|default] [--json]")
+             "       claudex-status defaults --engine claude|codex|agy [--account DIR|default] [--json]\n"
+             "       claudex-status models --engine agy [--refresh] [--json]")
     if argv in (["-h"], ["--help"]):
         print(usage)
         return 0
@@ -1429,11 +1715,24 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["defaults"]:
         import argparse
         parser = argparse.ArgumentParser(prog="claudex-status defaults", allow_abbrev=False)
-        parser.add_argument("--engine", choices=("claude", "codex"), required=True)
+        parser.add_argument("--engine", choices=("claude", "codex", "agy"), required=True)
         parser.add_argument("--account", metavar="DIR|default")
         parser.add_argument("--json", action="store_true", help="print JSON (the default)")
         args = parser.parse_args(argv[1:])
         print(json.dumps(defaults_of(args.engine, args.account)))
+        return 0
+    if argv[:1] == ["models"]:
+        # claudex-status models --engine agy: [{"id", "label"}] from `agy models`, cached a day (see CONTRACT.md)
+        import argparse
+        parser = argparse.ArgumentParser(prog="claudex-status models", allow_abbrev=False)
+        parser.add_argument("--engine", choices=("agy",), required=True)
+        parser.add_argument("--refresh", action="store_true", help="ask agy again even if the cache is fresh")
+        parser.add_argument("--json", action="store_true", help="print JSON (the default)")
+        args = parser.parse_args(argv[1:])
+        print(json.dumps(agy_models(refresh=args.refresh)))
+        return 0
+    if argv == ["_agy-usage"]:  # internal: the background refresh agy_limits starts
+        refresh_agy_usage()
         return 0
     if argv[:1] == ["--profile"]:
         valid = (len(argv) in (2, 4) and not argv[1].startswith("-")

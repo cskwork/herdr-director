@@ -92,6 +92,7 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(cd, "AGENTS", tmp_path / "agents.json")
     monkeypatch.delenv("CLAUDEX_CODEX", raising=False)
     monkeypatch.delenv("CLAUDEX_CLAUDE", raising=False)
+    monkeypatch.delenv("CLAUDEX_AGY", raising=False)
     monkeypatch.setattr(cd, "statusline_command", lambda: "")
 
     def write(config=None, state=None, agents=None):
@@ -179,8 +180,10 @@ def test_catalog_fallback(settings, data):
     if data is not None:
         cd.AGENTS.write_text(data)
     rows = cd.list_engines(settings.root)
-    assert {r["key"] for r in rows} == {"claude", "codex"}
-    assert all(r["allowed"] and r["support"] == "full" for r in rows)
+    assert {r["key"] for r in rows} == {"claude", "codex", "agy"}
+    assert all(r["support"] == "full" for r in rows)
+    # Antigravity is a known full engine, but only the default and the lead engine are allowed without a list.
+    assert {r["key"] for r in rows if r["allowed"]} == {"claude", "codex"}
     assert [r["key"] for r in rows if r["default"]] == ["codex"]
 
 
@@ -238,7 +241,7 @@ def test_engines_json_and_text(settings, started, capsys):
     before = cd.AGENTS.read_bytes()
     assert cd.main(["engines", "--json"]) == 0
     rows = {r["key"]: r for r in json.loads(capsys.readouterr().out)}
-    assert set(rows) == {"codex", "claude", "gemini", "cursor"}
+    assert set(rows) == {"codex", "claude", "agy", "gemini", "cursor"}
     assert rows["gemini"] == {"key": "gemini", "name": "Gemini", "installed": True, "allowed": True,
                               "default": False, "support": "basic", "command": ["gemini"], "yolo_flags": ["--yolo"],
                               "settings": {"model": "", "effort": "", "mode": "yolo", "account": "", "command": "gemini"}}
@@ -1786,3 +1789,130 @@ def test_failed_send_preserves_concurrent_report(fake, tmp_path, monkeypatch):
     assert cd.main(["ask", "x", "--file", _brief(tmp_path), "--expect", str(report)]) == 1
     assert report.read_text() == "concurrent"
     assert [p.read_text() for p in tmp_path.glob(".claudex-previous-*")] == ["before"]
+
+
+# ---------------------------------------------------------------- Antigravity (agy)
+
+AGY = {"key": "antigravity", "name": "Antigravity", "run": ["agy"], "installed": True}
+
+
+def _agy_trust(cwd):
+    """Antigravity CLI 1.6's folder prompt, "Yes" selected."""
+    return (f"Accessing workspace:\n\n{cwd}\n\nDo you trust the contents of this project?\n\n"
+            "Antigravity CLI requires permission to read, edit, and execute files here.\n\n"
+            "> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm")
+
+
+def test_agy_catalog_alias_is_one_full_engine(settings):
+    """Herdr's `antigravity` key and Claudex's `agy` are one full engine, in the catalog and in saved settings."""
+    root = settings.root
+    dev = {"engine": "codex", "engines": ["antigravity"],
+           "agents": {"antigravity": {"model": "gemini-a", "effort": "low", "mode": "safe"}}}
+    settings.write(agents=[AGY], state={"projects": {root: {"dev": dev}}})
+    rows = {r["key"]: r for r in cd.list_engines(root)}
+    assert "antigravity" not in rows
+    assert rows["agy"]["name"] == "Antigravity" and rows["agy"]["installed"] and rows["agy"]["allowed"]
+    assert rows["agy"]["support"] == "full" and rows["agy"]["command"] == ["agy"]
+    assert rows["agy"]["yolo_flags"] == [cd.AGY_YOLO]
+    assert rows["agy"]["settings"] == {"model": "gemini-a", "effort": "low", "mode": "safe", "account": "",
+                                       "command": "agy"}
+    spec = cd.resolve_spec(root, "antigravity")
+    assert (spec.engine, spec.model, spec.effort, spec.mode) == ("agy", "gemini-a", "low", "safe")
+    # The canonical entry wins over the alias.
+    dev["agents"]["agy"] = {"model": "gemini-b"}
+    settings.write(state={"projects": {root: {"dev": dev}}})
+    assert cd.resolve_spec(root, "agy").model == "gemini-b"
+
+
+def test_agy_is_never_a_lead_or_multi_account_engine(settings):
+    """A lead saved as agy falls back to Claude; multiple accounts without a list allow only Claude and Codex."""
+    root = settings.root
+    project = {"lead": {"engine": "agy"}, "dev": {"engine": "codex",
+               "multi_account": {"enabled": True, "ack_at": "2026-12-17T13:20:00Z"}}}
+    settings.write(state={"projects": {root: project}})
+    assert cd.DevSettings(root).lead_engine == "claude"
+    assert cd.DevSettings(root).allowed == {"codex", "claude"}
+    with pytest.raises(cd.EngineMismatch):
+        cd.resolve_spec(root, "agy")
+
+
+def test_agy_env_override_and_config(settings, monkeypatch):
+    root = settings.root
+    assert cd.base_command("agy", root) == ["agy"]
+    settings.write(config={"agy": "mise x -- agy"})
+    assert cd.base_command("agy", root) == ["mise", "x", "--", "agy"]
+    monkeypatch.setenv("CLAUDEX_AGY", "/opt/agy/bin/agy --sandbox")
+    assert cd.base_command("agy", root) == ["/opt/agy/bin/agy", "--sandbox"]
+    assert cd.base_command("codex", root) == ["codex"]
+
+
+def test_agy_argv_yolo_and_safe(settings):
+    """Skip-permissions in yolo only; --model and --effort last; no account variable."""
+    assert cd.build_argv(_spec("agy", model="gemini-x", effort="low")) == [
+        "agy", cd.AGY_YOLO, "--model", "gemini-x", "--effort", "low"]
+    assert cd.build_argv(_spec("agy", mode="safe")) == ["agy"]
+    base = ["/opt/bin/antigravity", cd.AGY_YOLO, "--model", "old", "--effort=high"]
+    assert cd.build_argv(_spec("agy", base, mode="safe", model="new")) == [
+        "/opt/bin/antigravity", "--effort=high", "--model", "new"]
+    assert cd.build_argv(_spec("agy", base, effort="max")) == [
+        "/opt/bin/antigravity", "--model", "old", cd.AGY_YOLO, "--effort", "max"]
+
+
+def test_agy_wrapper_owns_mode(settings):
+    """A launcher Claudex cannot see into keeps its own permissions; model and effort still apply."""
+    wrapper = ["mise", "x", "--", "agy"]
+    assert cd.build_argv(_spec("agy", wrapper, model="m")) == [*wrapper, "--model", "m"]
+    assert cd.build_argv(_spec("agy", wrapper, mode="safe")) == wrapper
+
+
+def test_agy_has_one_account(settings, caplog):
+    """No account folder: a saved account is ignored, --account other than default is refused."""
+    root = settings.root
+    dev = {"engine": "agy", "agents": {"agy": {"account": str(settings.tmp)}},
+           "multi_account": {"enabled": True, "ack_at": "2026-12-17T13:20:00Z"}}
+    settings.write(state={"projects": {root: {"dev": dev}}})
+    assert cd.resolve_spec(root).account == ""
+    assert cd.resolve_spec(root, account="default").account == ""
+    with pytest.raises(cd.AccountMismatch, match="one signed-in account"):
+        cd.resolve_spec(root, account=str(settings.tmp))
+
+
+def test_agy_dry_run_trusts_only_the_dev_folder(settings, monkeypatch, capsys):
+    """Session-only --settings trust the worktree; a base with its own --settings is left alone."""
+    monkeypatch.setattr(cd, "project_root", lambda cwd: settings.root)
+    monkeypatch.setattr(cd.subprocess, "run", lambda *a, **k: pytest.fail("no subprocess in a dry run"))
+    settings.write(state={"projects": {settings.root: {"dev": {"engines": ["agy"]}}}})
+    cwd = settings.tmp / 'wt "a"'
+    cwd.mkdir()
+    assert cd.main(["start", "fix", "--cwd", str(cwd), "--engine", "agy", "--effort", "high", "--dry-run"]) == 0
+    out = shlex.split(capsys.readouterr().out)
+    assert "claudex.engine=agy" in out
+    argv = _dev_argv(out, "agy")
+    assert argv[:-2] == ["agy", cd.AGY_YOLO, "--effort", "high"]
+    assert argv[-2] == "--settings" and json.loads(argv[-1]) == {"trustedWorkspaces": [str(cwd.resolve())]}
+    monkeypatch.setenv("CLAUDEX_AGY", "agy --settings=/tmp/mine.json")
+    assert cd.main(["start", "fix", "--cwd", str(cwd), "--engine", "agy", "--dry-run"]) == 0
+    argv = _dev_argv(shlex.split(capsys.readouterr().out), "agy")
+    assert argv == ["agy", "--settings=/tmp/mine.json", cd.AGY_YOLO]
+
+
+def test_start_agy_answers_its_trust_dialog_once(started, settings, monkeypatch):
+    """With its own --settings, the base still shows Antigravity's folder prompt: enter, once, then idle."""
+    monkeypatch.setenv("CLAUDEX_AGY", "agy --settings={}")
+    settings.write(state={"projects": {settings.root: {"dev": {"engines": ["agy"]}}}})
+    cwd = settings.root
+    hc = started([None, ("blocked", 0), ("blocked", 0), ("idle", 0)], screen=_agy_trust(cwd))
+    assert cd.start("fix", cwd, engine="agy").fresh
+    assert hc.sent("keys") == [["hc", "keys", "--json", "t9", "enter"]]
+
+
+def test_agy_trust_requires_matching_terminal_and_screen(settings):
+    cwd = settings.root
+    assert cd.agy_dialog(_agy_trust(cwd), cwd, {"cwd": cwd}) == ("trust", ["enter"])
+    assert cd.agy_dialog(_agy_trust(cwd), cwd, {}) is None
+    assert cd.agy_dialog(_agy_trust(cwd), cwd, {"cwd": cwd, "foreground": {"cwd": "/else"}}) is None
+    assert cd.agy_dialog(_agy_trust(cwd + "-other"), cwd, {"cwd": cwd}) is None
+    assert cd.agy_dialog(_agy_trust(cwd).replace("> Yes", "  Yes").replace("  No, exit", "> No, exit"),
+                         cwd, {"cwd": cwd}) is None
+    home = str(Path.home().resolve())
+    assert cd.agy_dialog(_agy_trust(home), home, {"cwd": home}) is None

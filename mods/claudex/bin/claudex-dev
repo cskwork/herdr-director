@@ -47,11 +47,14 @@ $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
             An agent may select the engine default or the permitted role account. A missing folder or
             disallowed saved account falls back to default with a warning. A different --account is refused.
             With dev.multi_account enabled and ack_at set, any account is allowed on permitted
-            full engines. Without dev.engines this also permits both full engines.
-    base    $CLAUDEX_CODEX / $CLAUDEX_CLAUDE > agent.command (basic only)
+            full engines. Without dev.engines this also permits Claude and Codex.
+            agy (Antigravity) has one account: its sign-in lives in the OS keyring, not a folder. A saved
+            account is ignored and --account other than default exits 2.
+    base    $CLAUDEX_CODEX / $CLAUDEX_CLAUDE / $CLAUDEX_AGY > agent.command (basic only)
             > config projects[<root>].<engine> > longest rules[].prefix .<engine>
             > config .<engine> > bare CLI (full) or config engines.<key>.command > agents.json run (basic)
-<root> is the repository's main checkout (also from a worktree).
+<root> is the repository's main checkout (also from a worktree). Herdr's catalog key `antigravity` (and saved settings
+under it) is read as `agy`. Only claude and codex can lead.
 `hc run` has no shell: leading `VAR=value` words of a base command become `env VAR=value` ($VAR and ~ expanded).
 An account is applied as CLAUDE_CONFIG_DIR (claude) or CODEX_HOME (codex) in front of the base command, and wins
 over the same variable set or unset there. The default unsets it even when inherited.
@@ -67,16 +70,20 @@ Full engines run the base command plus Claudex's flags:
     claude  yolo: --dangerously-skip-permissions; model: --model M; effort: --effort E (Claude Code's own flag,
             low|medium|high|xhigh|max: no MAX_THINKING_TOKENS mapping is needed); --settings JSON with
             "statusLine" = claudex-statusline (when installed) and, in yolo, "skipDangerousModePermissionPrompt"
+    agy     yolo: --dangerously-skip-permissions; model: --model M; effort: --effort E (none|low|medium|high|xhigh|
+            max); folder trust for this session only: --settings '{"trustedWorkspaces":["/resolved/cwd"]}' unless
+            the base has its own --settings. Safe adds nothing: Antigravity's own agent mode decides (Auto by default).
     - A flag already in the base command is not added again (clap rejects some repeated flags); a model or effort
       already in the base is replaced by the one picked here.
     - A base that is a wrapper Claudex cannot see into (its program, after `env` and VAR=value words, is not
-      `codex` / `claude`, e.g. `mise codex`) gets model, effort and Codex folder trust. The wrapper owns yolo,
+      `codex` / `claude` / `agy`, e.g. `mise codex`) gets model, effort and folder trust. The wrapper owns yolo,
       the daemon, the TUI and the settings.
     - mode safe removes the yolo flags visible in the base (not those inside a wrapper) and adds none: the dev then
       asks before acting, and every approval is an exit 3 for the lead to answer.
 
 Both modes trust the new dev's --cwd. Interactive Claude Code can remember this decision for the repository.
-`start` answers its folder dialog once after checking the paths. Only yolo answers the Bypass Permissions warning.
+`start` answers its folder dialog once after checking the paths. Antigravity's folder prompt (shown when the base
+brings its own --settings) is answered the same way. Only yolo answers the Bypass Permissions warning.
 
 Labels (read by the mod): claudex.role=dev, claudex.number, claudex.engine, claudex.task, claudex.slug, claudex.lead (the lead's
 $HC_TERMINAL_ID, omitted when unset), claudex.project. Terminal name: cx-<name>, at most 32 chars of [a-z0-9-_].
@@ -112,7 +119,10 @@ SEND_TIMEOUT_S = 5.0  # hc send waits for the agent's screen to settle: one atte
 SEND_CHECK_WAITS = (2.0, 3.0, 3.0)  # after each timed-out send, the pause before checking whether it landed
 SEND_TAIL_LINES = 12  # the bottom of the screen, where an agent's prompt shows pasted text
 HISTORY_LINES = 20000  # history kept by --log
-FULL_ENGINES = {"codex": "Codex", "claude": "Claude Code"}
+FULL_ENGINES = {"codex": "Codex", "claude": "Claude Code", "agy": "Antigravity"}
+LEAD_ENGINES = ("codex", "claude")  # engines that can lead, and the ones with account folders
+ENGINE_ALIASES = {"antigravity": "agy"}  # Herdr's catalog key for the Antigravity CLI
+AGY_PROGRAMS = ("agy", "antigravity")  # the Antigravity CLI's executable and its symlink
 MODES = ("yolo", "safe")
 IDLE = {"idle", "done"}
 STUCK = {"blocked", "error"}  # the lead must look: exit 3
@@ -120,14 +130,20 @@ SETTINGS_DIR = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "
 CONFIG = SETTINGS_DIR / "config.json"
 STATE = SETTINGS_DIR / "state.json"
 AGENTS = SETTINGS_DIR / "agents.json"
-ENV_OVERRIDE = {"codex": "CLAUDEX_CODEX", "claude": "CLAUDEX_CLAUDE"}
+ENV_OVERRIDE = {"codex": "CLAUDEX_CODEX", "claude": "CLAUDEX_CLAUDE", "agy": "CLAUDEX_AGY"}
 CODEX_YOLO = "--dangerously-bypass-approvals-and-sandbox"
 CODEX_ALT_SCREEN = 'tui.alternate_screen="never"'
 CLAUDE_YOLO = "--dangerously-skip-permissions"
-YOLO_FLAGS = {"codex": [CODEX_YOLO], "claude": [CLAUDE_YOLO], "gemini": ["--yolo"]}
+AGY_YOLO = "--dangerously-skip-permissions"
+YOLO_FLAGS = {"codex": [CODEX_YOLO], "claude": [CLAUDE_YOLO], "agy": [AGY_YOLO], "gemini": ["--yolo"]}
 ACCOUNT_ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 CLAUDE_ACCEPT = re.compile(r"^\s*(?:2\.\s*)?yes, i accept\s*$", re.I | re.M)
+
+
+def canon(key: object) -> str:
+    """One engine key per CLI: Herdr's catalog names the Antigravity CLI `antigravity`, Claudex `agy`."""
+    return ENGINE_ALIASES.get(key, key) if isinstance(key, str) else ""
 
 
 # ---------------------------------------------------------------- settings and command
@@ -213,7 +229,7 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
     for item in agents if isinstance(agents, list) else []:
         if not isinstance(item, dict):
             continue
-        key, run = _text(item.get("key")), item.get("run")
+        key, run = canon(_text(item.get("key"))), item.get("run")
         if (not key or key == "claudex" or not isinstance(run, list) or not run or not _text(run[0])
                 or not all(isinstance(arg, str) and "\0" not in arg for arg in run)):
             continue
@@ -227,6 +243,7 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
     custom = cfg.get("engines")
     if isinstance(custom, dict):
         for key, item in custom.items():
+            key = canon(key)
             if not _text(key) or key == "claudex" or not isinstance(item, dict):
                 continue
             if key not in engines and _text(item.get("command")):
@@ -301,6 +318,24 @@ def _resolve_account(engine: str, saved: str, account: str | None, multi: bool) 
     return saved
 
 
+def _canon_dev(dev: dict) -> dict:
+    """dev settings with alias keys (`antigravity`) read as their engine (`agy`); the canonical entry wins."""
+    dev = dict(dev)
+    if isinstance(dev.get("engine"), str):
+        dev["engine"] = canon(dev["engine"])
+    if isinstance(dev.get("engines"), list):
+        keys = [canon(e) if isinstance(e, str) else e for e in dev["engines"]]
+        dev["engines"] = [e for i, e in enumerate(keys) if not isinstance(e, str) or e not in keys[:i]]
+    agents = dev.get("agents")
+    if isinstance(agents, dict):
+        merged = {k: v for k, v in agents.items() if k not in ENGINE_ALIASES}
+        for alias, key in ENGINE_ALIASES.items():
+            if alias in agents and key not in merged:
+                merged[key] = agents[alias]
+        dev["agents"] = merged
+    return dev
+
+
 class DevSettings:
     """One project snapshot shared by engine discovery and dispatch."""
 
@@ -309,13 +344,13 @@ class DevSettings:
         self.cfg = _read_json(CONFIG)
         self.engines = engine_catalog(self.cfg)
         project = _for_root(_read_json(STATE).get("projects"), root)
-        self.dev = project["dev"] if isinstance(project.get("dev"), dict) else {}
+        self.dev = _canon_dev(project["dev"]) if isinstance(project.get("dev"), dict) else {}
         self.lead = project["lead"] if isinstance(project.get("lead"), dict) else {}
         roles = self.cfg.get("roles") if isinstance(self.cfg.get("roles"), dict) else {}
-        self.default = next((e for e in (self.dev.get("engine"), roles.get("dev"))
+        self.default = next((e for e in (self.dev.get("engine"), canon(roles.get("dev")))
                              if _text(e) in self.engines), "codex")
         self.lead_engine = next((e for e in (self.lead.get("engine"), roles.get("lead"))
-                                 if _text(e) in FULL_ENGINES), "claude")
+                                 if _text(e) in LEAD_ENGINES), "claude")
         self.multi = _multi_account_enabled(self.dev.get("multi_account"))
         self.allowed = {self.default}
         if "engines" in self.dev:
@@ -323,7 +358,7 @@ class DevSettings:
             if isinstance(keys, list):
                 self.allowed.update(e for e in keys if _text(e) in self.engines)
         elif self.multi:
-            self.allowed.update(FULL_ENGINES)
+            self.allowed.update(LEAD_ENGINES)
         elif self.dev.get("lead_as_dev") is not False:
             self.allowed.add(self.lead_engine)
 
@@ -382,6 +417,11 @@ class DevSettings:
         defaults = agent if agent is not None else legacy
         spec.model = model if model is not None else _text(defaults.get("model"))
         spec.effort = effort if effort is not None else _text(defaults.get("effort"))
+        if key not in ACCOUNT_ENV:
+            # Antigravity keeps its sign-in in the OS keyring, not in a folder: one account, never switched.
+            if account not in (None, "", "default"):
+                raise AccountMismatch(f"claudex-dev: {key} has one signed-in account: --account is not supported")
+            return spec
 
         # The role still limits which accounts may be saved, even when its defaults no longer apply.
         lead = key != self.default and key == self.lead_engine
@@ -412,7 +452,7 @@ def resolve_spec(root: str, engine: str = "", model: str | None = None, effort: 
     if mode and mode not in MODES:
         raise ValueError(f"unknown mode {mode!r} (yolo or safe)")
     settings = DevSettings(root)
-    return settings.spec(engine or settings.default, cwd, model=model, effort=effort, mode=mode, account=account)
+    return settings.spec(canon(engine) or settings.default, cwd, model=model, effort=effort, mode=mode, account=account)
 
 
 def _program_index(argv: list[str], i: int = 0) -> int:
@@ -442,7 +482,7 @@ def _launches_full_engine(argv: list[str]) -> bool:
             continue
         program = Path(argv[i]).name
         i += 1
-        if program in FULL_ENGINES:
+        if program in FULL_ENGINES or program in AGY_PROGRAMS:
             return True
         if program == "mise":
             if i < len(argv) and argv[i] in ("exec", "x"):
@@ -579,7 +619,7 @@ def build_argv(spec: DevSpec) -> list[str]:
         if spec.mode == "yolo":
             argv.extend(flag for flag in YOLO_FLAGS.get(spec.engine, ()) if flag not in argv)
         return argv
-    plain = _program(argv) == spec.engine
+    plain = _program(argv) in (AGY_PROGRAMS if spec.engine == "agy" else (spec.engine,))
     yolo = spec.mode == "yolo"
     if not plain and not yolo:
         log.warning("mode safe: %s is a wrapper, its own flags may still skip approvals", _program(spec.base))
@@ -602,6 +642,20 @@ def build_argv(spec: DevSpec) -> list[str]:
         if spec.effort:
             argv += ["-c", f'model_reasoning_effort="{spec.effort}"']
         return with_account(argv, spec.engine, spec.account)
+    if spec.engine == "agy":
+        if spec.model:
+            argv = _drop_option(argv, ("--model",))
+        if spec.effort:
+            argv = _drop_option(argv, ("--effort",))
+        if plain:
+            argv = [t for t in argv if t != AGY_YOLO]
+            if yolo:
+                argv.append(AGY_YOLO)
+        if spec.model:
+            argv += ["--model", spec.model]
+        if spec.effort:
+            argv += ["--effort", spec.effort]
+        return argv
     # claude
     if spec.model:
         argv = _drop_option(argv, ("--model",))
@@ -1053,6 +1107,9 @@ def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance:
         trust = f'projects={{{path}={{trust_level="trusted"}}}}'
         if trust not in _codex_configs(argv):
             argv += ["-c", trust]
+    elif spec.engine == "agy" and not any(t == "--settings" or t.startswith("--settings=") for t in argv):
+        # Session-only settings (never saved): trust the dev's folder, or Antigravity asks at startup.
+        argv += ["--settings", json.dumps({"trustedWorkspaces": [cwd]}, ensure_ascii=False)]
     # A catalog key can coincide with the private Codex filter mode.
     mode = "basic" if spec.engine == "codex-bottom" else spec.engine
     if spec.engine == "codex" and _read_json(CONFIG).get("feed_bottom_codex") is True:
@@ -1094,6 +1151,22 @@ def claude_dialog(text: str, cwd: str, root: str, info: dict) -> tuple[str, list
     if lines[-3:] == ["❯ No, exit", yes, "enter to confirm · esc to cancel"]:
         return "trust", ["down", "enter"]
     if lines[-3:] == ["No, exit", "❯ " + yes, "enter to confirm · esc to cancel"]:
+        return "trust", ["enter"]
+    return None
+
+
+def agy_dialog(text: str, cwd: str, info: dict) -> tuple[str, list[str]] | None:
+    """Antigravity's folder trust prompt for exactly this dev's folder, with "Yes" selected (Claudex normally
+    trusts the folder with --settings; a base command with its own --settings still shows the prompt)."""
+    actual = (info.get("foreground") or {}).get("cwd") or info.get("cwd")
+    if actual != cwd or cwd == str(Path.home().resolve()):
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    paths = [line for line in lines if line.startswith(("/", "~/"))]
+    if ("Do you trust the contents of this project?" not in lines or ("Accessing workspace:", cwd) not in zip(lines, lines[1:])
+            or paths != [cwd]):
+        return None
+    if "> Yes, I trust this folder" in lines and "No, exit" in lines:
         return "trust", ["enter"]
     return None
 
@@ -1287,9 +1360,9 @@ def start(name: str, cwd: str, task: str = "", effort: str | None = None, model:
             return dev
         if info is None:
             raise StartupGone(f"{term} exited at startup")
-        if spec.engine == "claude" and st in {"starting", "blocked"}:
+        if spec.engine in ("claude", "agy") and st in {"starting", "blocked"}:
             text = screen(dev.address, 40)
-            dialog = claude_dialog(text, cwd, root, info)
+            dialog = claude_dialog(text, cwd, root, info) if spec.engine == "claude" else agy_dialog(text, cwd, info)
             if dialog:
                 if dialog[0] == "bypass" and spec.mode != "yolo":
                     raise StartupBlocked(f"{term} shows Claude Code's {dialog[0]} dialog (mode safe: answer it with "
@@ -1297,7 +1370,8 @@ def start(name: str, cwd: str, task: str = "", effort: str | None = None, model:
                 if dialog[0] not in answered:
                     hc("keys", dev.address, *dialog[1])
                     answered.add(dialog[0])
-                    log.info("%s: answered Claude Code's %s dialog (%s)", term, dialog[0], " ".join(dialog[1]))
+                    log.info("%s: answered %s's %s dialog (%s)", term, FULL_ENGINES[spec.engine], dialog[0],
+                             " ".join(dialog[1]))
                 st = "starting"
         if st in STUCK:
             raise StartupBlocked(f"{term} is {st} at startup:\n{screen(dev.address)}")
