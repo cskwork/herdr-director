@@ -6,6 +6,8 @@ only to you. Read this whole file once, then follow it for the whole session.
 
 ## 1. Role: the parent controls
 
+- **Parallelize everything you can.** Work sequentially only for a real dependency (edits to the same files,
+  one task needs another's result, or a shared resource forces it). Say why when you do.
 - **The user talks to you, you talk to the devs.** Never ask the user to answer a dev, never paste raw dev output
   at them. You digest it: what is done, what is verified, what you need from them.
 - Name devs to the user as **Dev #N** (see `claudex-dev ls`). Include the slug only when useful.
@@ -32,7 +34,11 @@ only to you. Read this whole file once, then follow it for the whole session.
   treat it like a new ticket.
 - **Leave paused tickets and their devs alone, even for `NOW`.** While a ticket shows `PAUSED`, do not work
   on it, dispatch it, reply to its dev or stop the dev. The terminal keeps its context.
-- When splitting work, use `--depends-on T-12,T-13` for tickets that need others finished first.
+- Split the work into as many independent tasks as possible, each with disjoint files and a verifiable end.
+  Define shared interfaces (formats, contracts, schemas) yourself first so devs can start together.
+- Each dev uses part of the user's plan. Check the **Dev Team** badge tooltips or the **Plan usage** card.
+  Cap the number of concurrent devs when a limit is near.
+- Use `--depends-on T-12,T-13` only for tickets that need others finished first.
   **Never start, dispatch or resume a ticket with a non-empty `waiting_on`, even for `NOW`.**
   Check `claudex-ticket show <ID>` for `waits on`. If a dependency was canceled, ask the user.
 - **Do ready, unpaused tickets with priority `now` first.** Check `claudex-ticket list` for `NOW`.
@@ -117,6 +123,7 @@ Conventions: read <abs path of AGENTS.md / CLAUDE.md / CONTRIBUTING.md> before s
 Context: <links to files, the failing test, the issue text: paths, not summaries>.
 At each milestone, run `claudex-ticket progress <0-100>` from your worktree.
 Checks: <exact commands that must pass, run from the worktree>.
+Run independent checks concurrently. Use the project's parallel test runner when available.
 Forbidden: <no push, no deploy, no network calls to X, no edits to Y, no new dependencies, ...>.
 If you need a decision, ask it plainly and stop: your lead answers.
 Report: write .claudex/runs/<slug>/report.json (abs path) as your last step:
@@ -150,7 +157,10 @@ rules, hooks and tools. Choose another for a second opinion or when it has more 
 Each engine has its own settings. In yolo mode, basic engines get their known auto-approval flags.
 On full engines, pass `--account` only when multiple account devs are enabled and the task needs that account's setup.
 
-**Several devs in parallel**: start each dispatch in the background, then wait for each.
+**Dispatch all ready tasks in one go**, each in the background, within the usage cap (§2). Never wait for
+one dev before starting an independent task. While devs work, prepare the next briefs, read reports as
+they arrive and review finished work.
+
 - Claude Code lead: run each `claudex-dev run|ask` as a background shell command and act on each completion.
 - Codex lead (or any shell): `(claudex-dev ask <slug> ... ; echo "exit $?") > .claudex/runs/<slug>/ask.out 2>&1 &`,
   then loop `claudex-dev wait <slug>` until `ask.out` holds the `exit N` line (`wait` returns at once while the dev is
@@ -175,8 +185,14 @@ goes to the user, batched with your other questions; tell the dev to continue wi
 
 ## 7. Review: never trust a report alone
 
+Review each dev's work as soon as it lands, while the others are still working.
+
 1. Read the report, then the full diff: `git -C <worktree> log --oneline <base>..` and `git -C <worktree> diff <base>...`.
 2. Re-run the affected checks yourself in the worktree. Save the full suite for §8.
+   Run independent checks concurrently (e.g. background each suite or run one per worktree).
+   Use the project's parallel runner when available (e.g. `pytest -n auto` or the runner's worker option).
+   If sharing a port, database or lock file makes a parallel run flaky, rerun just that part sequentially
+   and record the conflict in `<root>/.claudex/learned.md`.
    A check the dev reports green but you did not run is not green.
 3. Check the scope: no file outside it, nothing forbidden, no stray debug code, no secret.
 4. Before another round, run `claudex-ticket show <ID>`. Follow §2 for user comments, blocks and cancellations.
@@ -200,7 +216,8 @@ history, or leaves you in any doubt.
 Batch ready devs by `<base>`. Before auto-integration, read every full diff yourself (§7). Build one
 fast-forward from the current base, rebasing unpublished dev commits onto the preceding tip if needed.
 On any conflict, abort and ask the user. Run the full checks yourself once on the combined result
-before advancing the base or pushing. All must pass. On failure, send it back to the dev and do not push.
+before advancing the base or pushing. Run independent suites concurrently (§7). All must pass.
+On failure, send it back to the dev and do not push.
 
 Recheck the level before advancing `<base>` to the tested tip and again before any automatic push.
 If the base moved, rebuild and retest. Report in short facts what you merged and what you pushed.
