@@ -61,7 +61,8 @@ test("migrate saved columns once and keep canceled hidden independently of done"
   const legacy = ticketView({ board: true, columns: ["done", "review", "todo"], owners: ["dev"], onlyNow: true });
   assert.deepEqual(legacy.columns, ["todo", "blocked", "review", "done"]);
   assert.deepEqual(legacy.owners, ["dev"]);
-  assert.ok(legacy.board && legacy.onlyNow);
+  assert.ok(legacy.onlyNow);
+  assert.ok(!("board" in legacy));
   assert.deepEqual(ticketView({ ...legacy, columns: ["todo"] }).columns, ["todo"]);
   assert.deepEqual(ticketView({ ...legacy, columns: ["canceled", "done"] }).columns, ["done", "canceled"]);
 });
@@ -98,18 +99,23 @@ test("filtered columns skip empty groups and keep status and ticket order", () =
 function host() {
   const storage = new Map(), clicks = new Map(), labels = [], colors = [], scroll = [], commands = [], tasks = [];
   const tips = [], styles = [], widths = [], sizes = new Map(), fields = new Map(), jumps = [], minimums = [];
-  const keys = new Map();
-  function element(state) {
+  const keys = new Map(), elements = new Map(), nodes = new WeakMap();
+  function element(state, direction) {
     let id, color;
+    const node = { direction, children: [] };
     const el = new Proxy({}, { get: (_, method) => (...args) => {
-      if (method === "id") id = args[0];
+      if (method === "id") {
+        id = args[0];
+        elements.set(id, node);
+      }
+      if (method === "child" && nodes.has(args[0])) node.children.push(nodes.get(args[0]));
       if (method === "when" && args[0]) args[1](el);
       if (method === "text_color") color = args[0];
       if (method === "tooltip") tips.push(args[0]);
       if (method === "on_size_change") sizes.set(id, args[0]);
       if (method === "min_w") minimums.push(args[0]);
       if (method === "text_color" && state?.placeholder) fields.set(state.placeholder, color);
-      if (method === "w") widths.push(args[0]);
+      if (method === "w") { widths.push(args[0]); node.width = args[0]; }
       if (method === "child" && typeof args[0] === "string") {
         labels.push(args[0]);
         styles.push([args[0], color]);
@@ -121,6 +127,7 @@ function host() {
       if (method === "overflow_x_scrollbar" || method === "overflow_y_scrollbar") scroll.push([id, method]);
       return el;
     } });
+    nodes.set(el, node);
     return el;
   }
   const cx = { notify() {}, stop_propagation() {}, spawn(fn) { tasks.push(fn(cx)); }, focus_handle: () => ({ release() {}, focus() {} }) };
@@ -133,7 +140,8 @@ function host() {
     };
   } };
   const imports = {
-    h_flex: element, v_flex: element, div: element, InputState: input, TextareaState: input,
+    h_flex: () => element(null, "row"), v_flex: () => element(null, "column"), div: element,
+    InputState: input, TextareaState: input,
     Input: { new: element }, NumberInput: { new: element }, Textarea: { new: element }, appHome: () => "/app",
     Popup: { new: element }, Select: { new: element },
     ScrollHandle: { new: () => ({ scroll_to_item: i => jumps.push(i), release() {} }) },
@@ -155,19 +163,20 @@ function host() {
   const live = new Map([["cx-fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
     labels, colors, scroll, tips, styles, widths, minimums, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
-    async open(root = "/repo") {
-      h.part = new TicketsPart(root);
-      h.part.refresh(cx);
+    elements,
+    async open(layout, root = "/repo") {
+      h.part = new TicketsPart(root, layout && { layout });
+      h.part.poll(cx);
       await h.render();
     },
     async render() {
       while (tasks.length) await tasks.shift();
       labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = minimums.length = 0;
       sizes.clear(); fields.clear(); keys.clear();
-      clicks.clear();
+      clicks.clear(); elements.clear();
       h.part.render({ ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
     },
-    async resize(size, id = "panel") {
+    async resize(size, id = "viewport") {
       sizes.get("cxt-" + id)(size, cx);
       await h.render();
     },
@@ -184,17 +193,38 @@ function host() {
       clicks.get("cxt-" + id)({}, cx);
       await h.render();
     },
-    cards() { return [...clicks.keys()].filter(k => k.startsWith("cxt-card-")).map(k => k.slice(9)); },
+    cards() { return [...elements.keys()].filter(k => k.startsWith("cxt-card-")).map(k => k.slice(9)); },
   };
   return h;
 }
 
+test("Files always shows the list and replaces it with the editor even with a saved Board selection", async () => {
+  const h = host();
+  h.storage.set("claudex.tickets.view./repo", JSON.stringify({ board: true, columns: [], onlyNow: true }));
+  for (const layout of [undefined, "panel"]) {
+    await h.open(layout);
+    assert.deepEqual(h.labels.slice(0, 3), ["6 open", "+ New", "Show done"]);
+    assert.ok(!h.labels.includes("List") && !h.labels.includes("Board"));
+    assert.ok(!h.elements.has("cxt-filters") && !h.elements.has("cxt-viewport"));
+    assert.deepEqual(h.scroll, [["cxt-list", "overflow_y_scrollbar"]]);
+    assert.ok(!h.labels.includes("T-4"));
+    await h.click("T-1-edit");
+    assert.ok(h.labels.includes("Edit T-1"));
+    assert.ok(!h.elements.has("cxt-drawer") && !h.elements.has("cxt-list"));
+    await h.click("cancel");
+  }
+  await h.click("done");
+  assert.ok(h.labels.includes("T-4"));
+  assert.ok(!("board" in JSON.parse(h.storage.get(h.part.viewKey))));
+});
+
 test("Board stacks collapsible groups and switches to five flexible columns at 700 logical px", async () => {
   const h = host();
-  await h.open();
-  assert.ok(h.clicks.has("cxt-T-1-edit"));
-  assert.ok(!h.labels.includes("T-4"));
-  await h.click("view-board");
+  await h.open("board");
+  assert.deepEqual(h.labels.slice(0, 5), ["Board", "6 open", "Filters · 0", "+ New", "Show done"]);
+  assert.equal(h.elements.get("cxt-header").direction, "row");
+  assert.ok(!h.labels.includes("List") && !h.labels.includes("T-4"));
+  assert.ok(!h.clicks.has("cxt-T-1-edit"));
   assert.deepEqual(h.scroll, [["cxt-stack", "overflow_y_scrollbar"]]);
   assert.ok(h.labels.includes("Filters · 0"));
   assert.ok(!h.clicks.has("cxt-now"));
@@ -228,13 +258,68 @@ test("Board stacks collapsible groups and switches to five flexible columns at 7
   assert.equal(h.commands.length, 1, "filtering reuses the polling snapshot");
 });
 
-test("filters and view survive reload per project without changing the open count or list actions", async () => {
+test("Board keeps cards to the left of the New and Edit drawer and adapts to the remaining width", async () => {
   const h = host();
-  await h.open();
-  for (const key of ["view-board", "filters", "columns-backlog", "columns-done", "owners-lead", "now", "paused"]) await h.click(key);
-  await h.open("/other");
-  assert.ok(h.clicks.has("cxt-T-1-edit"));
-  await h.open();
+  await h.open("board");
+  for (const action of ["new", "card-T-2"]) {
+    await h.resize({ width: 1100 });
+    const cards = h.cards();
+    await h.click(action);
+    const body = h.elements.get("cxt-panel").children.at(-1), drawer = h.elements.get("cxt-drawer");
+    assert.equal(body.direction, "row");
+    assert.equal(body.children[0], h.elements.get("cxt-viewport"));
+    assert.equal(body.children[1], drawer);
+    assert.equal(drawer.width, 420);
+    assert.equal(drawer.children[0], h.elements.get("cxt-form"));
+    assert.ok(h.elements.has("cxt-board") && h.elements.has("cxt-header"));
+    assert.deepEqual(h.cards(), cards);
+    assert.ok(!h.clicks.has("cxt-new") && !h.clicks.has("cxt-card-T-1"));
+    h.part.form.title.set_value("Draft");
+    await h.resize({ width: 680 });
+    assert.ok(h.elements.has("cxt-stack"));
+    assert.deepEqual(h.cards(), cards);
+    assert.equal(h.part.form.title.value(), "Draft");
+    await h.click("cancel");
+    assert.ok(!h.elements.has("cxt-drawer") && h.clicks.has("cxt-card-T-1"));
+  }
+});
+
+test("Show done controls both closed columns and simultaneous views preserve each other's settings", async () => {
+  const h = host();
+  h.items = [ticket(1, "done"), ticket(2, "canceled"), ticket(3, "todo")];
+  await h.open("panel");
+  const panel = h.part;
+  await h.open("board");
+  const board = h.part;
+  await h.click("done");
+  assert.deepEqual(h.cards(), ["T-3", "T-1", "T-2"]);
+  assert.ok(h.labels.includes("✓ Show done") && h.labels.includes("Filters · 2"));
+  await h.click("filters");
+  await h.click("columns-canceled");
+  h.part = panel;
+  await h.render();
+  assert.ok(!h.labels.includes("T-1"));
+  await h.click("done");
+  await h.open("board");
+  assert.deepEqual(h.cards(), ["T-3", "T-1"]);
+  h.part = board;
+  await h.render();
+  await h.click("done");
+  assert.deepEqual(h.cards(), ["T-3"]);
+  assert.ok(h.labels.includes("Filters · 0"));
+  await h.open("panel");
+  assert.ok(h.labels.includes("T-1") && h.labels.includes("T-2"));
+  await h.open("panel", "/other");
+  assert.ok(!h.labels.includes("T-1") && !h.labels.includes("T-2"));
+});
+
+test("filters survive reload per project without changing the open count or list actions", async () => {
+  const h = host();
+  await h.open("board");
+  for (const key of ["filters", "columns-backlog", "columns-done", "owners-lead", "now", "paused"]) await h.click(key);
+  await h.open("board", "/other");
+  assert.ok(h.labels.includes("Filters · 0") && h.cards().includes("T-1"));
+  await h.open("board");
   assert.deepEqual(h.cards(), ["T-12"]);
   assert.ok(h.labels.includes("6 open"));
   assert.ok(h.labels.includes("Filters · 5"));
@@ -245,7 +330,7 @@ test("filters and view survive reload per project without changing the open coun
   assert.deepEqual(h.cards(), ["T-3", "T-12"]);
   await h.click("owners-lead");
   assert.deepEqual(h.cards(), ["T-3", "T-10", "T-2", "T-11", "T-12", "T-4"]);
-  await h.click("view-list");
+  await h.open("panel");
   await h.click("done");
   await h.open();
   assert.ok(h.clicks.has("cxt-T-1-edit"));
@@ -274,8 +359,7 @@ test("the status menu responds to arrows and Enter without submitting the ticket
 
 test("a card opens the existing editor, offers backlog and saves a status-only change through the CLI", async () => {
   const h = host();
-  await h.open();
-  await h.click("view-board");
+  await h.open("board");
   await h.click("card-T-2");
   assert.ok(h.labels.includes("Edit T-2"));
   assert.ok(!h.clicks.has("cxt-form-backlog"));
@@ -292,8 +376,7 @@ test("a card opens the existing editor, offers backlog and saves a status-only c
 
 test("the editor keeps the draft and reports a CLI that does not support backlog yet", async () => {
   const h = host();
-  await h.open();
-  await h.click("view-board");
+  await h.open("board");
   await h.click("card-T-2");
   await h.status("backlog");
   h.saveError = "Unsupported status";
@@ -307,16 +390,15 @@ test("the editor keeps the draft and reports a CLI that does not support backlog
 
 test("an empty filter selection offers a way back after reload", async () => {
   const h = host();
-  await h.open();
-  await h.click("view-board");
+  await h.open("board");
   await h.click("filters");
   for (const owner of ["lead", "dev", "user"]) await h.click("owners-" + owner);
-  await h.open();
+  await h.open("board");
   assert.ok(h.labels.includes("Select an assignee to show tickets."));
   assert.ok(!h.labels.includes("todo"));
   await h.click("filters");
   for (const status of ["todo", "backlog", "doing", "blocked", "review"]) await h.click("columns-" + status);
-  await h.open();
+  await h.open("board");
   assert.ok(h.labels.includes("Select a status to show its column."));
   await h.click("filters");
   await h.click("columns-backlog");
@@ -329,7 +411,7 @@ test("a pending close stays in the list while done is hidden on the board", asyn
   h.items = [ticket(1, "done", { notify_lead: "close", notify_queued: true })];
   await h.open();
   assert.ok(h.labels.includes("dispatching"));
-  await h.click("view-board");
+  await h.open("board");
   assert.deepEqual(h.cards(), []);
   await h.click("filters");
   await h.click("columns-done");
@@ -349,9 +431,8 @@ test("List keeps progress inline and timing on hover, Board shows a compact foot
     ticket(2, "doing", { estimate_min: 20, spent_min: 14, progress: 0 }),
     ticket(3, "review", { spent_min: 0, progress: 90, comments: thread.slice(0, 1) }),
   ];
-  await h.open();
   for (const board of [false, true]) {
-    if (board) await h.click("view-board");
+    await h.open(board ? "board" : "panel");
     for (const label of ["40%", "0%"]) assert.ok(h.labels.includes(label), label);
     assert.ok(!h.labels.includes("90%") && !h.labels.includes("0m"));
     assert.ok(h.tips.includes("Reported by the dev 5 min ago"));
@@ -382,15 +463,15 @@ test("canceled tickets are closed and independently filterable on the board", as
   assert.ok(h.labels.includes("T-1"));
   assert.ok(h.tips.some(t => t.includes("Missing key")));
   assert.ok(!h.clicks.has("cxt-T-1-pause") && !h.clicks.has("cxt-T-1-force"));
-  await h.click("view-board");
+  await h.open("board");
   assert.deepEqual(h.cards(), ["T-2"]);
   await h.click("filters");
   await h.click("columns-canceled");
   await h.click("columns-blocked");
-  await h.open();
+  await h.open("board");
   assert.deepEqual(h.cards(), ["T-1"]);
   assert.ok(h.labels.includes("Missing key"));
-  await h.click("view-list");
+  await h.open("panel");
   await h.click("T-1-edit");
   assert.ok(!h.labels.includes("Pause") && !h.labels.includes("Force now"));
   await h.status("todo");
@@ -407,9 +488,8 @@ test("List and Board show waits, including canceled dependencies beyond the clos
     ticket(6, "todo", { depends_on: ["T-2"], waiting_on: [] }),
   ];
   h.omitted = { "T-5": { title: "Discarded", status: "canceled" } };
-  await h.open();
   for (const board of [false, true]) {
-    if (board) await h.click("view-board");
+    await h.open(board ? "board" : "panel");
     assert.ok(h.styles.some(([label, color]) => label === "waits T-1" && color === "dim"));
     assert.ok(h.styles.some(([label, color]) => label === "T-5 canceled" && color === "red"));
     assert.ok(h.tips.includes("Remove the dependency or reopen T-5"));
@@ -419,9 +499,9 @@ test("List and Board show waits, including canceled dependencies beyond the clos
   assert.ok(h.labels.includes("Hide waiting"));
   await h.click("waiting");
   assert.deepEqual(h.cards(), ["T-6", "T-1"]);
-  await h.open();
+  await h.open("board");
   assert.deepEqual(h.cards(), ["T-6", "T-1"]);
-  await h.click("view-list");
+  await h.open("panel");
   assert.ok(h.labels.includes("waits T-1"));
 });
 
@@ -545,7 +625,7 @@ test("List only offers row clicks, Show done and New, and only flags undelivered
   assert.deepEqual([...h.clicks.keys()].filter(k => k.startsWith("cxt-T-")),
     ["cxt-T-3-edit", "cxt-T-2-edit", "cxt-T-1-edit"]);
   for (const board of [false, true]) {
-    if (board) await h.click("view-board");
+    if (board) await h.open("board");
     assert.equal(h.labels.filter(s => s === "not sent").length, 2);
     assert.ok(h.labels.includes("est 1h") && !h.labels.includes("0m"));
     assert.ok(h.tips.includes("You"));
@@ -560,7 +640,7 @@ test("empty List and Board agree when all tickets are closed or none exist", asy
     await h.open();
     const hint = h.labels.find(s => s.startsWith(items.length ? "No open tickets" : "No tickets yet"));
     assert.ok(hint);
-    await h.click("view-board");
+    await h.open("board");
     assert.ok(h.labels.includes(hint));
     assert.ok(!h.labels.includes("No tickets match these filters."));
   }

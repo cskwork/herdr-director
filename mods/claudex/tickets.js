@@ -1,4 +1,12 @@
-// Tickets belong to the whole project, even when Files shows a linked worktree.
+/*
+ * Keep one new TicketsPart(root, { layout: "board" }) per Board tab. Files uses
+ * layout: "panel" (default). root is the project's absolute main checkout or local folder.
+ * render(t, seg, live) returns the full tab or a flex child for Files. Pass theme(),
+ * FilesPart.prototype.seg (t, id, text, selected, tooltip, action(cx)) and a Map of
+ * this project's live devs keyed by terminal name ("cx-…") with { state, engine, tint }.
+ * Call poll(cx) on mount and every 500 ms while visible (reads at most every 2 s).
+ * Notify on dev changes, defer project switches during edits and closeForm() on teardown.
+ */
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, NumberInput, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { exec, appHome, settings, terminals } from "herdr";
@@ -20,7 +28,7 @@ export function ticketView(view) {
   // Old views stored only visible columns. Remember the migration even if both new columns are hidden.
   const selected = Array.isArray(view?.columns) ? view.columns : null;
   return {
-    board: view?.board === true, showDone: view?.showDone === true,
+    showDone: view?.showDone === true,
     columnsVersion: 2,
     columns: STATUSES.filter((s) => selected
       ? selected.includes(s) || (s === "blocked" && !view.columnsVersion && !selected.includes("canceled"))
@@ -178,6 +186,8 @@ const pill = (text, color) => div().flex_none().text_size(10.5).text_color(color
   .px(5).rounded(5).border_1().border_color(color).child(text);
 const nowBadge = (t) => div().flex_none().px(5).rounded(5).text_size(10.5)
   .font_semibold().bg(t.accent).text_color(t.accent_foreground).child("NOW");
+const disabledButton = (t, id, label, tip) => h_flex().id(id).h(20).px(7).flex_none().items_center().rounded(5)
+  .border_1().border_color(t.border).text_size(11).text_color(t.dim).opacity(0.6).tooltip(tip).child(label);
 
 function commentPreview(t, ticket, el) {
   const comments = ticket.comments;
@@ -244,8 +254,9 @@ export function dispatching(ticket, live) {
 }
 
 export class TicketsPart {
-  constructor(root) {
+  constructor(root, { layout = "panel" } = {}) {
     this.root = root;
+    this.layout = layout;
     this.path = `${root}/.claudex/tickets.json`;
     this.viewKey = `claudex.tickets.view.${root}`;
     this.view = loadView(this.viewKey);
@@ -253,8 +264,9 @@ export class TicketsPart {
   }
 
   setView(changes, cx) {
-    if (this.view.board && changes.board == null) this.collapsed.clear();
-    Object.assign(this.view, changes);
+    this.collapsed.clear();
+    // Files and Board can be open at once. Preserve the other view's latest preferences.
+    this.view = { ...loadView(this.viewKey), ...changes };
     localStorage.setItem(this.viewKey, JSON.stringify(this.view));
     cx.notify();
   }
@@ -491,8 +503,6 @@ export class TicketsPart {
     });
     const canPause = id && !closed(ticket.status) && !["blocked", "backlog"].includes(ticket.status);
     const canForce = id && !closed(ticket.status) && ticket.priority !== "now";
-    const disabled = (id, label, tip) => h_flex().id(id).h(20).px(7).flex_none().items_center().rounded(5)
-      .border_1().border_color(t.border).text_size(11).text_color(t.dim).opacity(0.6).tooltip(tip).child(label);
     const step = (label) => h_flex().size(18).items_center().justify_center().text_color(t.dim)
       .rounded(4).cursor_pointer().hover((s) => s.bg(t.hover)).child(label);
     const cancel = (cx) => { this.closeForm(); cx.notify(); };
@@ -507,7 +517,7 @@ export class TicketsPart {
       .when(!form.confirmClose, (el) => el.child(h_flex().flex_none().items_center().gap(4)
         .child(div().flex_1().text_size(11.5).child(id ? `Edit ${id}` : "New ticket"))
         .child(seg(t, "cxt-cancel", "Cancel", false, "Cancel (Esc)", cancel))
-        .child(error ? disabled("cxt-save", "Save", error)
+        .child(error ? disabledButton(t, "cxt-save", "Save", error)
           : seg(t, "cxt-save", "Save", true, "Save (Enter in title)", (cx) => this.submit(cx)))))
       .when(form.confirmClose, (el) => el.child(h_flex().flex_none().items_center().flex_wrap().gap(4)
         .child(div().text_size(11.5).text_color(t.ansi3).child(`Close ${id}? Its dev keeps running`))
@@ -552,7 +562,7 @@ export class TicketsPart {
         .child(div().flex_1().min_w(0).child(field("comment", form.comment, Textarea.new(form.comment), 42)))
         .when(required, (row) => row.child(div().text_size(11).text_color(t.ansi3).child("Required")))
         .when(!required, (row) => row.child(!comment || error
-          ? disabled("cxt-post", "Comment", error || "Type a comment first")
+          ? disabledButton(t, "cxt-post", "Comment", error || "Type a comment first")
           : seg(t, "cxt-post", "Comment", false, "Post just this comment", (cx) => this.postComment(cx))))));
   }
 
@@ -640,9 +650,11 @@ export class TicketsPart {
     const tint = dev && live.get(termName(dev))?.tint;
     const badge = this.activityBadge(t, ticket, live);
     const card = v_flex().id(`cxt-card-${id}`).relative().overflow_hidden().flex_none().p(7).gap(4).rounded(6).border_1()
-      .border_color(t.border).bg(/^#[0-9a-f]{6}$/i.test(tint || "") ? tint + "14" : t.chrome)
+      .border_color(this.form?.ticket?.id === id ? t.accent : t.border)
+      .bg(/^#[0-9a-f]{6}$/i.test(tint || "") ? tint + "14" : t.chrome)
       .tooltip(detail ? `${title}\n${detail}` : title)
-      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.startForm(ticket, cx))
+      .when(!this.form && !this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.startForm(ticket, cx)))
       .child(h_flex().gap(4).items_start()
         .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
         .child(div().flex_1().min_w(0).font_semibold().overflow_hidden()
@@ -660,7 +672,7 @@ export class TicketsPart {
 
   emptyMessage() {
     if (!this.items.length) return "No tickets yet.";
-    if (!this.open.length && (!this.view.board || !this.view.columns.some(closed)))
+    if (!this.open.length && (this.layout === "panel" || !this.view.columns.some(closed)))
       return "No open tickets. Show done or canceled tickets to see them here.";
     if (!this.view.columns.length) return "Select a status to show its column.";
     if (!this.view.owners.length) return "Select an assignee to show tickets.";
@@ -698,42 +710,61 @@ export class TicketsPart {
       .child(div().flex_none().px(8).py(5).text_size(11.5).text_color(t.dim).child(this.emptyMessage())).child(board);
   }
 
+  header(t, seg, doneTip) {
+    const board = this.layout === "board";
+    const count = board ? filterCount(this.view) : 0;
+    const showDone = board ? this.view.columns.some(closed) : this.view.showDone;
+    const toggleDone = (cx) => {
+      if (!board) return this.setView({ showDone: !showDone }, cx);
+      // The shortcut and the individual status filters share the same selection.
+      const columns = STATUSES.filter((s) => closed(s) ? !showDone : this.view.columns.includes(s));
+      this.setView({ columns }, cx);
+    };
+    return h_flex().id("cxt-header").flex_none().px(8).py(5).gap(6).items_center().border_b_1().border_color(t.border)
+      .when(board, (el) => el.child(div().flex_none().font_semibold().text_size(14).child("Board")))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
+      .when(board, (el) => el.child(seg(t, "cxt-filters", `Filters · ${count}`, this.filtersOpen || count > 0,
+        "Show or hide board filters", (cx) => { this.filtersOpen = !this.filtersOpen; cx.notify(); })))
+      .child(this.form || this.saving ? disabledButton(t, "cxt-new", "+ New", "Finish editing the current ticket first")
+        : seg(t, "cxt-new", "+ New", false, "Add a ticket", (cx) => this.startForm(null, cx)))
+      .child(h_flex().id("cxt-done").flex_none().px(6).h(20).items_center()
+        .cursor_pointer().tooltip(doneTip).text_size(11).text_color(showDone ? t.accent : t.dim)
+        .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => toggleDone(cx))
+        .child(showDone ? "✓ Show done" : "Show done"));
+  }
+
   render(t, seg, live) {
     this.nextDevDeadline = Infinity;
-    const list = () => v_flex().id("cxt-list").flex_1().min_h(0).overflow_y_scrollbar();
+    const board = this.layout === "board";
+    const root = v_flex().id("cxt-panel").min_h(0).min_w(0);
+    if (board) root.size_full().overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5);
+    else root.flex_1();
     const note = (text, color) => div().p(10).text_size(12).text_color(color || t.dim).child(text);
-    const panel = v_flex().id("cxt-panel").flex_1().min_h(0).min_w(0)
+    const editing = this.saving || this.form;
+    const editor = () => this.saving ? note("Saving…") : this.editor(t, seg);
+    if (!board && editing) return root.child(editor());
+    if (!editing && this.saveError) root.child(note(this.saveError, t.ansi1));
+    if (this.error && !editing) return root.child(note(this.error, t.ansi1));
+    if (!this.items) return root.child(note("Loading tickets…"));
+
+    const omitted = this.omitted ? ` (${this.omitted} older tickets omitted: claudex-ticket list --all)` : "";
+    root.child(this.header(t, seg, "Include done and canceled tickets" + omitted));
+    if (!board) {
+      const shown = listTickets(this.items, this.view.showDone);
+      return root.child(v_flex().id("cxt-list").flex_1().min_h(0).overflow_y_scrollbar()
+        .children(shown.map((item) => this.row(t, item, live)))
+        .when(!shown.length, (el) => el.child(note(this.emptyMessage()))));
+    }
+
+    if (this.filtersOpen) root.child(this.filters(t, seg, "Show or hide the done column" + omitted));
+    // Measure the space left for cards after the drawer has taken its share.
+    const viewport = v_flex().id("cxt-viewport").flex_1().min_w(0).min_h(0).overflow_hidden()
       .on_size_change(({ width }, cx) => {
         const wide = width / (settings().zoom || 1) >= 700;
         if (wide !== this.wide) { this.wide = wide; cx.notify(); }
-      });
-    if (this.saving) return panel.child(note("Saving…"));
-    if (this.form) return panel.child(this.editor(t, seg));
-    if (this.saveError) panel.child(note(this.saveError, t.ansi1));
-    if (this.error) return panel.child(list().child(note(this.error, t.ansi1)));
-    if (!this.items) return panel.child(list().child(note("Loading tickets…")));
-    const { board, showDone } = this.view;
-    const doneLabel = board ? "Show or hide the done column" : "Include done and canceled tickets";
-    const doneTip = this.omitted
-      ? `${doneLabel} (${this.omitted} older tickets omitted: claudex-ticket list --all)` : doneLabel;
-    const count = filterCount(this.view);
-    panel.child(h_flex().flex_none().px(8).py(5).gap(4).items_center().border_b_1().border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
-      .child(seg(t, "cxt-view-list", "List", !board, "Show ticket list", (cx) => this.setView({ board: false }, cx)))
-      .child(seg(t, "cxt-view-board", "Board", board, "Group tickets by status", (cx) => this.setView({ board: true }, cx)))
-      .when(!board, (el) => el.child(h_flex().id("cxt-done").flex_none().px(6).h(20).items_center()
-        .cursor_pointer().tooltip(doneTip).text_size(11).text_color(showDone ? t.accent : t.dim)
-        .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.setView({ showDone: !showDone }, cx))
-        .child(showDone ? "✓ Show done" : "Show done")))
-      .when(board, (el) => el.child(seg(t, "cxt-filters", `Filters · ${count}`, this.filtersOpen || count > 0,
-        "Show or hide board filters", (cx) => { this.filtersOpen = !this.filtersOpen; cx.notify(); })))
-      .child(seg(t, "cxt-new", "+ New", false, "Add a ticket", (cx) => this.startForm(null, cx))));
-    if (board) {
-      if (this.filtersOpen) panel.child(this.filters(t, seg, doneTip));
-      return panel.child(this.board(t, live));
-    }
-    const shown = listTickets(this.items, showDone);
-    return panel.child(list().children(shown.map((item) => this.row(t, item, live)))
-      .when(!shown.length, (el) => el.child(note(this.emptyMessage()))));
+      }).child(this.board(t, live));
+    return root.child(h_flex().flex_1().min_w(0).min_h(0).items_stretch().child(viewport)
+      .when(Boolean(editing), (el) => el.child(v_flex().id("cxt-drawer").flex_none().w(420).max_w("65%").min_w(280)
+        .min_h(0).border_l_1().border_color(t.border).bg(t.chrome).child(editor()))));
   }
 }

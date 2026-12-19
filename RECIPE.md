@@ -61,19 +61,24 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      `Since <branch>` / `Uncommitted` for a dev worktree, `Changed` / `All`, a total line
      (`12 files · +340 −25`), and the files: name, folder dim, `+n` in `ansi2`, `−n` in `ansi1`, and a status
      letter (M `ansi3`, A `ansi2`, D `ansi1`, R `ansi6`, U conflict in `ansi9`). Outside Git, a plain tree of the folder.
-   - **Tickets** shows the open count, **List**, **Board** and **+ New**. Both views use `ansi1` for
-     `blocked`, `ansi5` for `review` and the accent for `doing`. Hover over the owner dot for the assignee
-     and any named dev's activity. A canceled dependency appears in red with instructions on hover.
-     - **List** fits each ticket on one line with its `NOW` badge when applicable, ID, title, status pill,
-       owner dot and progress or estimate when available. `NOW` comes first, then `blocked`, `review`,
-       `doing`, `todo` and `backlog`, newest first in each group. **Show done** includes done and canceled
-       tickets. Closed titles are struck through. Hover over the title for details, time and comment count.
-     - **Board** stacks full-width cards under collapsible status headings below 700 px. Empty sections
-       start collapsed. Wider panels use flexible columns at least 210 px wide. **Filters · N** expands
-       the status, owner, **Only NOW**, **Hide paused** and **Hide waiting** choices. The count tracks
-       changes from the default filters. Filtering hides empty groups. Each card starts with the ID and
-       title. Its footer shows the owner dot, estimate, nonzero time spent, comment count and progress
-       when available. Whole hours read `1h`, `2h`, and so on.
+   - **Tickets** shows the open count, **+ New** and **Show done** above a compact list. Each ticket
+     fits on one line with its `NOW` badge when applicable, ID, title, status pill, owner dot and progress
+     or estimate when available. `NOW` comes first, then `blocked`, `review`, `doing`, `todo` and `backlog`,
+     newest first in each group. Hover over the title for details, time and comment count.
+
+The separate **Board** tab has a single header row with **Board**, the open count, **Filters · N**,
+**+ New** and **Show done**. Flexible status columns are at least 210 px wide. When less than 700 px
+remains for cards, they stack under collapsible status headings. Empty sections start collapsed.
+**Filters · N** expands the status, owner, **Only NOW**, **Hide paused** and **Hide waiting** choices.
+The count tracks changes from the default filters. Filtering hides empty groups. Each card starts with
+the ID and title. Its footer shows the owner dot, estimate, nonzero time spent, comment count and
+progress when available. Whole hours read `1h`, `2h`, and so on.
+
+Both ticket views use `ansi1` for `blocked`, `ansi5` for `review` and the accent for `doing`. Hover over
+the owner dot for the assignee and any named dev's activity. A canceled dependency appears in red with
+instructions on hover. **Show done** includes done and canceled tickets with struck-through titles.
+Board filters also let you select these two statuses separately. The list and Board remember their
+settings independently for each project.
 
 **Settings** opens a dialog covering 90% of the window width up to 1100px and 86% of its height. The
 header shows the installed version and highlights the active tab in the accent color. **Changelog** lists
@@ -128,7 +133,9 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Editor**: Ctrl+S saves, Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, `Aa` = match case), Ctrl+G goes
   to `42` or `42:7`, Esc closes the bar. A file changed on disk reloads silently, or shows **Reload (discard my
   changes)** / **Overwrite with my version** when you have edits. Files over 1 MB and binary files are refused.
-- **Tickets**. Click a row or card to edit it. Both forms have a title, detail, estimate in minutes,
+- **Tickets**. Click a row or card to edit it, or **+ New** to create a ticket. In Files, the editor
+  replaces the list. In Board, it opens in a drawer about 420 px wide to the right of the cards.
+  Save or cancel before opening another ticket. Both forms have a title, detail, estimate in minutes,
   dependencies, a status menu and **Lead / Dev / You** assignment. Each known dependency shows its title
   and status below the field. **+ New** defaults to **Dev** and `todo`. Creating a `blocked` or `canceled`
   ticket uses the required detail as its reason. Existing tickets show a counted, scrollable comment
