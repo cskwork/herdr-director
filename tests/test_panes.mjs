@@ -53,11 +53,11 @@ function host() {
         const timer = register(ms, (cx) => { timer.cancel(); fn(cx); });
         return timer;
       },
-    }, notify() {},
+    }, notify() {}, focus_handle() { return { is_focused: () => false }; },
     spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
     async sleep(ms) { h.now += ms; },
   };
-  const labels = h.labels = [], clicks = h.clicks = {};
+  const labels = h.labels = [], clicks = h.clicks = {}, tips = h.tips = {};
   function element() {
     let id;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
@@ -65,16 +65,18 @@ function host() {
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       if (method === "on_click") clicks[id] = args[0];
+      if (method === "tooltip") tips[id] = args[0];
       return el;
     } });
     return el;
   }
   const imports = {
     image: element, div: element, h_flex: element, v_flex: element,
+    ...Object.fromEntries(["Checkbox", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
     openOverlay(options) { h.overlay = options; },
     View: class {}, checking: () => h.checking ?? false, props: () => h.props,
     spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => h.focus,
-    window: () => ({ visible: true }), Date: { now: () => h.now },
+    window: () => ({ visible: true }), Date: class extends Date { static now() { return h.now; } },
     home: () => "/home/test", appHome: () => "/app",
     shared: (k) => shared[k], setShared(k, v) { published.push([k, v]); shared[k] = v; },
     localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
@@ -884,4 +886,156 @@ test("a project label for the opening worktree keeps the lead's original subdire
   assert.equal(main.folder(), original);
   assert.equal(main.stateKey, "/project");
   assert.ok(main.leadArgv()[2].includes("cd -- '" + original + "'"));
+});
+
+async function updateHost() {
+  const h = host();
+  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  h.check = { current: "0.1.3", latest: "0.1.5", checked_at: 123, available: true, error: null };
+  h.updates = [];
+  h.exec = (cmd, [path, action]) => {
+    if (cmd !== "python3" || path !== "/app/mods/claudex/bin/claudex-update") return;
+    h.updates.push(action);
+    const ok = value => ({ code: 0, stdout: JSON.stringify(value) });
+    if (action === "check") return ok(h.check);
+    if (action === "changelog") return ok({ releases: [
+      { version: "0.1.5", date: "2026-12-21", entries: ["Newest change"], new: h.check.available, installed: !h.check.available },
+      { version: "0.1.4", date: "2026-12-20", entries: ["Another change"], new: h.check.available },
+      { version: "0.1.3", date: "2026-12-19", entries: ["Old change"], installed: h.check.available },
+    ] });
+    if (action === "apply") {
+      if (h.failure) return { code: 1, stderr: h.failure + "\n" };
+      h.check = { current: "0.1.5", latest: "0.1.5", available: false };
+      return ok({ to: "0.1.5", restart_lead: true });
+    }
+  };
+  const { view } = await h.main();
+  h.render = (copy = view) => {
+    h.labels.length = 0;
+    h.props = copy === view ? space : h.overlay.props;
+    if (copy === view) view.renderBar({});
+    else copy.renderSettings({});
+    return [...h.labels];
+  };
+  h.click = id => h.clicks[id]({}, h.cx);
+  h.poll = async ms => { h.now += ms; h.tick(4000); await h.drain(); };
+  h.settings = async () => {
+    h.render();
+    h.click("claudex-settings");
+    const popup = h.init(h.overlay.props);
+    await h.drain();
+    return popup;
+  };
+  return h;
+}
+
+test("only an available release shows Update, with new notes shared across hourly checks", async () => {
+  const h = await updateHost();
+  const hidden = () => assert.ok(!h.render().some(label => label.startsWith("Update to")));
+  hidden();
+  await h.poll(4000);
+  assert.ok(h.render().includes("Update to v0.1.5"));
+  assert.match(h.tips["claudex-update"], /Newest change[\s\S]*Another change/);
+  assert.doesNotMatch(h.tips["claudex-update"], /Old change/);
+  await h.poll(4000);
+  assert.deepEqual(h.updates, ["check", "changelog"]);
+  await h.poll(3600000);
+  assert.deepEqual(h.updates, ["check", "changelog", "check"]);
+  h.check.error = "offline";
+  await h.poll(3600000);
+  hidden();
+  h.check = { current: "0.1.5", latest: "0.1.5", available: false, error: null };
+  await h.poll(3600000);
+  hidden();
+  assert.ok(!h.updates.includes("apply"));
+});
+
+test("bar click applies once, updates the notice and offers a separate idle restart", async () => {
+  const h = await updateHost();
+  await h.poll(4000);
+  h.render();
+  h.click("claudex-update");
+  h.click("claudex-update");
+  assert.ok(h.render().includes("Updating…"));
+  await h.drain();
+  assert.equal(h.updates.filter(cmd => cmd === "apply").length, 1);
+  const labels = h.render();
+  assert.ok(labels.includes("Updated to v0.1.5. Restart the lead to use it."));
+  assert.ok(!labels.includes("Update to v0.1.5"));
+  assert.deepEqual(h.keys, []);
+  h.click("claudex-update-restart");
+  assert.ok(h.render().includes("Restart queued. Waiting for the lead to be idle."));
+});
+
+test("a late hourly check cannot restore an update after a successful click", async () => {
+  const h = await updateHost();
+  await h.poll(4000);
+  h.render();
+  const exec = h.exec;
+  let finish;
+  h.exec = (cmd, args) => {
+    const result = exec(cmd, args);
+    if (args[1] !== "check") return result;
+    return new Promise(resolve => { finish = () => resolve(result); });
+  };
+  h.now += 3600000;
+  h.tick(4000);
+  await Promise.resolve();
+  const check = h.drain();
+  h.click("claudex-update");
+  await h.drain();
+  finish();
+  await check;
+  assert.ok(!h.render().includes("Update to v0.1.5"));
+  const popup = await h.settings();
+  h.render(popup);
+  h.click("s-changelog");
+  await h.drain();
+  const labels = h.render(popup);
+  assert.ok(labels.includes("installed"));
+  assert.ok(!labels.includes("new"));
+});
+
+test("Changelog keeps the draft, marks releases newest first and shares busy and failure states with the bar", async () => {
+  const h = await updateHost();
+  await h.poll(4000);
+  const popup = await h.settings();
+  assert.ok(h.render(popup).includes("Save and restart lead"));
+  h.click("s-lead-e-codex");
+  h.click("s-changelog");
+  await h.drain();
+  const labels = h.render(popup);
+  assert.ok(!labels.includes("Save"));
+  assert.deepEqual(labels.slice(labels.indexOf("v0.1.5")), [
+    "v0.1.5", "2026-12-21", "new", "• Newest change",
+    "v0.1.4", "2026-12-20", "new", "• Another change",
+    "v0.1.3", "2026-12-19", "installed", "• Old change", "Update to v0.1.5",
+  ]);
+  assert.deepEqual(h.updates, ["check", "changelog"]);
+  h.failure = "claudex-update: Uncommitted changes to tracked files.";
+  h.click("claudex-update");
+  assert.ok(h.render().includes("Updating…"));
+  await h.drain();
+  assert.ok(h.render().includes(h.failure));
+  assert.ok(h.render(popup).includes(h.failure));
+  assert.ok(h.labels.includes("Update to v0.1.5"));
+  assert.equal(h.updates.filter(cmd => cmd === "apply").length, 1);
+  h.click("s-settings");
+  assert.ok(h.render(popup).includes("Save"));
+  assert.equal(popup.draft.lead.engine, "codex");
+});
+
+test("Changelog can load the installed notes without an available update", async () => {
+  const h = await updateHost();
+  h.check = { current: "0.1.5", latest: null, available: false, error: "offline" };
+  await h.poll(4000);
+  const popup = await h.settings();
+  h.render(popup);
+  h.click("s-changelog");
+  await h.drain();
+  const labels = h.render(popup);
+  assert.ok(labels.includes("installed"));
+  assert.ok(!labels.includes("new"));
+  assert.ok(!labels.some(label => label.startsWith("Update to")));
+  assert.deepEqual(h.updates, ["check", "changelog"]);
 });

@@ -145,6 +145,30 @@ otherwise one line naming the changed files, then the same install. `CLAUDEX_NO_
 `--no-hooks` / `--uninstall` remove the state and, when no other checkout of the repository still has one,
 put back the original hooks (a wrapper that is not a version of `hooks/auto-update` is left in place).
 
+## Updates with `claudex-update`
+
+`install.sh` records `"source": "/absolute/path/to/clone"` in `data/claudex/install.json`. Older installs
+need one reinstall to record the path. Commands print one JSON object on success and exit 0.
+
+- `check [--max-age SECONDS] [--json]` compares the installed version with the highest numeric `vX.Y.Z`
+  tag on origin. It returns and atomically caches
+  `{"checked_at":1797497030,"current":"0.1.1","latest":"0.1.3","available":true,"source":"/abs/clone","error":null}`
+  in `data/claudex/update.json`. A result for the same source and version is reused for 86400 seconds
+  by default. Use `--max-age 0` to refresh. Missing source, invalid clone or failed lookup still exit 0
+  with `available: false`, `latest: null` and an error string. Git runs without prompts with a 15 s timeout.
+- `changelog` returns `{current, latest, releases: [{version, date, entries, installed, new}]}`, newest first.
+  Entries are bullet text from the clone's `CHANGELOG.md`. When the cache shows a newer release, a quiet
+  fetch of origin main and tags adds missing sections from `origin/main:CHANGELOG.md` if possible.
+  Without a known latest tag, `latest` defaults to `current`. Only the current release has `installed: true`.
+  Each later version has `new: true`.
+- `apply` requires a branch with no tracked edits. It runs `git pull --ff-only` with Claudex auto-update
+  suppressed for that pull, then `./install.sh` with `--link` for link mode and `--no-bin` when `options.bin`
+  is false, preserving the hook choice. The Update click authorizes installer and hook changes.
+  On success it refreshes the cache and returns
+  `{"from":"0.1.1","to":"0.1.3","installer_changed":true,"restart_lead":true}`.
+  `installer_changed` covers `install.sh` and `hooks/` since the recorded install commit (pre-pull HEAD
+  if absent). A refusal or failure exits 1 with a message on stderr.
+
 ## Commands built from an engine + settings
 
 | Engine | yolo flags | model | effort | resume a session |

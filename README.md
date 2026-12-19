@@ -69,7 +69,16 @@ Use **Ctrl+F** to find text, **Ctrl+G** to jump to a line and **Ctrl+S** to save
 
 ## Update
 
-Run this in the Claudex folder you cloned. Repeat any `--link` or `--no-bin` options you used at install time.
+Claudex checks for releases after startup and about once an hour. It reuses the result for 24 hours.
+When **Update to v…** appears in the bar, hover over it to see what's new. Open **Settings → Changelog**
+for the full release history and the same update button.
+
+Commit or stash any tracked changes in your Claudex clone before clicking **Update**. The button pulls
+the latest changes and runs the installer with your saved options, including any changes to the installer
+or hooks. After the update, click **Restart lead** in the bar to use the new version.
+
+**Versions older than 0.1.3 need one manual update first.** If the button is missing, you can also update
+manually from your Claudex clone. Repeat any `--link` or `--no-bin` options you used at install time.
 
 ```bash
 git pull && ./install.sh

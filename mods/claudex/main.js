@@ -1,7 +1,7 @@
 // Claudex — two AIs at full speed, one in charge. A Herdr mod.
 //
 // One tab per space:
-//   [ bar: Claudex · project · status · Start lead · Swap · Settings · Files · Layout ]
+//   [ bar: Claudex · project · status · Start lead · Swap · Update · Settings · Files · Layout ]
 //   [ lead header  | Dev Team header               ]
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
@@ -93,6 +93,67 @@ const toolPath = (name) => `${modDir()}/bin/${name}`;
 const leadTools = ["claudex-dev", "claudex-ticket", "claudex-restart-lead"];
 const interpreter = () => "python3"; // every bundled tool is a Python script (bin/*: #!/usr/bin/env python3)
 const tool = (name, args, timeout) => exec(interpreter(name), [toolPath(name), ...args], { timeout });
+
+// One installation for all spaces. Keep the in-flight click across popup closes and mod reloads,
+// but never persist an install request. Only the revision used to redraw the views goes to disk.
+const updates = globalThis[Symbol.for("claudex.updates")] ??= {};
+let nextUpdateCheck = 0;
+
+async function updateTool(command) {
+  const result = await tool("claudex-update", [command], command === "apply" ? 180000 : 60000);
+  if (result.code !== 0) throw new Error(result.stderr?.trim() || `claudex-update ${command} failed`);
+  return JSON.parse(result.stdout);
+}
+
+async function loadChangelog() {
+  const request = updates.loading = {};
+  let releases;
+  try {
+    releases = (await updateTool("changelog")).releases;
+  } catch {} // The update action still works without release notes.
+  if (updates.loading !== request) return;
+  updates.loading = null;
+  updates.releases = Array.isArray(releases) ? releases.filter(r => r?.version && Array.isArray(r.entries)) : [];
+  redraw();
+}
+
+async function checkUpdates() {
+  const previous = updates.check;
+  let check;
+  try { check = await updateTool("check"); } catch {} // No bar warning for an unavailable update service.
+  if (updates.busy || previous !== updates.check) return; // A click superseded this read.
+  updates.check = check;
+  updates.latest = check?.available === true && !check.error ? check.latest : null;
+  redraw();
+  // changelog may fetch origin. Reuse its notes while the CLI returns the same cached check.
+  const fresh = check?.checked_at !== previous?.checked_at || check?.latest !== previous?.latest;
+  const installed = check?.current && previous?.current !== check.current;
+  if ((updates.latest && (fresh || !updates.releases)) || (installed && updates.releases)) await loadChangelog();
+}
+
+function applyUpdate(cx, space, version) {
+  if (updates.busy || !version || updates.latest !== version) return;
+  updates.busy = true;
+  updates.space = space;
+  updates.notice = null;
+  redraw();
+  cx.spawn(async () => {
+    try {
+      const { to } = await updateTool("apply");
+      if (!to) throw new Error("Missing version from claudex-update apply");
+      updates.check = { current: to };
+      updates.latest = null;
+      updates.failed = false;
+      updates.notice = `Updated to v${to}. Restart the lead to use it.`;
+      updates.releases = null;
+    } catch (e) {
+      updates.failed = true;
+      updates.notice = String(e?.message ?? e);
+    } finally { updates.busy = false; redraw(); }
+    if (!updates.failed) await loadChangelog();
+  }, { owner: null });
+}
+
 const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const ACCOUNT_ENV = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" }; // how a role's account (a config folder) is applied
 
@@ -298,7 +359,13 @@ export default class Claudex extends View {
       if (now - last < 1000 && (shared("claudex.pick")?.at || 0) < last) return;
       this.feedCheck = this.syncFeed(cx) ? now : 0;
     });
-    cx.timer.every(POLL_MS, (cx) => { if (this.ready && this.onScreen()) this.poll(cx); });
+    cx.timer.every(POLL_MS, (cx) => {
+      if (!updates.busy && Date.now() >= nextUpdateCheck) {
+        nextUpdateCheck = Date.now() + 3600000;
+        cx.spawn(checkUpdates, { owner: null });
+      }
+      if (this.ready && this.onScreen()) this.poll(cx);
+    });
   }
 
   // Herdr calls close() when this copy goes (reload, pane or overlay closed): bounded cleanup per part.
@@ -1772,6 +1839,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return this.renderBar(t);
   }
 
+  updateButton(t) {
+    if (updates.busy) return div().flex_none().text_size(12).text_color(t.dim).child("Updating…");
+    const version = updates.latest;
+    const tip = (updates.releases || []).filter(r => r.new && r.entries.length)
+      .map(r => [`v${r.version}`, ...r.entries.map(entry => `• ${entry}`)].join("\n")).join("\n\n");
+    return this.btn(t, "claudex-update", `Update to v${version}`, tip || "Pull and reinstall Claudex",
+      (cx) => applyUpdate(cx, this.spaceId, version), true);
+  }
+
   renderBar(t) {
     if (this.building ? !this.building.expired : this.barAlone()) return this.renderLoader(t);
     const tab = this.inTab(), lead = this.leadOf(tab);
@@ -1786,7 +1862,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const title = h_flex().id("claudex-title").gap(7).items_center().flex_none()
       .child(image("mods/claudex/claudex.svg").size(16).flex_none())
       .child(div().text_size(13.5).font_semibold().child("Claudex"));
-    const install = this.install;
+    const current = updates.check?.current;
+    const install = current && current !== this.install?.version ? { version: current } : this.install;
     if (install?.version) {
       const { version, commit, dirty, mode } = install;
       const date = commitDate(install.commit_date);
@@ -1796,15 +1873,24 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     }
     const issue = this.settingsError || this.toolError || (this.statusMissing && `Cannot run claudex-status. Check python3 and ${toolPath("claudex-status")}`);
     const guarded = this.needsConsent() && lead?.program?.shell;
-    const folder = this.folder(), notice = issue || (guarded ? outsideGit : this.notice);
+    const updateNotice = updates.space === this.spaceId && updates.notice;
+    const folder = this.folder(), notice = updateNotice || issue || (guarded ? outsideGit : this.notice);
+    const noticeColor = updateNotice ? (updates.failed ? t.ansi1 : t.ansi2) : issue ? t.ansi1 : t.ansi3;
     const roleText = roles ? `${ENGINE_NAME[roles.lead.engine]} leads · ${ENGINE_NAME[roles.dev.engine]} devs` : "";
     return root
       .child(title)
       .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(folder).child(base(folder)))
       .when(Boolean(roleText), (el) => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`· ${roleText}`)))
       .child(div().flex_1())
-      .when(Boolean(notice), (el) => el.child(div().id("claudex-notice").max_w(380).truncate().text_size(11.5).text_color(issue ? t.ansi1 : t.ansi3).tooltip(notice)
-        .cursor_pointer().on_click((_e, cx) => { this.notice = null; cx.notify(); }).child(notice)))
+      .when(Boolean(notice), (el) => el.child(div().id("claudex-notice").max_w(380).truncate().text_size(11.5).text_color(noticeColor).tooltip(notice)
+        .cursor_pointer().on_click((_e, cx) => {
+          if (updateNotice) { updates.notice = null; redraw(); }
+          else { this.notice = null; cx.notify(); }
+        }).child(notice)))
+      .when(Boolean(updateNotice && !updates.failed && !issue && engineIn(lead)), (el) =>
+        el.child(this.btn(t, "claudex-update-restart", "Restart lead", "Restart when the lead is idle", (cx) => {
+          if (this.restartLead(cx, "Claudex updated")) { updates.notice = null; redraw(); }
+        })))
       .when(Boolean(this.building), (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Setting up…")))
       .child(div().text_size(11.5).text_color(t.dim).child(devCounts(devs)))
       .when(Boolean(lead?.program?.shell), (el) => el.child(this.btn(t, "claudex-start", guarded ? "Start anyway" : "Start lead",
@@ -1813,7 +1899,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(this.btn(t, "claudex-swap", this.swapArmed && Date.now() - this.swapArmed < 4000 ? "Click again: swap" : "⇄ Swap",
         "Swap roles: the dev engine becomes the lead and the other way round (the lead restarts).", (cx) => this.swapRoles(cx),
         Boolean(this.swapArmed && Date.now() - this.swapArmed < 4000)))
-      .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort and mode of the lead and the devs.", () => this.openSettings()))
+      .when(Boolean(updates.latest || updates.busy), (el) => el.child(this.updateButton(t)))
+      .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", () => this.openSettings()))
       .child(h_flex().id("claudex-files").h(24).px(8).flex_none().items_center().rounded(6).cursor_pointer().text_size(12)
         .border_1().border_color(this.filesWanted() ? t.accent : t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
         .tooltip("Show or hide the Files column (changed files and line counts)").on_click((_e, cx) => this.toggleFiles(cx)).child("Files"))
@@ -2102,13 +2189,53 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     role.model = role.account = "";
     if (!this.efforts(engine).includes(role.effort)) role.effort = "";
   }
+  renderChangelog(t, root) {
+    const list = v_flex().p(16).gap(12);
+    if (!updates.releases?.length) list.child(div().text_color(t.dim)
+      .child(updates.loading ? "Loading…" : "No release notes available."));
+    for (const release of updates.releases || []) {
+      const heading = h_flex().gap(8).items_center()
+        .child(div().font_semibold().child(`v${release.version}`))
+        .child(div().text_color(t.dim).child(release.date));
+      if (release.installed) heading.child(this.pill(t, "installed", t.accent));
+      if (release.new) heading.child(this.pill(t, "new", t.ansi2));
+      const block = v_flex().gap(6).p(12).rounded(8).border_1().border_color(t.border).child(heading);
+      for (const entry of release.entries) block.child(div().child(`• ${entry}`));
+      list.child(block);
+    }
+    root.child(div().id("s-releases").flex_1().min_h(0).overflow_y_scrollbar().child(list));
+    const notice = updates.space === this.spaceId && updates.notice;
+    if (notice || updates.latest || updates.busy) root.child(h_flex().flex_none().px(16).py(10).gap(8).items_center()
+      .border_t_1().border_color(t.border)
+      .child(div().flex_1().min_w(0).truncate().text_color(updates.failed ? t.ansi1 : t.ansi2)
+        .when(Boolean(notice), (el) => el.tooltip(notice).child(notice)))
+      .when(Boolean(updates.latest || updates.busy), (el) => el.child(this.updateButton(t))));
+    return root;
+  }
   renderSettings(t) {
     const P = props() || {};
     const root = v_flex().id("claudex-settings").size_full().min_h(0).overflow_hidden().bg(t.popover ?? t.background).text_color(t.foreground).text_size(12.5)
       .on_size_change((s, cx) => { if (Math.abs((this.sw || 0) - s.width) > 4) { this.sw = s.width; cx.notify(); } });
+    root.child(h_flex().id("s-head").flex_none().h(46).px(16).gap(8).items_center().border_b_1().border_color(t.border)
+      .child(image("mods/claudex/claudex.svg").size(18).flex_none())
+      .child(h_flex().role("tab_list").flex_none().gap(8)
+        .child(this.btn(t, "s-settings", "Settings", "Lead and dev settings", (cx) => {
+          this.showChangelog = false;
+          cx.notify();
+        }, !this.showChangelog).role("tab").aria_selected(!this.showChangelog))
+        .child(this.btn(t, "s-changelog", "Changelog", "Claudex releases and updates", (cx) => {
+          this.showChangelog = true;
+          if (!updates.loading && !updates.releases?.length) cx.spawn(loadChangelog, { owner: null });
+          cx.notify();
+        }, this.showChangelog).role("tab").aria_selected(Boolean(this.showChangelog))))
+      .child(div().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(`· ${base(this.folder())}`))
+      .child(div().flex_1())
+      .child(h_flex().id("s-close").flex_none().px(7).h(24).items_center().rounded(6).cursor_pointer().text_color(t.dim)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close without saving")
+        .on_click(() => closeOverlay(P.overlay)).child("✕")));
+    if (this.showChangelog) return this.renderChangelog(t, root);
     if (!this.ready) return root.child(div().p(16).text_color(t.dim).child("Loading…"));
-    if (this.settingsError) return root.child(div().p(16).text_color(t.ansi1).child(this.settingsError))
-      .child(this.btn(t, "s-close", "Close", "Close without saving", () => closeOverlay(P.overlay)));
+    if (this.settingsError) return root.child(div().p(16).text_color(t.ansi1).child(this.settingsError));
     this.draftBase ??= this.roles();
     this.draft ??= JSON.parse(JSON.stringify(this.draftBase));
     const D = this.draft, wide = (this.sw || 0) >= 760;
@@ -2155,14 +2282,6 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       "Models: add yours under \"models\" in data/claudex/config.json.",
     ].join(" ");
     return root
-      .child(h_flex().id("s-head").flex_none().h(46).px(16).gap(8).items_center().border_b_1().border_color(t.border)
-        .child(image("mods/claudex/claudex.svg").size(18).flex_none())
-        .child(div().flex_none().text_size(15).font_semibold().child("Claudex settings"))
-        .child(div().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(`· ${base(this.folder())}`))
-        .child(div().flex_1())
-        .child(h_flex().id("s-close").flex_none().px(7).h(24).items_center().rounded(6).cursor_pointer().text_color(t.dim)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close without saving")
-          .on_click(() => closeOverlay(P.overlay)).child("✕")))
       .child(div().id("s-body").flex_1().min_h(0).overflow_y_scrollbar()
         .child(v_flex().p(16).gap(12)
           .child((wide ? h_flex().items_start() : v_flex()).gap(12).child(block("lead")).child(block("dev")))
