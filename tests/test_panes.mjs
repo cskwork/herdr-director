@@ -640,7 +640,7 @@ test("status and profile are private per space, legacy records are cleared and l
   const header = h.init({ ...space, part: "head" });
   await h.drain();
   assert.equal(header.statusOf(pane.terminal).session_id, "secret");
-  assert.equal(view.live.batch.profile.account.label, secret.account.label);
+  assert.equal(view.live.batch.profiles.codex.profile.account.label, secret.account.label);
   h.spaces.push({ id: "another", folder: "/project", tabs: [] });
   h.props = { space: "another", folder: "/project" };
   const sibling = h.init({ ...h.props, part: "head" });

@@ -273,7 +273,7 @@ test("partial role defaults, missing accounts, bundled tool errors and legacy pr
   v.poll(f.cx, []);
   await f.cx.task;
   assert.equal(f.pub["claudex.status.s"], undefined);
-  assert.deepEqual(v.live.batch.profile.args, ["--profile", "codex"]);
+  assert.deepEqual(v.live.batch.profiles.codex.profile.args, ["--profile", "codex"]);
   rmSync(f.mod + "/bin/claudex-status");
   assert.ok(await v.loadSettings());
   assert.match(v.toolError, /claudex-status/);

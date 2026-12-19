@@ -33,16 +33,19 @@ function tree(el) {
   return [el, ...el.kids.filter(child => typeof child !== "string").flatMap(tree)];
 }
 
-function render(slot, width, stacked, { opened = false, status = lead, multi = false, session = dev, state = "working", progress } = {}) {
+function render(slot, width, stacked, { opened = false, status = lead, multi = false, session = dev, state = "working", progress,
+  engines = ["codex"], agents = null, profiles = { codex: { profile: dev, account: "default" } }, devRole = {} } = {}) {
   const h = { ...terms, View: class {}, div: element, h_flex: element, v_flex: element, svg: element,
     props: () => ({ slot, space: "s", folder: "/repo" }), spaces: () => [{ id: "s" }], panes: () => [],
     shared: () => stacked ? 64 : 32, setShared() {},
     terminals: () => [{ address: "t2", state: "live", cwd: "/repo", name: "cx-task", status: state,
       labels: { "claudex.role": "dev", "claudex.task": "A long task title ".repeat(10) } }] };
-  const { Claudex, live } = vm.runInNewContext(source + "\n({ Claudex, live })", h);
-  live.set("s", { batch: { lead: "t1", status: { t1: status, t2: session }, profile: dev, account: "default" }, review: { cards: { progress: { task: progress } } } });
+  const { Claudex, live, setPrograms } = vm.runInNewContext(source + "\n({ Claudex, live, setPrograms: (m) => { programs = m; } })", h);
+  if (agents) setPrograms(new Map(agents.map(a => [a.key, a])));
+  live.set("s", { batch: { lead: "t1", status: { t1: status, t2: session }, profiles }, review: { cards: { progress: { task: progress } } } });
   const view = Object.assign(new Claudex(), { ready: true, spaceId: "s", shownDev: () => opened ? "t2" : null,
-    roles: () => ({ lead, dev: { engine: "codex", account: "default", mode: "yolo", multi_account: { enabled: multi } } }) });
+    roles: () => ({ lead, dev: { engine: "codex", account: "default", mode: "yolo", multi_account: { enabled: multi }, engines,
+      agents: { claude: { account: "/claude-b", mode: "safe" }, codex: { account: "default", mode: "yolo" } }, ...devRole } }) });
   const header = tree(view.renderHead(theme)).find(el => el.attrs.id === "claudex-head-" + slot);
   header.attrs.on_size_change({ width, height: stacked ? 64 : 32 }, { notify() {} });
   const nodes = tree(view.renderHead(theme));
@@ -135,4 +138,77 @@ test("dev title, state, slug, mode and progress have distinct space at 320px and
     assert.equal(working.attrs.text_color, theme.ansi2);
     assert.equal(working.attrs.truncate, undefined);
   }
+});
+
+// The Dev Team header: every allowed agent, the default first, with each full engine's usage beside its badge.
+const catalog = [{ key: "claude", name: "Claude", installed: true }, { key: "codex", name: "Codex", installed: true },
+  { key: "agy", name: "Antigravity", installed: false }, { key: "pi", name: "Pi", installed: true }];
+const claudeProfile = { engine: "claude", account: { label: "b@example.org", dir: "/claude-b" }, limits: [five, week] };
+const codexProfile = { ...dev, account: { label: "c@example.org", dir: "/codex-c" }, limits: [{ ...week, percent: 30 }] };
+const team = (width, stacked, options = {}) => render("feed", width, stacked, { engines: ["agy", "pi", "claude", "codex"],
+  agents: catalog, profiles: { codex: { profile: codexProfile, account: "default" }, claude: { profile: claudeProfile, account: "" } },
+  ...options })("claudex-head-feed");
+const badge = (header, name) => header.find(el => el.attrs.tooltip?.startsWith(`${name} · `) && el.attrs.font_semibold);
+
+test("the team header shows every allowed agent, the default first, then the Settings order", () => {
+  const header = team(1200, true);
+  const names = header.filter(el => el.attrs.font_semibold && el.attrs.border_1).map(el => labels(tree(el))[0]);
+  assert.deepEqual(names, ["Codex", "Claude", "Pi", "Antigravity"]);
+  const codex = badge(header, "Codex");
+  assert.match(codex.attrs.tooltip, /^Codex · Default for new devs\n1 dev running on it\nMode: Full access\n/);
+  assert.deepEqual(labels(tree(codex)), ["Codex", "1"]);
+  assert.notEqual(codex.attrs.border_color, badge(header, "Claude").attrs.border_color);
+  assert.match(badge(header, "Claude").attrs.tooltip, /^Claude · Allowed for new devs\nMode: Default permissions\nAccount b@example.org/);
+  const agy = badge(header, "Antigravity");
+  assert.equal(agy.attrs.opacity, 0.45);
+  assert.match(agy.attrs.tooltip, /Not installed/);
+  assert.equal(badge(header, "Pi").attrs.opacity, undefined);
+  assert.match(badge(header, "Pi").attrs.tooltip, /Configured mode: yolo/);
+});
+
+test("legacy settings allow the lead engine, and a dev on a removed agent still shows", () => {
+  const legacy = team(1200, true, { engines: null, session: { engine: "pi" } });
+  assert.deepEqual(legacy.filter(el => el.attrs.font_semibold && el.attrs.border_1).map(el => labels(tree(el))[0]),
+    ["Codex", "Claude", "Pi"]);
+  assert.match(badge(legacy, "Pi").attrs.tooltip, /^Pi · No longer allowed for new devs\n1 dev running on it/);
+  const off = team(1200, true, { engines: null, devRole: { lead_as_dev: false } });
+  assert.deepEqual(off.filter(el => el.attrs.font_semibold && el.attrs.border_1).map(el => labels(tree(el))[0]), ["Codex"]);
+});
+
+// roles() keeps Claude's saved /claude-b, but without the lead on that account claudex-dev starts it on the default one.
+test("each full engine shows its own limits and account, collapsing to badges when narrow", () => {
+  const wide = team(1200, true);
+  const text = labels(wide);
+  for (const label of ["Devs", "1 · 1 working", "b@example.org", "c@example.org", "5h", "week"]) assert.ok(text.includes(label), label);
+  assert.equal(text.filter(l => l === "week").length, 2);
+  const compact = labels(team(700, true));
+  for (const label of ["5h 13%", "wk 54%", "wk 30%", "b@example.org"]) assert.ok(compact.includes(label), label);
+  const noAccounts = labels(team(440, true));
+  assert.ok(noAccounts.includes("5h 13%") && !noAccounts.includes("b@example.org"));
+  const weeks = labels(team(380, true));
+  assert.ok(weeks.includes("wk 30%") && weeks.includes("wk 54%") && !weeks.includes("5h 13%"));
+  const main = labels(team(340, true));
+  assert.ok(main.includes("wk 30%") && !main.includes("wk 54%"));
+  assert.ok(!labels(team(300, true)).some(l => /%$/.test(l)));
+  for (const stacked of [true, false]) {
+    const narrow = team(stacked ? 200 : 300, stacked);
+    const shown = labels(narrow);
+    assert.ok(shown.includes("Devs") && shown.includes("1 · 1 working") && shown.includes("⚙"));
+    assert.ok(!shown.some(l => /%$/.test(l)));
+    assert.match(badge(narrow, "Claude").attrs.tooltip, /Account b@example.org \(\/claude-b\)\n5-hour usage limit · 13.2% used/);
+    assert.match(badge(narrow, "Codex").attrs.tooltip, /Weekly usage limit · 30% used/);
+    assert.ok(!badge(narrow, "Pi").attrs.tooltip.includes("usage"));
+  }
+  const devs = narrow => narrow.find(el => el.kids.includes("Devs"));
+  assert.equal(devs(team(120, false)).attrs.flex_none, true);
+});
+
+test("a profile for another account is ignored, multiple accounts keep the warning and hide usage", () => {
+  const stale = labels(team(1200, true, { profiles: { claude: { profile: claudeProfile, account: "/other" } } }));
+  assert.ok(!stale.includes("b@example.org") && !stale.includes("5h"));
+  const multi = team(1200, true, { multi: true });
+  const text = labels(multi);
+  assert.ok(text.includes("⚠ MULTI") && text.includes("multi user"));
+  assert.ok(badge(multi, "Codex") && badge(multi, "Claude"));
+  assert.ok(!text.some(l => /%$|^week$|@/.test(l)));
 });

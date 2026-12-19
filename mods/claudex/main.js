@@ -574,7 +574,7 @@ export default class Claudex extends View {
           || !run.every((arg) => typeof arg === "string" && !arg.includes("\0"))) continue;
       if (!fullEngine(key) && FULL_ENGINES.some((e) => this.engineOffset(e, run, true))) continue;
       const label = validText(name) ? name : key;
-      next.set(key, { name: label, icon, tint, tile });
+      next.set(key, { name: label, icon, tint, tile, installed: typeof installed === "boolean" ? installed : undefined });
       agents.push({ key, name: label, run: fullEngine(key) ? [key] : run, installed: installed === true });
     }
     programs = next;
@@ -1460,24 +1460,28 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (this.polling) return;
     const lead = this.leadOf(this.inTab()), folder = this.folder();
     const addrs = [lead?.terminal, ...devs.map((d) => d.address)].filter(Boolean);
-    const role = this.ready && !this.settingsError ? this.roles().dev : null;
-    const dev = fullEngine(role?.engine) ? role : null;
+    const roles = this.ready && !this.settingsError ? this.roles() : null;
+    // The Dev Team header shows each allowed full engine's account usage, except with multiple account devs.
+    const team = roles && !this.teamMulti(roles) ? this.teamEngines(roles).filter((a) => a.allowed && fullEngine(a.key))
+      .map((a) => [a.key, this.teamAccount(a.key, roles)]) : [];
     this.polling = true;
     cx.spawn(async (cx) => {
       try {
-        // The dev role's banner shows even with no dev running: its account and that account's last known usage.
+        // The team header shows even with no dev running: each engine's account and its last known usage.
         const ask = async (args) => {
           const r = await tool("claudex-status", args, 5000);
           if (r.code !== 0 || !r.stdout) throw new Error();
           return JSON.parse(r.stdout);
         };
-        let dir = tilde(dev?.account);
-        if (dir && dir !== "default" && (await exec("test", ["-d", dir], { timeout: 1000 })).code !== 0) dir = "";
-        const [got, profile] = await Promise.all([addrs.length ? ask(addrs) : {},
-          dev ? ask(["--profile", dev.engine, ...(dir && dir !== "default" ? ["--account", dir] : [])]) : null]);
+        const profile = async ([engine, account]) => {
+          let dir = tilde(account);
+          if (dir && dir !== "default" && (await exec("test", ["-d", dir], { timeout: 1000 })).code !== 0) dir = "";
+          return [engine, { account, profile: await ask(["--profile", engine, ...(dir && dir !== "default" ? ["--account", dir] : [])]) }];
+        };
+        const [got, ...profiles] = await Promise.all([addrs.length ? ask(addrs) : {}, ...team.map(profile)]);
         if (got === null) throw new Error("claudex-status failed");
         if (live.get(this.spaceId) !== this.live || this.folder() !== folder || this.leadOf(this.inTab())?.terminal !== lead?.terminal) return;
-        this.live.batch = { lead: lead?.terminal, status: got, profile, account: dev?.account };
+        this.live.batch = { lead: lead?.terminal, status: got, profiles: Object.fromEntries(profiles) };
         redraw();
         this.statusMissing = false;
       } catch { this.statusMissing = true; }
@@ -2215,11 +2219,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const m = this.modeChoices("claude").find((c) => c.value === st.mode);
     return m ? { label: m.label, tip: m.tip, danger: st.mode === "yolo" } : null;
   }
+  limitText(l) {
+    const reset = fmtReset(l.resets_at);
+    return `${limitTip(l.label)} · ${l.percent}% used${reset ? ` · resets ${reset}` : ""}`;
+  }
   limitChip(t, l, compact) {
-    const reset = fmtReset(l.resets_at), used = Math.max(0, Math.min(1, l.percent / 100));
+    const used = Math.max(0, Math.min(1, l.percent / 100));
     const color = used < 0.7 ? t.dim : limitColor(t.background, used);
-    const chip = h_flex().flex_none().items_center()
-      .tooltip(`${limitTip(l.label)} · ${l.percent}% used${reset ? ` · resets ${reset}` : ""}`);
+    const chip = h_flex().flex_none().items_center().tooltip(this.limitText(l));
     if (compact) return chip.whitespace_nowrap().text_color(color)
       .child(`${l.label === "week" ? "wk" : l.label} ${Math.round(l.percent)}%`);
     const track = div().flex_none().w(38).h(7).rounded(3).bg(used < 0.7 ? t.selected : color + "32");
@@ -2420,8 +2427,105 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   addEngine(t, row, engine, acc, reported) {
     row.child(engine ? this.engineBadge(t, engine, reported).tooltip(this.badgeTip(engine, acc, reported)) : this.pill(t, "—"));
-    // Narrow headers keep the account in the badge tooltip. Devs has no place label to fit.
-    if (acc && this.headW >= (props()?.slot === "feed" ? 320 : 700)) row.child(this.accountPill(t, acc));
+    // Narrow headers keep the account in the badge tooltip.
+    if (acc && this.headW >= 700) row.child(this.accountPill(t, acc));
+  }
+
+  // ── Dev Team header: every agent the lead may start devs on ──
+  teamMulti(roles) { return fullEngine(roles.dev.engine) && roles.dev.multi_account?.enabled === true; } // roles() requires a non-blank ack_at
+  // The default first, then the other allowed agents in Settings order (installed first, then the catalog's
+  // order), like claudex-dev resolves them. Agents that still run a dev after leaving the list come last.
+  teamEngines(roles, devs = [], status = {}) {
+    const { lead, dev } = roles, custom = this.config?.engines || {};
+    const keys = Array.isArray(dev.engines) ? dev.engines
+      : dev.multi_account?.enabled === true ? FULL_ENGINES : dev.lead_as_dev !== false ? [lead.engine] : [];
+    // Before Herdr's catalog loads, trust the saved list.
+    const known = (key) => fullEngine(key) || !programs.size || programs.has(key) || Object.hasOwn(custom, key);
+    const catalog = [...FULL_ENGINES, ...programs.keys(), ...Object.keys(custom)];
+    const rank = (key) => (programs.get(key)?.installed === false ? 1e4 : 0) + (catalog.indexOf(key) + 1 || 1e3);
+    const others = [...new Set(keys)].filter((key) => key !== dev.engine && validKey(key) && known(key))
+      .sort((a, b) => rank(a) - rank(b));
+    const counts = new Map();
+    for (const d of devs) {
+      const key = status?.[d.address]?.engine || d.labels?.[ENGINE] || dev.engine;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const rows = [dev.engine, ...others].map((key) => ({ key, allowed: true, default: key === dev.engine }));
+    for (const key of counts.keys()) if (!rows.some((r) => r.key === key)) rows.push({ key, allowed: false, default: false });
+    return rows.map((r) => ({ ...r, count: counts.get(r.key) || 0, installed: programs.get(r.key)?.installed !== false }));
+  }
+  // The account a new dev on this engine uses. A disallowed saved account falls back to the default, as in claudex-dev.
+  teamAccount(key, roles) {
+    if (key === roles.dev.engine) return roles.dev.account ?? "";
+    const saved = this.stateFile?.projects?.[this.stateKey]?.dev;
+    const account = roles.dev.agents?.[key]?.account ?? (object(saved?.agents?.[key]) ? saved.agents[key].account : "") ?? "";
+    return this.devAccountBlocked(key, account, roles) ? "" : account;
+  }
+  teamTip(a) {
+    const name = this.engineName(a.key);
+    const lines = [`${name} · ${a.default ? "Default for new devs" : a.allowed ? "Allowed for new devs" : "No longer allowed for new devs"}`];
+    if (!a.installed) lines.push("Not installed");
+    if (a.count) lines.push(`${a.count} dev${a.count === 1 ? "" : "s"} running on it`);
+    if (a.access) lines.push(a.access);
+    if (a.account) lines.push(`Account ${a.account.label} (${a.account.dir})`);
+    for (const l of a.limits) lines.push(this.limitText(l));
+    if (a.unknown) lines.push("No usage recorded yet for this account: it shows after its first session");
+    return lines.join("\n");
+  }
+  teamBadge(t, a) {
+    const tint = this.engineTint(t, a.key);
+    // Same border on every badge, so the default's ring does not shift the others.
+    return this.engineBadge(t, a.key).border_1().border_color(a.default ? (tint ? t.foreground : t.accent) : tint || t.foreground)
+      .when(!a.installed, (el) => el.opacity(0.45))
+      .when(a.count > 0, (el) => el.child(div().flex_none().pl(4).child(String(a.count))))
+      .tooltip(this.teamTip(a));
+  }
+  // Devs and the counts never shrink. Each agent keeps its usage beside its badge while it fits; narrower,
+  // account pills go first, then bars become percentages, then 5h limits, then all limits (left in tooltips).
+  teamHead(t, root, roles, devs, pub) {
+    const counts = devCounts(devs);
+    const row = bannerLine()
+      .child(div().flex_none().font_semibold().child("Devs"))
+      .child(div().flex_none().whitespace_nowrap().text_color(t.dim).tooltip(counts.tip).child(counts.label));
+    if (!roles) return root.child(row.child(this.pill(t, "—")));
+    const multi = this.teamMulti(roles);
+    if (multi) this.addMultiAccount(t, row);
+    const agents = this.teamEngines(roles, devs, pub.status).map((a) => {
+      const entry = !multi && a.allowed && fullEngine(a.key) ? pub.profiles?.[a.key] : null;
+      const prof = entry && entry.account === this.teamAccount(a.key, roles) && entry.profile?.engine === a.key ? entry.profile : null;
+      const limits = (a.key === "codex" ? ["week"] : ["5h", "week"])
+        .map((label) => prof?.limits?.find((l) => l.label === label && Number.isFinite(l.percent))).filter(Boolean);
+      // Basic agents outside roles() read their saved mode, as the dev cards do.
+      const saved = this.stateFile?.projects?.[this.stateKey]?.dev;
+      const mode = roles.dev.agents?.[a.key]?.mode ?? saved?.agents?.[a.key]?.mode ?? saved?.mode ?? "yolo";
+      const access = fullEngine(a.key) ? this.accessOf({ engine: a.key, mode })?.label : mode;
+      return { ...a, account: prof?.account, limits, unknown: Boolean(prof) && prof.limits == null,
+        access: access && `${fullEngine(a.key) ? "Mode" : "Configured mode"}: ${access}` };
+    });
+    const width = this.headW ?? Infinity, stacked = this.stacked !== false, gap = 6;
+    const chars = (text) => Math.ceil(String(text).length * 6.5);
+    const badgeW = (a) => Math.min(160, 14 + chars(this.engineName(a.key)) + (a.count ? 4 + chars(a.count) : 0));
+    // Plans from the richest to the plainest. Bars and account pills keep the one-engine thresholds (540px, 320px).
+    const wide = (stacked ? width : width - 270) >= 540, accounts = width >= 320;
+    const plans = [{ bars: wide, five: true, accounts }, { five: true, accounts }, { five: true }, {}, { main: true }, null];
+    const usage = (a, p) => Boolean(p && (!p.main || a.default));
+    const shown = (a, p) => usage(a, p) ? a.limits.filter((l) => p.five || l.label !== "5h") : [];
+    const groupW = (a, p) => badgeW(a) + shown(a, p).length * ((p?.bars ? 70 : 48) + gap)
+      + (p?.accounts && a.account ? Math.min(210, Math.max(52, 14 + chars(a.account.label))) + gap : 0)
+      + (usage(a, p) && a.unknown ? 28 + gap : 0);
+    // Padding, then on one line also Devs, the counts, the MULTI badge and pill, and the Settings control.
+    const used = stacked ? 16 : 16 + 26 + chars(counts.label) + 24 + 3 * gap + (multi ? 140 : 0);
+    const plan = plans.find((p) => !p || agents.reduce((sum, a) => sum + groupW(a, p) + 10, -10) <= width - used);
+    const groups = h_flex().min_w(0).overflow_hidden().gap(10).items_center()
+      .children(agents.map((a) => h_flex().flex_none().gap(4).items_center()
+        .child(this.teamBadge(t, a))
+        .children(shown(a, plan).map((l) => this.limitChip(t, l, !plan.bars)))
+        .when(usage(a, plan) && a.unknown, (el) => el.child(div().flex_none().text_color(t.dim)
+          .tooltip("No usage recorded yet for this account: it shows after its first session").child("n/a")))
+        .when(Boolean(plan?.accounts && a.account), (el) => el.child(this.accountPill(t, a.account)))));
+    if (stacked) return root.child(row.child(div().flex_1()).child(this.gear(t, "feed")))
+      .child(bannerLine().min_h(18).child(groups));
+    return root.child(row.child(groups.flex_1()).child(this.gear(t, "feed")));
   }
 
   addMultiAccount(t, row) {
@@ -2495,13 +2599,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const pub = live.get(this.space()?.id)?.batch || {};
     const roles = this.ready && !this.settingsError ? this.roles() : null;
     const devs = team ? this.devs(terminals()) : null;
-    const multi = team && fullEngine(roles?.dev.engine) && roles.dev.multi_account?.enabled === true; // roles() requires a non-blank ack_at
     let st = team ? null : pub.status?.[pub.lead];
-    if (team && roles) {
-      // The configured account's usage only represents the team in single-account mode.
-      const R = roles.dev, prof = !multi && pub.account === R.account && pub.profile?.engine === R.engine ? pub.profile : null;
-      st = { engine: R.engine, account: prof?.account, mode: R.mode, limits: multi ? [] : prof?.limits };
-    }
     const root = banner(t, `claudex-head-${slot}`).pt(4)
       .when(team, (el) => el.w_full().h(this.teamHeight()).flex_none().border_b_1().border_color(t.border))
       .when(!team, (el) => el.size_full().max_h(HEAD_H))
@@ -2515,22 +2613,17 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           this.headW = size.width; this.stacked = two; cx.notify();
         }
       });
+    if (team) return this.renderDevs(t, devs, pub.status, this.teamHead(t, root, roles, devs, pub), roles, cx);
     const row = bannerLine();
-    const engine = st?.engine || (team ? roles?.dev.engine : roles?.lead.engine);
-    if (multi) this.addMultiAccount(t, row);
-    else this.addEngine(t, row, engine, st?.account, st?.engine_name);
-    row.child(div().flex_none().font_semibold().child(team ? "Devs" : "Lead"));
-    if (team) {
-      const counts = devCounts(devs);
-      row.child(div().flex_none().whitespace_nowrap().text_color(t.dim).tooltip(counts.tip).child(counts.label));
-    }
-    if (!team && !st && this.ready) row.child(div().text_color(t.dim).truncate().child("Waiting for the lead's first status…"));
+    const engine = st?.engine || roles?.lead.engine;
+    this.addEngine(t, row, engine, st?.account, st?.engine_name);
+    row.child(div().flex_none().font_semibold().child("Lead"));
+    if (!st && this.ready) row.child(div().text_color(t.dim).truncate().child("Waiting for the lead's first status…"));
     const place = this.project && st?.place?.repo !== this.project && live.get(this.spaceId)?.folder
       ? { cwd: this.project } : st?.place;
-    if (!team && place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, place));
-    if (!team && fullEngine(engine)) st = this.sessionLabels(cx, engine, st, roles?.lead.engine === engine ? roles.lead : null);
-    const head = this.finishBanner(t, root, row, slot, st);
-    return team ? this.renderDevs(t, devs, pub.status, head, roles, cx) : head;
+    if (place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, place));
+    if (fullEngine(engine)) st = this.sessionLabels(cx, engine, st, roles?.lead.engine === engine ? roles.lead : null);
+    return this.finishBanner(t, root, row, slot, st);
   }
 
   // On one line the identity can shrink, but the limits and controls must stay in view.
@@ -2539,7 +2632,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const stacked = slot === "dev" || this.stacked !== false;
     const line = stacked ? row : bannerLine().child(row.overflow_hidden());
     const figures = stacked ? bannerLine() : line;
-    const engine = st.engine, team = slot === "feed";
+    const engine = st.engine;
     const codex = engine === "codex";
     const ctx = st.context || {};
     const pct = ctx.percent ?? (ctx.used && ctx.window ? (100 * ctx.used) / ctx.window : null);
@@ -2548,7 +2641,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     // compact limits. Each needs up to 48px for "wk 100%" plus the row gap.
     const gap = 6, compactWidth = 48 + gap;
     const room = width - 16 - (stacked ? 0 : 36);
-    const limits = (codex || team ? ["week"] : ["5h", "week"])
+    const limits = (codex ? ["week"] : ["5h", "week"])
       .map((label) => st.limits?.find((l) => l.label === label && Number.isFinite(l.percent)))
       .filter(Boolean).slice(0, Math.max(0, Math.floor((room + gap) / compactWidth)));
     // Leave room for a readable identity before adding optional details.
@@ -2557,35 +2650,32 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const limitWidth = limits.length * (compact ? compactWidth : 70 + gap);
     const w = budget - limitWidth;
     const tk = st.tokens;
-    if (team) {
-      if (stacked) figures.min_h(18); // Reserve the second line even when no pills fit.
-    } else {
-      const model = st.model_label || st.model;
-      figures.when(slot !== "dev" && room >= limitWidth + 7, (el) => el.child(stateDot(t, this.engineTint(t, engine), st.state)))
-        .when(Boolean(model) && w >= 80, (el) => el.child(div().min_w(0).truncate().tooltip(model).child(model)))
-        .when(fullEngine(engine) && Boolean(st.effort) && w >= 360, (el) => el.child(codex
-          ? this.pill(t, `reasoning: ${st.effort}`, null, "Reasoning effort (model_reasoning_effort)")
-          : this.pill(t, `effort: ${st.effort}`, null, "Effort (/effort)")));
-    }
+    const model = st.model_label || st.model;
+    figures.when(slot !== "dev" && room >= limitWidth + 7, (el) => el.child(stateDot(t, this.engineTint(t, engine), st.state)))
+      .when(Boolean(model) && w >= 80, (el) => el.child(div().min_w(0).truncate().tooltip(model).child(model)))
+      .when(fullEngine(engine) && Boolean(st.effort) && w >= 360, (el) => el.child(codex
+        ? this.pill(t, `reasoning: ${st.effort}`, null, "Reasoning effort (model_reasoning_effort)")
+        : this.pill(t, `effort: ${st.effort}`, null, "Effort (/effort)")));
     figures.when(Boolean(access) && w >= 240, (el) => el.child(this.pill(t, cut(access.label, 34), access.danger ? t.ansi1 : null, access.tip)))
       .when(pct != null && w >= 150, (el) => el.child(h_flex().flex_none().gap(4).items_center().tooltip(`Context: ${tok(ctx.used)} / ${tok(ctx.window)} tokens`)
         .child(this.meter(t, pct)).child(div().text_color(t.dim).child(`${Math.round(pct)}%`))))
       .when(engine === "claude" && st.cost_usd != null && budget >= 440, (el) => el.child(div().flex_none().text_color(t.dim)
         .tooltip("Session cost, as Claude Code reports it").child(money(st.cost_usd))))
       .children(limits.map((l) => this.limitChip(t, l, compact)))
-      .when(st.limits == null && w >= 440 && (engine === "claude" || (codex && team)), (el) => el.child(div().flex_none().text_color(t.dim)
-        .tooltip(team ? "No usage recorded yet for this account: it shows after its first session"
-          : slot === "dev" ? "No usage limits reported for this dev yet"
+      .when(st.limits == null && w >= 440 && engine === "claude", (el) => el.child(div().flex_none().text_color(t.dim)
+        .tooltip(slot === "dev" ? "No usage limits reported for this dev yet"
           : "Restart the lead from Claudex to see its usage limits").child("limits: n/a")))
       .when(codex && Boolean(tk?.total) && budget >= 640, (el) => el.child(div().flex_none().text_color(t.dim)
         .tooltip(`Session tokens: input ${tok(tk.input)} (cached ${tok(tk.cached)}), output ${tok(tk.output)}`).child(`${tok(tk.total)} tok`)))
       .when(engine === "claude" && Boolean(st.skill) && budget >= 640, (el) => el.child(this.skillPill(t, st.skill, st.state === "working")));
-    if (slot !== "dev") line.when(stacked, (el) => el.child(div().flex_1()))
-      .child(h_flex().id(`claudex-gear-${slot}`).flex_none().px(6).h(20).items_center().rounded(5).cursor_pointer().text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Settings")
-        .on_click(() => this.openSettings())
-        .child("⚙"));
+    if (slot !== "dev") line.when(stacked, (el) => el.child(div().flex_1())).child(this.gear(t, slot));
     return root.child(line).when(stacked, (el) => el.child(figures));
+  }
+  gear(t, slot) {
+    return h_flex().id(`claudex-gear-${slot}`).flex_none().px(6).h(20).items_center().rounded(5).cursor_pointer().text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Settings")
+      .on_click(() => this.openSettings())
+      .child("⚙");
   }
 
   devAccountBlocked(engine, account, { lead, dev }) {

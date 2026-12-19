@@ -40,10 +40,16 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      left, then the token total (Codex) or a `skill: <name>` pill (Claude). Narrow banners prioritize usage
      and show percentages used instead of bars. Limits stay dim below 70% usage and turn orange to red above.
 3. **Devs column** (right half, balanced with the lead in terminal columns). The `🧑‍💻 Dev Team` header
-   shows the default engine and account (in the badge tooltip below 320px), **Devs** and a live count.
-   The count highlights waiting devs first, then working devs. Hover for both counts. The second line
-   shows access and the account's last known weekly usage. Multiple accounts replace the engine and account
-   with a red `⚠ MULTI` badge and a `multi user` pill and hide account usage.
+   shows **Devs** and a live count, which never shrink, then one badge per agent allowed for new devs
+   (Settings → Devs), the default first with a ring, then Settings order. A badge counts the devs running
+   on it (`Codex 2`); an agent that is not installed is dimmed; a dev still running on an agent removed
+   from the list keeps its badge. The count highlights waiting devs first, then working devs. Hover for
+   both counts. Each full engine (Claude Code, Codex) shows its account's last known usage beside its
+   badge (`5h` and `week` for Claude, `week` for Codex) and its account pill from 320px. As the header
+   narrows, account pills go first, then bars become percentages, then `5h` limits, then the other
+   engines' limits, then all of them: each badge's tooltip keeps the mode, account and limits. On two
+   lines the badges sit on the second line. Multiple accounts add a red `⚠ MULTI` badge and a `multi user`
+   pill after the count and hide account usage.
    - **list** — Live devs appear newest first, with an engine tint and content up to 640px wide. The title
      starts with **Dev #N ·** when a number is known. The terminal number takes precedence over the
      open ticket's number. The next line shows the state, worktree slug and any progress report. **Needs lead**
