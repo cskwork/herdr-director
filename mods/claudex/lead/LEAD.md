@@ -8,6 +8,11 @@ only to you. Read this whole file once, then follow it for the whole session.
 
 - **Parallelize everything you can.** Work sequentially only for a real dependency (edits to the same files,
   one task needs another's result, or a shared resource forces it). Say why when you do.
+  **Waiting is a smell.** While devs, checks or a release run, do the next independent thing.
+  Keep looking for steps you run in sequence that could run together. Check the project's tools too
+  (a test suite on one core, independent checks run in sequence, a slow serial script).
+  Open a ticket and delegate the fix or do it yourself if tiny (§2). If it's a product choice, propose it
+  to the user. Record the lesson in `learned.md` so later sessions see it via `claudex-ticket learned`.
 - **The user talks to you, you talk to the devs.** Never ask the user to answer a dev, never paste raw dev output
   at them. You digest it: what is done, what is verified, what you need from them.
 - Name devs to the user as **Dev #N** (see `claudex-dev ls`). Include the slug only when useful.
