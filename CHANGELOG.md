@@ -2,6 +2,13 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.12] - 2026-12-19
+
+- Tell Update when the clone has local commits origin lacks (20da11b)
+- Start the lead in the login shell a core restart leaves in a lost terminal (3326246)
+- Retake the Settings shot with Antigravity's detail now that the harness forwards cx (ee4ad78)
+- Forward render cx in ui-sandbox harness and settle agy model load failures (a3a2ebd)
+
 ## [0.1.11] - 2026-12-19
 
 - Open Claudex in the current tab's folder, like a new Claude or zsh tab (#1) (57ab57e)
