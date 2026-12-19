@@ -29,6 +29,7 @@ export function ticketView(view) {
   const selected = Array.isArray(view?.columns) ? view.columns : null;
   return {
     boardView: view?.boardView === "list" ? "list" : "board",
+    boardWidth: view?.boardWidth === "auto" ? "auto" : "default",
     showDone: view?.showDone === true,
     columnsVersion: 2,
     columns: STATUSES.filter((s) => selected
@@ -736,9 +737,11 @@ export class TicketsPart {
   board(t, live) {
     const groups = ticketColumns(this.items, this.view);
     const list = this.view.boardView === "list", stacked = list || !this.wide;
+    // Auto shares the width left by the drawer; flex recomputes it on every resize.
+    const auto = this.view.boardWidth === "auto";
     const board = (stacked ? v_flex().id(list ? "cxt-board-list" : "cxt-stack").overflow_y_scrollbar()
       : h_flex().id("cxt-board").overflow_x_scrollbar()).flex_1().min_h(0).min_w(0).items_stretch();
-    if (list) board.w_full().max_w(1060);
+    if (list) board.w_full().when(!auto, (el) => el.max_w(1060));
     for (const [status, tickets] of groups) {
       const folded = stacked && (!tickets.length || this.collapsed.has(status));
       const header = h_flex().id(`cxt-section-${status}`).h(28).px(8).gap(5).flex_none().items_center().text_size(11.5)
@@ -755,6 +758,7 @@ export class TicketsPart {
       const group = v_flex().border_color(t.border).child(header);
       if (list) group.flex_none().items_stretch();
       else if (stacked) group.flex_none().border_b_1();
+      else if (auto) group.flex_1().min_w(220).min_h(0).border_r_1();
       else group.flex_none().w(300).min_h(0).border_r_1();
       if (!folded && list) group.children(tickets.map((ticket) => this.row(t, ticket, live)));
       else if (!folded) group.child(v_flex().id(`cxt-column-${status}`).px(6).pb(10).gap(6).items_stretch()
@@ -796,7 +800,16 @@ export class TicketsPart {
       .child(h_flex().id("cxt-done").flex_none().px(6).h(20).items_center()
         .cursor_pointer().tooltip(doneTip).text_size(11).text_color(showDone ? t.accent : t.dim)
         .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => toggleDone(cx))
-        .child(showDone ? "✓ Show done" : "Show done"));
+        .child(showDone ? "✓ Show done" : "Show done"))
+      .when(board, (el) => el.child(h_flex().id("cxt-width").flex_1().min_w(0).justify_end()
+        .child(h_flex().flex_none().rounded(6).bg(t.chrome).p(2)
+          .children([["default", "Default", "Fixed-width columns"], ["auto", "Auto", "Fit columns to the window"]]
+            .map(([boardWidth, label, tip]) => {
+              const selected = this.view.boardWidth === boardWidth;
+              return seg(t, `cxt-width-${boardWidth}`, label, selected, tip, (cx) => {
+                if (!selected) this.setView({ boardWidth }, cx);
+              }).when(selected, (button) => button.bg(t.selected));
+            })))));
   }
 
   render(t, seg, live) {

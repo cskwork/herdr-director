@@ -82,6 +82,9 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
 
 The separate **Claudex Board** tab shows **Claudex Board**, the open count, a **Board | List** switch,
 **Filters · N**, **+ New** and **Show done**. Each project remembers its last view.
+A **Default | Auto** switch at the right end sets the width: **Default** keeps the sizes below, while
+**Auto** shares the space left by the drawer evenly between columns (at least 220 px, then horizontal
+scroll) and lets the list use the full width; the narrow stacked layout does not change.
 
 - **Board** (default) places 300 px status columns side by side from the left. Scroll horizontally
   when the columns do not fit. Below 700 px of available space, cards stack under collapsible status

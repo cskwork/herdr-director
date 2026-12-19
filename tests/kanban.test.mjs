@@ -59,6 +59,9 @@ test("only moving into blocked or canceled requires a fresh comment", () => {
 test("migrate saved columns once and keep canceled hidden independently of done", () => {
   assert.equal(ticketView().boardView, "board");
   assert.equal(ticketView({ boardView: "unknown" }).boardView, "board");
+  assert.equal(ticketView().boardWidth, "default");
+  assert.equal(ticketView({ boardWidth: "wide" }).boardWidth, "default");
+  assert.equal(ticketView({ boardWidth: "auto" }).boardWidth, "auto");
   assert.deepEqual(ticketView().columns, ["backlog", "todo", "doing", "blocked", "review"]);
   const legacy = ticketView({ board: true, columns: ["done", "review", "todo"], owners: ["dev"], onlyNow: true });
   assert.deepEqual(legacy.columns, ["todo", "blocked", "review", "done"]);
@@ -116,6 +119,7 @@ function host() {
       if (method === "tooltip") tips.push(args[0]);
       if (method === "on_size_change") sizes.set(id, args[0]);
       if (method === "max_w") node.maxWidth = args[0];
+      if (method === "min_w") node.minWidth = args[0];
       if (method === "flex_none" || method === "flex_1") node.flex = method;
       if (method === "text_color" && state?.placeholder) fields.set(state.placeholder, color);
       if (method === "w") { widths.push(args[0]); node.width = args[0]; }
@@ -352,6 +356,48 @@ test("Board List keeps the same groups, counts and filters and restores the mode
   await h.click("view-board");
   await h.open("board");
   assert.deepEqual(h.cards(), ["T-3", "T-12"]);
+});
+
+test("Board width Auto fits columns and the list to the space left by the drawer and is remembered per project", async () => {
+  const h = host();
+  await h.open("board");
+  const header = h.labels.slice(0, 9);
+  assert.deepEqual(header.slice(-3), ["Show done", "Default", "Auto"]);
+  assert.ok(h.tips.includes("Fixed-width columns") && h.tips.includes("Fit columns to the window"));
+  assert.equal(h.elements.get("cxt-header").children.at(-1), h.elements.get("cxt-width"));
+  assert.equal(h.elements.get("cxt-width").flex, "flex_1");
+  await h.resize({ width: 2400 });
+  const columns = () => h.elements.get("cxt-board").children.map(g => [g.width, g.flex, g.minWidth]);
+  assert.deepEqual(columns(), Array(5).fill([300, "flex_none", undefined]));
+  await h.click("width-default");
+  assert.equal(h.commands.length, 1);
+  assert.ok(!("boardWidth" in JSON.parse(h.storage.get(h.part.viewKey) || "{}")));
+  await h.click("width-auto");
+  assert.equal(JSON.parse(h.storage.get(h.part.viewKey)).boardWidth, "auto");
+  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 220]));
+  assert.equal(h.scroll[0].join(), "cxt-board,overflow_x_scrollbar");
+  await h.click("new");
+  assert.equal(h.elements.get("cxt-drawer").width, 420);
+  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 220]));
+  await h.click("cancel");
+  await h.click("view-list");
+  assert.equal(h.elements.get("cxt-board-list").maxWidth, undefined);
+  await h.resize({ width: 500 });
+  assert.equal(h.elements.get("cxt-board-list").maxWidth, undefined);
+  await h.click("view-board");
+  const stack = h.elements.get("cxt-stack").children;
+  assert.ok(stack.length && stack.every(g => g.flex === "flex_none" && g.width === undefined && g.minWidth === undefined));
+  await h.open("board", "/other");
+  await h.click("view-list");
+  assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
+  await h.open("board");
+  await h.resize({ width: 2400 });
+  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 220]));
+  await h.click("width-default");
+  assert.deepEqual(columns(), Array(5).fill([300, "flex_none", undefined]));
+  await h.open("board");
+  await h.click("view-list");
+  assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
 });
 
 test("Board List shows timing alongside progress, comments, owners and dependency warnings", async () => {
