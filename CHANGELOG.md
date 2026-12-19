@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.6] - 2026-12-19
+
+- ci: use actions/checkout@v5 in the release workflow (a96cfbe)
+
 ## [0.1.5] - 2026-12-19
 
 - Show available Claudex updates in the bar and add a Changelog tab to Settings (0fd1978)
