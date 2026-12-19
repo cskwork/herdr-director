@@ -62,11 +62,19 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      `Since <branch>` / `Uncommitted` for a dev worktree, `Changed` / `All`, a total line
      (`12 files · +340 −25`), and the files: name, folder dim, `+n` in `ansi2`, `−n` in `ansi1`, and a status
      letter (M `ansi3`, A `ansi2`, D `ansi1`, R `ansi6`, U conflict in `ansi9`). Outside Git, a plain tree of the folder.
-   - **Tickets**: `N open`, **Done** (include completed) and **+ New**; one row per ticket: `NOW` badge
-     (accent), `T-n`, title (struck through when done), status pill (`todo`, `doing` accent, `review` `ansi3`,
-     `done`), `paused` pill; assignee segments **Lead / Dev / You**, the dev's name with its engine dot and
-     activity; **Edit**, **Pause/Resume**, **Close/Reopen**, **Force now**; a blinking `dispatching` (`ansi3`)
-     or a dim `not sent`; the age (`5 min ago`, `Dec 8`).
+   - **Tickets** shows the open count, **List**, **Board** and **+ New**. Both views use `ansi1` for
+     `blocked`, `ansi5` for `review` and the accent for `doing`. Hover over the owner dot for the assignee
+     and any named dev's activity. A canceled dependency appears in red with instructions on hover.
+     - **List** fits each ticket on one line with its `NOW` badge when applicable, ID, title, status pill,
+       owner dot and progress or estimate when available. `NOW` comes first, then `blocked`, `review`,
+       `doing`, `todo` and `backlog`, newest first in each group. **Show done** includes done and canceled
+       tickets. Closed titles are struck through. Hover over the title for details, time and comment count.
+     - **Board** stacks full-width cards under collapsible status headings below 700 px. Empty sections
+       start collapsed. Wider panels use flexible columns at least 210 px wide. **Filters · N** expands
+       the status, owner, **Only NOW**, **Hide paused** and **Hide waiting** choices. The count tracks
+       changes from the default filters. Filtering hides empty groups. Each card starts with the ID and
+       title. Its footer shows the owner dot, estimate, nonzero time spent, comment count and progress
+       when available. Whole hours read `1h`, `2h`, and so on.
 
 **Settings** opens a dialog covering 90% of the window width and 86% of its height. At 1040px wide or more
 the dialog shows **Lead** and **Devs** side by side. In narrower dialogs Devs comes first. The lead can use
@@ -92,7 +100,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 
 ## How it behaves
 
-- **Agent states**, for the lead dot, dev cards and ticket rows: working = the dot in the engine color
+- **Agent states**, for the lead dot and dev cards: working = the dot in the engine color
   (`#D97757` Claude, `#4E8DEB` Codex) pulsing opacity 0.4 → 1 every 1.2 s; blocked = `waiting for the lead`
   in `ansi3` (dot `ansi3`); idle and done = dim dot, `idle`. Headers refresh every 4 s from `claudex-status`.
 - **Opening**: palette → **Claudex**, or New tab → **Claudex**. One Claudex tab per space: opening it again
@@ -117,12 +125,19 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Editor**: Ctrl+S saves, Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, `Aa` = match case), Ctrl+G goes
   to `42` or `42:7`, Esc closes the bar. A file changed on disk reloads silently, or shows **Reload (discard my
   changes)** / **Overwrite with my version** when you have edits. Files over 1 MB and binary files are refused.
-- **Tickets**: **+ New** (title, detail, assign to Lead / Dev / You), **Edit**, the assignee segments, **Pause**
-  (interrupts the ticket's dev; **Resume** continues it), **Close** / **Reopen**, **Force now** (`NOW`). Each
-  action you take is delivered to the lead as one line typed into its terminal (`Claudex: the user added T-3:
-  "…"`), once the lead has been idle for 1.5 s. `dispatching` blinks (opacity 0.3 → 1, 0.9 s) while a ticket
-  waits for the lead to pick it up or for its dev to start. A ticket that arrived with the project files (a
-  clone, a pull) shows `not sent` and is never delivered.
+- **Tickets**. Click a row or card to edit it. Both forms have a title, detail, estimate in minutes,
+  dependencies, a status menu and **Lead / Dev / You** assignment. Each known dependency shows its title
+  and status below the field. **+ New** defaults to **Dev** and `todo`. Creating a `blocked` or `canceled`
+  ticket uses the required detail as its reason. Existing tickets show a counted, scrollable comment
+  thread with a **First comment** link when it overflows. **Comment** posts just the comment. **Save**
+  includes it with the other edits. Moving to `blocked` or `canceled` requires a fresh comment.
+  - Select `done` or `canceled` to close, or an open status to reopen. Closing a ticket with a live dev
+    requires **Confirm** after **Save** or Enter in the title. **Cancel** at the prompt restores the status.
+  - **Pause** interrupts the working dev on save. **Resume** asks the lead to continue. **Force now** asks
+    the lead to do the ticket first and is hidden on `NOW` tickets. A working dev's owner dot pulses.
+  - Queued actions reach the lead as one terminal line once it has been idle for 1.5 s. `dispatching`
+    blinks while waiting for pickup or dev startup. Requests imported with the project files are never
+    delivered. Only Lead and Dev tickets show `not sent` for these requests.
 
 ## Built from
 

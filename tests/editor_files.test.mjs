@@ -326,7 +326,7 @@ test("Ticket notification and pause rules take precedence over a missing dev", (
   const ticket = { status: "doing", assignee: "dev", dev: "fix", updated_at: "2000-01-01T00:00:00Z" };
   const badges = changes => {
     labels.length = 0;
-    part.row({}, { ...ticket, ...changes }, imports.div, new Map());
+    part.row({}, { ...ticket, ...changes }, new Map());
     return labels.filter(label => ["dispatching", "dev stopped"].includes(label));
   };
   for (const notify_lead of ["new", "now", "reopen"]) {

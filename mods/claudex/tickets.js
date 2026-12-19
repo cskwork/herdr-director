@@ -1,12 +1,13 @@
 // Tickets belong to the whole project, even when Files shows a linked worktree.
 import { div } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState, NumberInput, Textarea, TextareaState } from "gpui-base";
-import { exec, appHome, terminals } from "herdr";
+import { h_flex, v_flex, Input, InputState, NumberInput, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
+import { exec, appHome, settings, terminals } from "herdr";
 
 const OWNERS = [["lead", "Lead"], ["dev", "Dev"], ["user", "You"]];
 const STATUSES = ["backlog", "todo", "doing", "blocked", "review", "done", "canceled"];
 const closed = (status) => status === "done" || status === "canceled";
 const needsReason = (status) => status === "blocked" || status === "canceled";
+const LIST_ORDER = { blocked: 0, review: 1, doing: 2, todo: 3, backlog: 4, done: 5, canceled: 5 };
 const POLL_MS = 2000;
 const DEV_START_MS = 2 * 60 * 1000;
 const WAIT_DEV = "Waiting for its dev to start";
@@ -36,8 +37,10 @@ function loadView(key) {
 }
 
 export function formatMinutes(minutes) {
-  if (!Number.isInteger(minutes) || minutes < 0) return "";
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+  if (!Number.isInteger(minutes) || minutes <= 0) return "";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = `${Math.floor(minutes / 60)}h`;
+  return minutes % 60 ? `${hours} ${String(minutes % 60).padStart(2, "0")}m` : hours;
 }
 
 export const overEstimate = ({ estimate_min, spent_min }) => estimate_min > 0 && spent_min > estimate_min;
@@ -49,22 +52,39 @@ export function commentError(text, before, after) {
   return null;
 }
 
+// New has one description field. For blocked/canceled the CLI also needs it as the reason.
+function formComment(form) {
+  const text = form.comment ? form.comment.value() : needsReason(form.status) ? form.detail.value() : "";
+  const error = commentError(text, form.ticket?.status, form.status);
+  return { comment: text.trim(), error: form.ticket || !error ? error
+    : `Enter a reason in Detail (1–4000 characters) to create a ${form.status} ticket` };
+}
+
 export const ticketProgress = ({ status, progress }) =>
   (status === "doing" || status === "blocked") && Number.isFinite(progress) ? progress : null;
 
 export function sortTickets(items) {
   return [...items].sort((a, b) => Number(b.priority === "now") - Number(a.priority === "now")
-    || Number(closed(a.status)) - Number(closed(b.status))
+    || LIST_ORDER[a.status] - LIST_ORDER[b.status]
     || b.created_at.localeCompare(a.created_at) || Number(b.id.slice(2)) - Number(a.id.slice(2)));
 }
 
-// Keep the list's order within each column, even after filtering. Empty columns keep their place.
-export function ticketColumns(sorted, { columns, owners, onlyNow, hidePaused, hideWaiting }) {
+// Count chip changes from the default board, where only closed columns are hidden.
+function filterCount({ columns, owners, onlyNow, hidePaused, hideWaiting }) {
+  return STATUSES.filter((s) => closed(s) ? columns.includes(s) : !columns.includes(s)).length
+    + OWNERS.length - owners.length + [onlyNow, hidePaused, hideWaiting].filter(Boolean).length;
+}
+
+export function ticketColumns(sorted, view) {
+  const { columns, owners, onlyNow, hidePaused, hideWaiting } = view;
   const groups = new Map(STATUSES.filter((s) => columns.includes(s)).map((s) => [s, []]));
   for (const ticket of sorted) {
     if (!owners.includes(ticket.assignee) || (onlyNow && ticket.priority !== "now")
       || (hidePaused && ticket.paused_at) || (hideWaiting && ticket.waiting_on?.length)) continue;
     groups.get(ticket.status)?.push(ticket);
+  }
+  if (filterCount(view)) {
+    for (const [status, tickets] of groups) if (!tickets.length) groups.delete(status);
   }
   return groups;
 }
@@ -89,8 +109,8 @@ export function saveArgs(root, id, changes, queue) {
   if (changes.estimate_min !== undefined) by.push("--estimate", String(changes.estimate_min ?? "none"));
   if (changes.depends_on !== undefined) by.push(`--depends-on=${changes.depends_on || "none"}`);
   if (changes.comment) by.push(`--comment=${changes.comment}`);
-  if (!id) return ["add", ...by, `--detail=${changes.detail ?? ""}`, "--assignee", changes.assignee, "--queue", queue,
-    "--", changes.title];
+  if (!id) return ["add", ...by, `--status=${changes.status ?? "todo"}`, `--detail=${changes.detail ?? ""}`,
+    "--assignee", changes.assignee, "--queue", queue, "--", changes.title];
   const args = ["set", id, ...by];
   for (const field of ["title", "detail", "status", "assignee"])
     if (changes[field] != null) args.push(`--${field}=${changes[field]}`);
@@ -123,11 +143,13 @@ export async function interruptPaused(expected, dev, roots, { list = terminals, 
 export async function saveTicket(root, id, changes, expected, deps = {}) {
   const run = deps.run || exec, queue = ticketQueue();
   const out = JSON.parse(await ticketCommand(saveArgs(root, id, changes, queue), run));
+  // The edit (including any comment) is committed even if the interrupt or enqueue fails.
+  deps.onSaved?.();
   if (changes.paused !== true || out?.notify?.kind !== "pause") return;
   const outcome = await interruptPaused(expected, out.dev, [root, out.root], { list: deps.list || terminals, run });
   try {
     await ticketCommand(["enqueue", id, "--root", root, "--kind", "pause", "--revision", String(out.notify.revision),
-      "--outcome", outcome, "--queue", queue], run);
+      "--outcome", outcome, "--queue", queue, ...(changes.comment ? [`--comment=${changes.comment}`] : [])], run);
   } catch (e) {
     if (e.code !== 4) throw new Error(`${id} paused, but the lead could not be told: ${message(e)}`);
   }
@@ -151,7 +173,7 @@ function age(iso, relative = false) {
 const termName = (dev) => `cx-${dev.replace(/^-+/, "").replace(/^cx-/, "")}`.slice(0, 32).replace(/-+$/, "");
 
 const statusColor = (t, status) => status === "doing" ? t.accent
-  : status === "blocked" || status === "review" ? t.ansi3 : t.dim;
+  : status === "blocked" ? t.ansi1 : status === "review" ? t.ansi5 : t.dim;
 const pill = (text, color) => div().flex_none().text_size(10.5).text_color(color)
   .px(5).rounded(5).border_1().border_color(color).child(text);
 const nowBadge = (t) => div().flex_none().px(5).rounded(5).text_size(10.5)
@@ -164,11 +186,11 @@ function commentPreview(t, ticket, el) {
   return el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(line));
 }
 
-function ticketFooter(t, ticket, el, card = false) {
+function ticketFooter(t, ticket, el, live) {
   const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
   const progress = ticketProgress(ticket), count = ticket.comments?.length || 0;
-  if (!estimate && !spent && !count && progress == null) return el;
-  const line = h_flex().items_center().gap(4).text_size(11)
+  const line = h_flex().items_center().gap(4).text_size(11).flex_wrap()
+    .child(ownerDot(t, ticket, live))
     .when(Boolean(estimate), (row) => row.child(div().child(`est ${estimate}`)))
     .when(Boolean(estimate && spent), (row) => row.child(div().text_color(t.dim).child("·")))
     .when(Boolean(spent), (row) => row.child(div().text_color(overEstimate(ticket) ? t.ansi3 : t.dim)
@@ -179,28 +201,20 @@ function ticketFooter(t, ticket, el, card = false) {
     const when = age(ticket.progress_at, true);
     const tip = when ? `Reported by the dev ${when}` : "Reported by the dev";
     line.child(div().flex_none().text_color(t.accent).tooltip(tip).child(`${progress}%`));
-    if (card) el.child(div().absolute().bottom(0).left(0).w_full().h(3).bg(t.selected).tooltip(tip)
+    el.child(div().absolute().bottom(0).left(0).w_full().h(3).bg(t.selected).tooltip(tip)
       .child(div().h_full().w(`${progress}%`).bg(t.accent)));
   }
   return el.child(line);
 }
 
-function ownerLabel(t, { assignee, dev, status }, live) {
-  const label = (text) => div().flex_1().min_w(0).truncate().text_color(t.dim).tooltip(text).child(text);
-  const row = h_flex().flex_1().min_w(0).items_center().gap(4);
-  if (!dev) return row;
-  if (closed(status)) return label(`by ${dev}`);
-  if (assignee === "lead" || assignee === "user") return label(`started by ${dev}`);
-  const terminal = live.get(termName(dev));
-  let activity = "(stopped)";
-  if (terminal) {
-    const { tint, state } = terminal;
-    activity = state === "working" ? "working" : state === "blocked" || state === "waiting" ? "waiting" : "idle";
-    row.child(div().size(7).flex_none().rounded_full().bg(tint || t.accent)
-      .when(state === "working", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 })));
-  }
-  return row.child(div().min_w(0).truncate().text_color(terminal ? t.foreground : t.dim).tooltip(dev).child(dev))
-    .child(div().flex_none().child(activity));
+function ownerDot(t, { assignee, dev }, live) {
+  const owner = OWNERS.find(([key]) => key === assignee)[1];
+  const terminal = dev && live.get(termName(dev));
+  const color = assignee === "user" ? t.ansi2 : assignee === "lead" ? t.ansi5 : terminal?.tint || t.accent;
+  const tip = dev ? `${owner} · ${dev} · ${terminal ? terminal.state || "idle" : "stopped"}` : owner;
+  return div().size(8).rounded_full().flex_none().bg(color).tooltip(tip)
+    .when(assignee === "dev" && terminal?.state === "working",
+      (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
 }
 
 // A pending notification the user did not make in this Herdr (it came with the project files): never sent.
@@ -235,9 +249,11 @@ export class TicketsPart {
     this.path = `${root}/.claudex/tickets.json`;
     this.viewKey = `claudex.tickets.view.${root}`;
     this.view = loadView(this.viewKey);
+    this.collapsed = new Set();
   }
 
   setView(changes, cx) {
+    if (this.view.board && changes.board == null) this.collapsed.clear();
     Object.assign(this.view, changes);
     localStorage.setItem(this.viewKey, JSON.stringify(this.view));
     cx.notify();
@@ -288,15 +304,17 @@ export class TicketsPart {
     if (this.saving || this.form) return;
     this.saveError = null;
     const form = this.form = {
-      ticket, assignee: "dev", status: ticket?.status, focus: cx.focus_handle(),
+      ticket, assignee: ticket?.assignee ?? "dev", status: ticket?.status ?? "todo", focus: cx.focus_handle(),
+      trigger: cx.focus_handle(), menu: cx.focus_handle(), thread: ticket ? ScrollHandle.new() : null,
       title: InputState.new({ placeholder: "Title (required)", value: ticket?.title ?? "" }),
-      detail: TextareaState.new({ placeholder: "Detail (optional)", value: ticket?.detail ?? "", rows: 3 }),
-      estimate: InputState.new({ placeholder: "None", value: String(ticket?.estimate_min ?? "") }),
-      dependsOn: InputState.new({ placeholder: "T-12, T-13", value: ticket?.depends_on?.join(", ") ?? "" }),
-      comment: TextareaState.new({ placeholder: "Comment", value: "", rows: 2 }),
+      detail: TextareaState.new({ placeholder: "Detail", value: ticket?.detail ?? "", rows: 3 }),
+      estimate: InputState.new({ placeholder: "Optional", value: String(ticket?.estimate_min ?? "") }),
+      dependsOn: InputState.new({ placeholder: "e.g. T-4, T-7", value: ticket?.depends_on?.join(", ") ?? "" }),
+      comment: ticket ? TextareaState.new({ placeholder: "Comment", value: "", rows: 2 }) : null,
     };
     form.estimate.set_step(1);
-    form.comment.on("change", (_e, cx) => cx.notify());
+    for (const input of [form.title, form.detail, form.estimate, form.dependsOn, form.comment])
+      input?.on("change", (_e, cx) => { form.confirmClose = false; cx.notify(); });
     form.title.on("submit", (_e, cx) => this.submit(cx));
     form.title.focus();
     cx.notify();
@@ -307,7 +325,7 @@ export class TicketsPart {
     this.form?.detail.blur();
     this.form?.estimate.blur();
     this.form?.dependsOn.blur();
-    this.form?.comment.blur();
+    this.form?.comment?.blur();
   }
 
   closeForm() {
@@ -317,13 +335,16 @@ export class TicketsPart {
     this.form.detail.release();
     this.form.estimate.release();
     this.form.dependsOn.release();
-    this.form.comment.release();
+    this.form.comment?.release();
+    this.form.trigger.release();
+    this.form.menu.release();
+    this.form.thread?.release();
     this.form.focus.release();
     this.form = null;
     this.saveError = null;
   }
 
-  submit(cx) {
+  submit(cx, confirmed = false) {
     if (this.saving || !this.form) return;
     const { ticket, status, assignee } = this.form;
     const title = this.form.title.value(), detail = this.form.detail.value();
@@ -336,28 +357,35 @@ export class TicketsPart {
       this.saveError = "Enter whole minutes (at least 1), or clear the estimate";
       this.form.estimate.focus(); cx.notify(); return;
     }
-    const comment = this.form.comment.value().trim();
-    if (commentError(comment, ticket?.status, status)) {
-      this.form.comment.focus(); cx.notify(); return;
+    const { comment, error } = formComment(this.form);
+    if (error) {
+      (this.form.comment ?? this.form.detail).focus(); cx.notify(); return;
     }
     const changes = {};
     if (estimate !== (ticket?.estimate_min ?? null)) changes.estimate_min = estimate;
     const dependsOn = this.form.dependsOn.value().trim();
     if (dependsOn !== (ticket?.depends_on?.join(", ") ?? "")) changes.depends_on = dependsOn;
     if (comment) changes.comment = comment;
-    if (!ticket) return this.save(null, { ...changes, title, detail, assignee }, cx);
+    if (!ticket) return this.save(null, { ...changes, title, detail, assignee, status }, cx);
+    if (assignee !== ticket.assignee) changes.assignee = assignee;
     if (title !== ticket.title) changes.title = title.trim();
     if (detail !== (ticket.detail ?? "")) changes.detail = detail;
     if (status !== ticket.status) changes.status = status;
+    const current = this.byId.get(ticket.id) ?? ticket;
+    if (closed(changes.status) && !closed(current.status) && current.dev && devTerminal(current.dev, this.root)
+      && !(confirmed && this.form.confirmClose)) {
+      this.form.confirmClose = true;
+      cx.notify(); return;
+    }
+    if (this.form.action === "force") changes.priority = "now";
+    if (this.form.action === "pause") changes.paused = !ticket.paused_at;
     if (!Object.keys(changes).length) { this.closeForm(); cx.notify(); return; }
-    this.save(ticket.id, changes, cx);
+    this.form.confirmClose = false;
+    this.save(ticket.id, changes, cx, changes.paused ? devTerminal(current.dev, this.root) : null);
   }
 
   save(id, changes, cx, expected) {
-    this.write(id, cx, async () => {
-      await saveTicket(this.root, id, changes, expected);
-      this.closeForm();
-    });
+    this.write(id, cx, () => saveTicket(this.root, id, changes, expected, { onSaved: () => this.closeForm() }));
   }
 
   postComment(cx) {
@@ -384,124 +412,207 @@ export class TicketsPart {
     });
   }
 
+  statusSelect(t) {
+    const form = this.form, open = Boolean(form.menuOpen);
+    const toggle = (show, cx) => {
+      form.menuOpen = show;
+      form.index = STATUSES.indexOf(form.status);
+      (show ? form.menu : form.trigger).focus();
+      cx.notify();
+    };
+    const choose = (status, cx) => {
+      if (form.status !== status) {
+        form.action = null;
+        form.confirmClose = false;
+        form.status = status;
+      }
+      toggle(false, cx);
+    };
+    const trigger = h_flex().id("cxt-status-trigger").track_focus(form.trigger).tab_stop(true)
+      .w_full().h(23).px(7).items_center().rounded(5).border_1().border_color(open ? t.accent : t.border)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); toggle(!open, cx); })
+      .child(div().flex_1().text_color(statusColor(t, form.status)).child(form.status)).child("▾");
+    const popup = Popup.new("cxt-status-popup", trigger).w_full().anchor("bottom_left");
+    if (open) {
+      popup.content(v_flex().id("cxt-status-options").track_focus(form.menu).role("list_box")
+        .w(124).p(4).rounded(6).shadow_md().bg(t.popover ?? t.background).border_1().border_color(t.border)
+        .on_mouse_down_out((_e, cx) => toggle(false, cx))
+        .on_key_down((e, cx) => {
+          if (e.key !== "up" && e.key !== "down") return;
+          cx.stop_propagation();
+          form.index = (form.index + (e.key === "up" ? -1 : 1) + STATUSES.length) % STATUSES.length;
+          cx.notify();
+        })
+        .children(STATUSES.map((status, i) => div().id(`cxt-form-${status}`).role("list_box_option")
+          .aria_selected(form.status === status).rounded(4).px(7).py(4).text_size(12)
+          .when(form.index === i, (el) => el.aria_active_descendant().bg(t.selected))
+          .cursor_pointer().hover((s) => s.bg(t.hover)).text_color(statusColor(t, status))
+          .on_click((_e, cx) => { cx.stop_propagation(); choose(status, cx); }).child(status))));
+    }
+    return Select.new("cxt-status").accessibility_label("Status").open(open).track_focus(form.trigger)
+      .content_focus_handle(form.menu).on_open_change(toggle)
+      .on_confirm((_e, cx) => choose(STATUSES[form.index], cx)).child(popup);
+  }
+
+  thread(t, comments) {
+    const form = this.form, id = form.ticket.id;
+    const measure = (key) => ({ height }, cx) => {
+      form[key] = height;
+      const overflow = form.contentHeight > form.threadHeight;
+      if (overflow !== form.overflow) { form.overflow = overflow; cx.notify(); }
+    };
+    return v_flex().flex_1().min_h(96).gap(4)
+      .child(h_flex().flex_none().items_center().h(20).text_size(11.5)
+        .child(div().flex_1().font_semibold().child(`${comments.length} comment${comments.length === 1 ? "" : "s"}`))
+        .when(form.overflow, (el) => el.child(div().id("cxt-earlier").cursor_pointer().text_color(t.accent)
+          .on_click((_e, cx) => { form.thread.scroll_to_item(0); cx.notify(); }).child("↑ First comment"))))
+      .child(v_flex().id(`cxt-thread-${id}`).flex_1().min_h(0).track_scroll(form.thread)
+        .overflow_y_scrollbar().on_size_change(measure("threadHeight")).text_size(11.5)
+        .child(div().flex_none().h(1))
+        .child(v_flex().id(`cxt-comments-${id}`).flex_none().gap(7).on_size_change(measure("contentHeight"))
+          .children(comments.map(({ by, at, text }) => v_flex().flex_none().gap(2)
+            .child(h_flex().items_center().gap(5).text_size(11)
+              .child(div().font_semibold().child(OWNERS.find(([key]) => key === by)[1]))
+              .child(div().text_color(t.dim).tooltip(at).child(age(at, true))))
+            .child(div().child(text))))));
+  }
+
   editor(t, seg) {
-    const form = this.form, id = form.ticket?.id;
+    const form = this.form, ticket = form.ticket, id = ticket?.id;
     // Read the live thread without replacing the snapshot used to diff the user's edits.
-    const comments = this.items?.find((item) => item.id === id)?.comments ?? form.ticket?.comments ?? [];
-    const required = commentRequired(form.ticket?.status, form.status);
-    const comment = form.comment.value().trim();
-    const error = commentError(comment, form.ticket?.status, form.status);
+    const comments = this.byId.get(id)?.comments ?? ticket?.comments ?? [];
+    const required = commentRequired(ticket?.status, form.status);
+    const { comment, error } = formComment(form);
+    const dependencies = new Set(form.dependsOn.value().split(",").map((s) => s.trim()).filter((s) => s && s !== "none"));
+    const action = (key, label, tip) => seg(t, `cxt-${id}-${key}`, label, form.action === key, tip, (cx) => {
+      form.action = form.action === key ? null : key;
+      cx.notify();
+    });
+    const canPause = id && !closed(ticket.status) && !["blocked", "backlog"].includes(ticket.status);
+    const canForce = id && !closed(ticket.status) && ticket.priority !== "now";
     const disabled = (id, label, tip) => h_flex().id(id).h(20).px(7).flex_none().items_center().rounded(5)
       .border_1().border_color(t.border).text_size(11).text_color(t.dim).opacity(0.6).tooltip(tip).child(label);
     const step = (label) => h_flex().size(18).items_center().justify_center().text_color(t.dim)
       .rounded(4).cursor_pointer().hover((s) => s.bg(t.hover)).child(label);
     const cancel = (cx) => { this.closeForm(); cx.notify(); };
-    const field = (name, input, height) => div().id(`cxt-${name}`).h(height).px(7).flex_none().flex().items_center()
+    const field = (name, state, input, height) => div().id(`cxt-${name}`).h(height).px(7).flex_none().flex().items_center()
       .rounded(5).border_1().border_color(t.input).bg(t.background).cursor_text()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(input.h_full().w_full().text_size(12.5).text_color(t.foreground));
-    const choices = id ? STATUSES.map((key) => [key, key]) : OWNERS;
-    const key = id ? "status" : "assignee";
-    return v_flex().id("cxt-form").track_focus(form.focus).flex_none().max_h_full().overflow_y_scrollbar()
+      .child(input.h_full().w_full().text_size(12.5).text_color(state.value() ? t.foreground : t.dim));
+    return v_flex().id("cxt-form").track_focus(form.focus).flex_1().min_h(0).overflow_y_scrollbar()
       .px(10).py(7).gap(6).bg(t.chrome)
       .border_b_1().border_color(t.border)
-      .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); cancel(cx); } })
-      .child(h_flex().flex_none().items_center().gap(4)
+      .on_key_down((e, cx) => { if (e.key === "escape" && !form.menuOpen) { cx.stop_propagation(); cancel(cx); } })
+      .when(!form.confirmClose, (el) => el.child(h_flex().flex_none().items_center().gap(4)
         .child(div().flex_1().text_size(11.5).child(id ? `Edit ${id}` : "New ticket"))
         .child(seg(t, "cxt-cancel", "Cancel", false, "Cancel (Esc)", cancel))
         .child(error ? disabled("cxt-save", "Save", error)
-          : seg(t, "cxt-save", "Save", true, "Save (Enter in title)", (cx) => this.submit(cx))))
-      .child(field("title", Input.new(form.title), 26))
-      .child(field("detail", Textarea.new(form.detail), 58))
+          : seg(t, "cxt-save", "Save", true, "Save (Enter in title)", (cx) => this.submit(cx)))))
+      .when(form.confirmClose, (el) => el.child(h_flex().flex_none().items_center().flex_wrap().gap(4)
+        .child(div().text_size(11.5).text_color(t.ansi3).child(`Close ${id}? Its dev keeps running`))
+        .child(seg(t, "cxt-confirm", "Confirm", true, null, (cx) => this.submit(cx, true)))
+        .child(seg(t, "cxt-keep", "Cancel", false, null, (cx) => {
+          form.confirmClose = false; form.status = ticket.status; cx.notify();
+        }))))
+      .child(field("title", form.title, Input.new(form.title), 26))
+      .when(!id && required, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi3)
+        .child("Detail is required and will also be posted as the reason.")))
+      .child(field("detail", form.detail, Textarea.new(form.detail), 58))
       .child(h_flex().flex_none().items_center().gap(6)
         .child(div().text_size(11).text_color(t.dim).child("Estimate (min)"))
-        .child(field("estimate", NumberInput.new(form.estimate)
+        .child(field("estimate", form.estimate, NumberInput.new(form.estimate)
           .decrement_button(step("−")).increment_button(step("+")), 24).w(122)))
       .child(h_flex().flex_none().items_center().gap(6)
         .child(div().text_size(11).text_color(t.dim).child("Depends on"))
-        .child(div().flex_1().min_w(0).child(field("depends-on", Input.new(form.dependsOn), 24))))
-      .when(Boolean(this.saveError), (el) => el.child(div().flex_none().text_size(12).text_color(t.ansi1).child(this.saveError)))
-      .child(h_flex().flex_none().flex_wrap().gap(4).items_center()
-        .child(div().text_size(11).text_color(t.dim).child(id ? "Status" : "Assign to"))
-        .children(choices.map(([value, label]) => seg(t, `cxt-form-${value}`, label, form[key] === value,
-          null, (cx) => { form[key] = value; cx.notify(); }))))
-      .when(comments.length > 0, (el) => el.child(v_flex().id(`cxt-thread-${id}`).flex_none().max_h(132)
-        .overflow_y_scrollbar().gap(5).text_size(11.5)
-        .children(comments.map(({ by, at, text }) => v_flex().flex_none().gap(2)
-          .child(h_flex().items_center().gap(5).text_size(11)
-            .child(div().font_semibold().child(OWNERS.find(([key]) => key === by)[1]))
-            .child(div().text_color(t.dim).tooltip(at).child(age(at, true))))
-          .child(div().child(text))))))
-      .child(h_flex().flex_none().items_center().gap(6)
-        .child(div().flex_1().min_w(0).child(field("comment", Textarea.new(form.comment), 42)))
-        .when(required, (el) => el.child(div().text_size(11).text_color(t.ansi3).child("Required")))
-        .when(id && !required, (el) => el.child(!comment || error
+        .child(div().flex_1().min_w(0).child(field("depends-on", form.dependsOn, Input.new(form.dependsOn), 24))))
+      .children([...dependencies].map((depId) => {
+        const dep = this.byId.get(depId);
+        return h_flex().flex_none().items_center().gap(5).text_size(11.5)
+          .child(div().flex_1().min_w(0).truncate().tooltip(dep?.title || depId).child(dep ? `${depId} ${dep.title}` : depId))
+          .child(div().flex_none().text_color(statusColor(t, dep?.status)).child(`· ${dep?.status ?? "unknown"}`));
+      }))
+      .when(Boolean(this.saveError || this.error), (el) => el.child(div().flex_none().text_size(12)
+        .text_color(t.ansi1).child(this.saveError || this.error)))
+      .child(h_flex().flex_none().gap(6).items_center()
+        .child(div().text_size(11).text_color(t.dim).child("Status"))
+        .child(div().w(110).child(this.statusSelect(t))))
+      .child(h_flex().flex_none().gap(4).items_center()
+        .child(div().text_size(11).text_color(t.dim).child("Assign to"))
+        .children(OWNERS.map(([value, label]) => seg(t, `cxt-form-${value}`, label, form.assignee === value,
+          null, (cx) => { form.assignee = value; cx.notify(); }))))
+      .when((canPause || canForce) && form.status === ticket.status, (el) =>
+        el.child(h_flex().flex_none().gap(4).items_center()
+          .child(div().text_size(11).text_color(t.dim).child("On save"))
+          .when(canPause, (row) => row.child(action("pause", ticket.paused_at ? "Resume" : "Pause",
+            ticket.paused_at ? "Ask the lead to continue" : "Interrupt its dev and tell the lead to wait")))
+          .when(canForce, (row) => row.child(action("force", "Force now", "Ask the lead to do this first")))))
+      .when(comments.length > 0, (el) => el.child(this.thread(t, comments)))
+      .when(Boolean(id), (el) => el.child(h_flex().flex_none().items_center().gap(6)
+        .child(div().flex_1().min_w(0).child(field("comment", form.comment, Textarea.new(form.comment), 42)))
+        .when(required, (row) => row.child(div().text_size(11).text_color(t.ansi3).child("Required")))
+        .when(!required, (row) => row.child(!comment || error
           ? disabled("cxt-post", "Comment", error || "Type a comment first")
-          : seg(t, "cxt-post", "Comment", false, "Post just this comment", (cx) => this.postComment(cx)))));
+          : seg(t, "cxt-post", "Comment", false, "Post just this comment", (cx) => this.postComment(cx))))));
   }
 
-  activityBadge(t, ticket, live) {
+  activityBadge(t, ticket, live, compact = false) {
     const waiting = dispatching(ticket, live);
     if (waiting) {
       if (waiting === WAIT_DEV) this.nextDevDeadline = Math.min(this.nextDevDeadline, Date.parse(ticket.updated_at) + DEV_START_MS);
       return div().flex_none().text_size(11).text_color(t.ansi3)
-        .tooltip(waiting).loop("opacity", { from: 0.3, to: 1, period: 900 }).child("dispatching");
+        .tooltip(waiting).loop("opacity", { from: 0.3, to: 1, period: 900 }).child(compact ? "…" : "dispatching");
     } else if (missingDev(ticket, live)) {
-      return pill("dev stopped", t.dim)
+      return pill(compact ? "!" : "dev stopped", t.dim)
         .tooltip("Its dev is not running. Ask the lead, or move the ticket to review or todo.");
-    } else if (notSent(ticket) && !closed(ticket.status)) {
+    } else if (ticket.assignee !== "user" && notSent(ticket) && !closed(ticket.status)) {
       return div().flex_none().text_size(11).text_color(t.dim)
         .tooltip("This request came with the project files, not from you in this Herdr: it is not sent to the lead")
-        .child("not sent");
+        .child(compact ? "↛" : "not sent");
     }
     return null;
   }
 
   waitingBadge(t, ticket) {
     const waiting = ticket.waiting_on;
-    const canceled = waiting.some((id) => this.byId.get(id)?.status === "canceled");
+    const canceled = waiting.find((id) => this.byId.get(id)?.status === "canceled");
+    if (canceled) return pill(`${canceled} canceled`, t.ansi1)
+      .tooltip(`Remove the dependency or reopen ${canceled}`);
     const tip = (ticket.depends_on ?? waiting).map((id) => {
       const dep = this.byId.get(id);
       return dep ? `${id} · ${dep.title} (${dep.status})` : `${id} (unknown)`;
     }).join("\n");
     const more = waiting.length > 1 ? ` +${waiting.length - 1}` : "";
-    return pill(`waits ${waiting[0]}${more}`, canceled ? t.ansi3 : t.dim).self_start().tooltip(tip);
+    return pill(`waits ${waiting[0]}${more}`, t.dim).tooltip(tip);
   }
 
-  row(t, ticket, seg, live) {
-    const { id, status, title, detail, updated_at } = ticket;
-    const isClosed = closed(status);
-    const paused = Boolean(ticket.paused_at);
-    const badge = this.activityBadge(t, ticket, live);
-    const updated = div().text_size(11).text_color(t.dim).tooltip(`Updated ${updated_at}`)
-      .child(this.saving === id ? "Saving…" : age(updated_at));
-    const row = v_flex().flex_none().px(10).py(7).gap(5).border_b_1().border_color(t.border)
-      .child(h_flex().items_center().gap(6).tooltip(detail ? `${title}\n${detail}` : title)
-        .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
-        .child(div().flex_1().min_w(0).truncate().when(paused || isClosed, (el) => el.text_color(t.dim))
-          .when(isClosed, (el) => el.line_through()).child(title))
-        .child(pill(status, statusColor(t, status))).when(paused, (el) => el.child(pill("paused", t.ansi3))))
-      .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)));
-    commentPreview(t, ticket, row)
-      .child(h_flex().items_center().gap(4).text_size(11).text_color(t.dim)
-        .when(Boolean(this.form) && ticket.assignee !== "lead", (el) => el.child(OWNERS.find(([key]) => key === ticket.assignee)[1]))
-        .when(!this.form, (el) => el.children(OWNERS.map(([key, label]) => seg(t, `cxt-${id}-${key}`, label, ticket.assignee === key,
-          `Assign ${id} to ${label}`, (cx) => { if (ticket.assignee !== key) this.save(id, { assignee: key }, cx); }))))
-        .child(ownerLabel(t, ticket, live))
-        .when(Boolean(this.form), (el) => el.child(updated)))
-      .when(!this.form, (el) => el.child(h_flex().items_center().gap(4).flex_wrap()
-        .child(seg(t, `cxt-${id}-edit`, "Edit", false, `Edit ${id}`, (cx) => this.startForm(ticket, cx)))
-        .when(!isClosed, (bar) => bar.child(seg(t, `cxt-${id}-pause`, paused ? "Resume" : "Pause", false,
-          paused ? `Resume ${id}: the lead continues it` : `Pause ${id}: interrupts its dev, the lead leaves it alone`,
-          (cx) => this.save(id, { paused: !paused }, cx, paused ? null : devTerminal(ticket.dev, this.root)))))
-        .child(seg(t, `cxt-${id}-close`, isClosed ? "Reopen" : "Close", false, null,
-          (cx) => this.save(id, { status: isClosed ? "todo" : "done" }, cx)))
-        .when(!isClosed, (bar) => bar.child(seg(t, `cxt-${id}-force`, "Force now", false,
-          "Ask the lead to do this first", (cx) => this.save(id, { priority: "now" }, cx))))
-        .child(div().flex_1()).when(Boolean(badge), (bar) => bar.child(badge.self_center())).child(updated)))
-      .when(Boolean(this.form && badge), (el) => el.child(h_flex().child(div().flex_1()).child(badge)));
-    return ticketFooter(t, ticket, row);
+  row(t, ticket, live) {
+    const { id, status, title, detail, updated_at, paused_at } = ticket;
+    const badge = this.activityBadge(t, ticket, live, Boolean(ticket.waiting_on?.length));
+    const progress = ticketProgress(ticket);
+    const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
+    const count = ticket.comments?.length;
+    const info = [estimate && `est ${estimate}`, spent && `spent ${spent}`,
+      count && `${count} comment${count > 1 ? "s" : ""}`, age(updated_at)].filter(Boolean).join(" · ");
+    const tip = [title, detail, info, needsReason(status) && ticket.comments?.[count - 1]?.text].filter(Boolean).join("\n");
+    return h_flex().id(`cxt-${id}-edit`).flex_none().items_center().h(30).px(8).gap(5)
+      .border_b_1().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.startForm(ticket, cx))
+      .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
+      .child(div().flex_1().min_w(0).truncate().tooltip(tip)
+        .when(Boolean(paused_at) || closed(status), (el) => el.text_color(t.dim))
+        .when(closed(status), (el) => el.line_through()).child(title))
+      .when(Boolean(paused_at), (el) => el.child(div().text_color(t.ansi3).tooltip("Paused").child("Ⅱ")))
+      .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)))
+      .when(Boolean(badge), (el) => el.child(badge))
+      .child(pill(status, statusColor(t, status)))
+      .child(ownerDot(t, ticket, live))
+      .when(progress != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.accent)
+        .tooltip(ticket.progress_at ? `Reported by the dev ${age(ticket.progress_at, true)}` : "Reported by the dev")
+        .child(`${progress}%`)))
+      .when(progress == null && Boolean(estimate || spent), (el) => el.child(div().flex_none().text_size(11)
+        .text_color(overEstimate(ticket) ? t.ansi3 : t.dim).tooltip(info).child(estimate ? `est ${estimate}` : spent)));
   }
 
   filters(t, seg, doneTip) {
@@ -525,75 +636,104 @@ export class TicketsPart {
   }
 
   card(t, ticket, live) {
-    const { id, title, detail, dev, status, assignee } = ticket;
-    const tint = dev && /^#[0-9a-f]{6}$/i.test(live.get(termName(dev))?.tint || "") && live.get(termName(dev)).tint;
+    const { id, title, detail, dev, status } = ticket;
+    const tint = dev && live.get(termName(dev))?.tint;
     const badge = this.activityBadge(t, ticket, live);
     const card = v_flex().id(`cxt-card-${id}`).relative().overflow_hidden().flex_none().p(7).gap(4).rounded(6).border_1()
-      .border_color(this.form?.ticket?.id === id ? t.accent : t.border).bg(tint ? tint + "14" : t.chrome)
+      .border_color(t.border).bg(/^#[0-9a-f]{6}$/i.test(tint || "") ? tint + "14" : t.chrome)
       .tooltip(detail ? `${title}\n${detail}` : title)
-      .when(!this.form && !this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => this.startForm(ticket, cx)))
-      .child(h_flex().gap(4).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(id))
-        .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
-        .when(Boolean(ticket.paused_at), (el) => el.child(pill("PAUSED", t.ansi3))))
-      .child(div().font_semibold().overflow_hidden().when(Boolean(ticket.paused_at) || closed(status), (el) => el.text_color(t.dim))
-        .when(closed(status), (el) => el.line_through()).child(title))
-      .when(Boolean(ticket.waiting_on?.length), (el) => el.opacity(0.8).child(this.waitingBadge(t, ticket)));
-    commentPreview(t, ticket, card)
-      .child(h_flex().gap(5).items_center().text_size(11).text_color(t.dim)
-        .child(div().flex_none().child(OWNERS.find(([key]) => key === assignee)[1]))
-        .child(ownerLabel(t, ticket, live)))
-      .when(Boolean(badge), (el) => el.child(badge.self_start()));
-    return ticketFooter(t, ticket, card, true);
+      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.startForm(ticket, cx))
+      .child(h_flex().gap(4).items_start()
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
+        .child(div().flex_1().min_w(0).font_semibold().overflow_hidden()
+          .when(Boolean(ticket.paused_at) || closed(status), (el) => el.text_color(t.dim))
+          .when(closed(status), (el) => el.line_through()).child(title))
+        .when(ticket.priority === "now", (el) => el.child(nowBadge(t))))
+      .when(Boolean(ticket.paused_at || ticket.waiting_on?.length || badge), (el) =>
+        el.child(h_flex().gap(4).items_center().flex_wrap()
+          .when(Boolean(ticket.paused_at), (row) => row.child(pill("PAUSED", t.ansi3)))
+          .when(Boolean(ticket.waiting_on?.length), (row) => row.child(this.waitingBadge(t, ticket)))
+          .when(Boolean(badge), (row) => row.child(badge))));
+    commentPreview(t, ticket, card);
+    return ticketFooter(t, ticket, card, live);
+  }
+
+  emptyMessage() {
+    if (!this.items.length) return "No tickets yet.";
+    if (!this.open.length && (!this.view.board || !this.view.columns.some(closed)))
+      return "No open tickets. Show done or canceled tickets to see them here.";
+    if (!this.view.columns.length) return "Select a status to show its column.";
+    if (!this.view.owners.length) return "Select an assignee to show tickets.";
+    return "No tickets match these filters.";
   }
 
   board(t, live) {
     const groups = ticketColumns(this.items, this.view);
-    if (!groups.size) return div().p(10).text_color(t.dim).child("Select a status to show its column.");
-    const board = h_flex().id("cxt-board").flex_1().min_h(0).min_w(0).items_stretch().overflow_x_scrollbar();
+    const stacked = !this.wide;
+    const board = (stacked ? v_flex().id("cxt-stack").overflow_y_scrollbar()
+      : h_flex().id("cxt-board").overflow_x_scrollbar()).flex_1().min_h(0).min_w(0).items_stretch();
     for (const [status, tickets] of groups) {
-      board.child(v_flex().w(210).flex_none().min_h(0).border_r_1().border_color(t.border)
-        .child(h_flex().h(28).px(8).flex_none().items_center().text_size(11.5)
-          .child(div().flex_1().font_semibold().text_color(statusColor(t, status)).child(status))
-          .child(div().text_color(t.dim).child(String(tickets.length))))
-        .child(v_flex().id(`cxt-column-${status}`).flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(10).gap(6)
-          .children(tickets.map((ticket) => this.card(t, ticket, live)))));
+      const folded = stacked && (!tickets.length || this.collapsed.has(status));
+      const header = h_flex().id(`cxt-section-${status}`).h(28).px(8).gap(5).flex_none().items_center().text_size(11.5)
+        .when(stacked && tickets.length > 0, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => {
+            if (folded) this.collapsed.delete(status);
+            else this.collapsed.add(status);
+            cx.notify();
+          }))
+        .when(stacked, (el) => el.child(div().text_color(t.dim).child(folded ? "▸" : "▾")))
+        .child(div().flex_1().font_semibold().text_color(statusColor(t, status)).child(status))
+        .child(div().text_color(t.dim).child(String(tickets.length)));
+      const group = v_flex().border_color(t.border).child(header);
+      if (stacked) group.flex_none().border_b_1();
+      else group.flex_1().min_w(210).min_h(0).border_r_1();
+      if (!folded) group.child(v_flex().id(`cxt-column-${status}`).px(6).pb(10).gap(6).items_stretch()
+        .when(stacked, (el) => el.flex_none())
+        .when(!stacked, (el) => el.flex_1().min_h(0).overflow_y_scrollbar())
+        .children(tickets.map((ticket) => this.card(t, ticket, live))));
+      board.child(group);
     }
     if ([...groups.values()].some((items) => items.length)) return board;
-    const hint = !this.items.length ? "No tickets yet." : !this.view.owners.length
-      ? "Select an assignee to show tickets." : "No tickets match these filters.";
     return v_flex().flex_1().min_h(0).min_w(0)
-      .child(div().flex_none().px(8).py(5).text_size(11.5).text_color(t.dim).child(hint)).child(board);
+      .child(div().flex_none().px(8).py(5).text_size(11.5).text_color(t.dim).child(this.emptyMessage())).child(board);
   }
 
   render(t, seg, live) {
     this.nextDevDeadline = Infinity;
     const list = () => v_flex().id("cxt-list").flex_1().min_h(0).overflow_y_scrollbar();
     const note = (text, color) => div().p(10).text_size(12).text_color(color || t.dim).child(text);
-    const panel = v_flex().flex_1().min_h(0).min_w(0);
-    if (this.form) panel.child(this.saving ? note("Saving…") : this.editor(t, seg));
-    if (!this.form && this.saveError) panel.child(note(this.saveError, t.ansi1));
+    const panel = v_flex().id("cxt-panel").flex_1().min_h(0).min_w(0)
+      .on_size_change(({ width }, cx) => {
+        const wide = width / (settings().zoom || 1) >= 700;
+        if (wide !== this.wide) { this.wide = wide; cx.notify(); }
+      });
+    if (this.saving) return panel.child(note("Saving…"));
+    if (this.form) return panel.child(this.editor(t, seg));
+    if (this.saveError) panel.child(note(this.saveError, t.ansi1));
     if (this.error) return panel.child(list().child(note(this.error, t.ansi1)));
     if (!this.items) return panel.child(list().child(note("Loading tickets…")));
     const { board, showDone } = this.view;
     const doneLabel = board ? "Show or hide the done column" : "Include done and canceled tickets";
     const doneTip = this.omitted
       ? `${doneLabel} (${this.omitted} older tickets omitted: claudex-ticket list --all)` : doneLabel;
-    if (!this.form) panel.child(h_flex().flex_none().flex_wrap().px(8).py(5).gap(4).items_center().border_b_1().border_color(t.border)
+    const count = filterCount(this.view);
+    panel.child(h_flex().flex_none().px(8).py(5).gap(4).items_center().border_b_1().border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
       .child(seg(t, "cxt-view-list", "List", !board, "Show ticket list", (cx) => this.setView({ board: false }, cx)))
       .child(seg(t, "cxt-view-board", "Board", board, "Group tickets by status", (cx) => this.setView({ board: true }, cx)))
-      .when(!board, (el) => el.child(seg(t, "cxt-done", "Done", showDone, doneTip,
-        (cx) => this.setView({ showDone: !showDone }, cx))))
+      .when(!board, (el) => el.child(h_flex().id("cxt-done").flex_none().px(6).h(20).items_center()
+        .cursor_pointer().tooltip(doneTip).text_size(11).text_color(showDone ? t.accent : t.dim)
+        .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.setView({ showDone: !showDone }, cx))
+        .child(showDone ? "✓ Show done" : "Show done")))
+      .when(board, (el) => el.child(seg(t, "cxt-filters", `Filters · ${count}`, this.filtersOpen || count > 0,
+        "Show or hide board filters", (cx) => { this.filtersOpen = !this.filtersOpen; cx.notify(); })))
       .child(seg(t, "cxt-new", "+ New", false, "Add a ticket", (cx) => this.startForm(null, cx))));
     if (board) {
-      if (!this.form) panel.child(this.filters(t, seg, doneTip));
+      if (this.filtersOpen) panel.child(this.filters(t, seg, doneTip));
       return panel.child(this.board(t, live));
     }
     const shown = listTickets(this.items, showDone);
-    return panel.child(list().children(shown.map((item) => this.row(t, item, seg, live)))
-      .when(!shown.length && !this.form, (el) => el.child(note(this.items.length
-        ? "No open tickets. Select Done to see done and canceled tickets." : "No tickets yet."))));
+    return panel.child(list().children(shown.map((item) => this.row(t, item, live)))
+      .when(!shown.length, (el) => el.child(note(this.emptyMessage()))));
   }
 }
