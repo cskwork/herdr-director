@@ -111,6 +111,9 @@ const LOADER_MAX = 25000, LOADER_STALE = 6000;  // ms: the loader never covers t
 const LEAD_ENGINES = ["claude", "codex"];           // can lead; their accounts are folders
 const FULL_ENGINES = [...LEAD_ENGINES, "agy"];       // full dev support (agy: Antigravity CLI, one account)
 const ENGINE_ALIASES = { antigravity: "agy" };       // Herdr's catalog key → Claudex's engine key
+// Herdr catalog agents another engine replaces (Gemini CLI → Antigravity): hidden unless config.json's engines names them.
+const SUPERSEDED = { gemini: "agy" };
+const superseded = (key, config) => Object.hasOwn(SUPERSEDED, key) && !Object.hasOwn(object(config?.engines) ? config.engines : {}, key);
 const validText = (value) => typeof value === "string" && Boolean(value.trim()) && !value.includes("\0");
 const validKey = (key) => validText(key) && key !== "claudex";
 const engineKey = (key) => (typeof key === "string" && Object.hasOwn(ENGINE_ALIASES, key) ? ENGINE_ALIASES[key] : key);
@@ -760,6 +763,10 @@ export default class Claudex extends View {
     // Herdr's `antigravity` key is the `agy` engine (claudex-dev reads it the same way); the canonical entry wins.
     dev.engine = engineKey(dev.engine);
     if (Array.isArray(dev.engines)) dev.engines = [...new Set(dev.engines.map(engineKey))];
+    // A superseded agent (Gemini CLI) saved as default or allowed is ignored, as claudex-dev ignores it.
+    const hidden = (key) => superseded(key, snapshot.config);
+    if (hidden(dev.engine)) dev.engine = validKey(def.dev) && !hidden(engineKey(def.dev)) ? engineKey(def.dev) : "codex";
+    if (Array.isArray(dev.engines)) dev.engines = dev.engines.filter((key) => !hidden(key));
     if (object(dev.agents)) {
       const agents = { ...dev.agents };
       for (const [alias, key] of Object.entries(ENGINE_ALIASES)) {

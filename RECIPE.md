@@ -160,6 +160,8 @@ of allowed agents and copies the original default's settings to its entry in `de
 - **Basic support** offers Mode and an optional Command. An empty field uses the configured or catalog
   command. The hint shows which flags **Auto-approve** (`yolo`) adds or when to supply your own. **Ask first**
   (`safe`) adds no flags. A basic default disables **⇄ Swap**.
+- **Gemini CLI** is not listed: Antigravity replaces it. A saved Gemini default or allowed entry is ignored (the
+  default falls back to `roles.dev`, else Codex) unless `config.json`'s `engines` has a `gemini` entry.
 
 The footer explains restart behavior beside **Cancel**, **Save** and **Save and restart lead** (`ansi3`).
 The **editor** is a 1100×760 window: the file, a

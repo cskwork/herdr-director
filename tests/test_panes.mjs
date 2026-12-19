@@ -1548,6 +1548,7 @@ test("startup and Settings publish only changed local launchers, keeping argv an
 test("Settings migrates legacy permission, selects and saves a basic default and keeps the lead full", async () => {
   const h = host();
   h.files[catalog] = JSON.stringify({ agents: [gemini] });
+  h.files[config] = JSON.stringify({ engines: { gemini: {} } });  // keeps the superseded Gemini CLI as a basic agent
   h.files[state] = JSON.stringify({ projects: { "/project": { dev: { account: "/old", model: "custom", lead_as_dev: false } } } });
   h.engines = [
     { key: "claude", name: "Claude Code", support: "full", installed: true, allowed: false },
@@ -1966,7 +1967,7 @@ test("an explicit allow list wins over multi-account, conflicts are rejected and
   assert.equal(h.controls["s-dev-allow-claude"].checked, false);
   assert.equal(h.controls["s-dev-allow-codex"].checked, true);
   h.controls["s-dev-allow-claude"].on_change(true, h.cx);
-  save(["gemini"]);
+  save(["pi"]);
   await assert.rejects(popup.saveRoles(popup.draft), /dev.engines changed elsewhere/);
   const { view } = await h.main();
   view.restartLead = () => {};
@@ -1976,7 +1977,7 @@ test("an explicit allow list wins over multi-account, conflicts are rejected and
   const project = JSON.parse(h.files[state]).projects[space.folder];
   assert.equal(project.lead.engine, "codex");
   assert.equal(project.dev.engine, "claude");
-  assert.deepEqual(project.dev.engines, ["gemini"]);
+  assert.deepEqual(project.dev.engines, ["pi"]);
   assert.equal(project.lead.engines, undefined);
 });
 
@@ -2001,6 +2002,20 @@ test("Swap uses the active agent's settings and keeps the remaining agents and e
     claude: { model: "sonnet", effort: "max", account: "/lead", mode: "safe", extra: 1 } });
   assert.equal(view.roles().dev.model, "sonnet");
   assert.equal(view.roles().dev.account, "/lead");
+});
+
+test("Gemini CLI is superseded by Antigravity: a saved gemini default or allowed entry is ignored unless configured", async () => {
+  const h = host(), { view } = await h.main();
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: { engine: "gemini", engines: ["gemini", "codex", "agy"] } } } });
+  h.files[config] = JSON.stringify({ roles: { dev: "gemini" } });
+  assert.equal(await view.loadSettings(), true);
+  assert.equal(view.roles().dev.engine, "codex");
+  assert.deepEqual([...view.roles().dev.engines], ["codex", "agy"]);
+  assert.deepEqual([...view.teamEngines(view.roles()).map(a => a.key)], ["codex", "agy"]);
+  h.files[config] = JSON.stringify({ roles: { dev: "gemini" }, engines: { gemini: { name: "My Gemini" } } });
+  assert.equal(await view.loadSettings(), true);
+  assert.equal(view.roles().dev.engine, "gemini");
+  assert.deepEqual([...view.roles().dev.engines], ["gemini", "codex", "agy"]);
 });
 
 test("config and state accept custom dev keys and reject invalid shapes and basic leads", async () => {

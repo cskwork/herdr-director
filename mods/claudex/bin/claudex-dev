@@ -60,6 +60,8 @@ An account is applied as CLAUDE_CONFIG_DIR (claude) or CODEX_HOME (codex) in fro
 over the same variable set or unset there. The default unsets it even when inherited.
 
 Basic engines get known auto-approval flags in yolo mode (see engines --json). Safe adds nothing.
+Gemini CLI (Herdr key gemini) is superseded by Antigravity: it is not an engine unless config.json's "engines" has a
+"gemini" entry. A saved dev.engine / dev.engines naming it is ignored.
 --account, --model and --effort require a full engine. Without a Herdr status the dev stays
 starting until readiness or wait times out. An idle report can finish a turn after 60s without a counter change.
 
@@ -124,6 +126,8 @@ FULL_ENGINES = {"codex": "Codex", "claude": "Claude Code", "agy": "Antigravity"}
 LEAD_ENGINES = ("codex", "claude")  # engines that can lead, and the ones with account folders
 ENGINE_ALIASES = {"antigravity": "agy"}  # Herdr's catalog key for the Antigravity CLI
 AGY_PROGRAMS = ("agy", "antigravity")  # the Antigravity CLI's executable and its symlink
+# Herdr catalog agents another engine replaces: hidden unless config.json's "engines" names them.
+SUPERSEDED = {"gemini": "agy"}  # Gemini CLI → Antigravity
 MODES = ("yolo", "safe")
 IDLE = {"idle", "done"}
 STUCK = {"blocked", "error"}  # the lead must look: exit 3
@@ -136,6 +140,7 @@ CODEX_YOLO = "--dangerously-bypass-approvals-and-sandbox"
 CODEX_ALT_SCREEN = 'tui.alternate_screen="never"'
 CLAUDE_YOLO = "--dangerously-skip-permissions"
 AGY_YOLO = "--dangerously-skip-permissions"
+# gemini: only when config.json's "engines" brings Gemini CLI back (see SUPERSEDED).
 YOLO_FLAGS = {"codex": [CODEX_YOLO], "claude": [CLAUDE_YOLO], "agy": [AGY_YOLO], "gemini": ["--yolo"]}
 ACCOUNT_ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -227,10 +232,14 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
     """Local Herdr launchers plus built-ins and hand-written additions. Preserve run's argv boundaries."""
     engines = {key: Engine(name, [key]) for key, name in FULL_ENGINES.items()}
     agents = _read_json(AGENTS).get("agents")
+    custom = cfg.get("engines")
+    kept = set(map(canon, custom)) if isinstance(custom, dict) else set()
     for item in agents if isinstance(agents, list) else []:
         if not isinstance(item, dict):
             continue
         key, run = canon(_text(item.get("key"))), item.get("run")
+        if key in SUPERSEDED and key not in kept:
+            continue  # e.g. Gemini CLI: Antigravity replaces it unless config.json's engines keeps it
         if (not key or key == "claudex" or not isinstance(run, list) or not run or not _text(run[0])
                 or not all(isinstance(arg, str) and "\0" not in arg for arg in run)):
             continue
@@ -241,7 +250,6 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
         installed = item.get("installed")
         engines[key] = Engine(_text(item.get("name")) or FULL_ENGINES.get(key, key), run,
                               installed if isinstance(installed, bool) else None)
-    custom = cfg.get("engines")
     if isinstance(custom, dict):
         for key, item in custom.items():
             key = canon(key)

@@ -173,6 +173,7 @@ def test_resolve_spec_rejects_unknown(settings):
 
 
 GEMINI = {"key": "gemini", "name": "Gemini", "run": ["gemini"], "installed": True}
+KEEP_GEMINI = {"gemini": {}}  # config.json "engines" entry that brings the superseded Gemini CLI back
 
 
 @pytest.mark.parametrize("data", [None, "{oops", "[]", '{"agents": {}}', '{"agents": [false, {"key":"x"}]}'])
@@ -185,6 +186,24 @@ def test_catalog_fallback(settings, data):
     # Antigravity is a known full engine, but only the default and the lead engine are allowed without a list.
     assert {r["key"] for r in rows if r["allowed"]} == {"claude", "codex"}
     assert [r["key"] for r in rows if r["default"]] == ["codex"]
+
+
+def test_gemini_is_superseded_by_antigravity(settings):
+    """Gemini CLI is hidden from the engines unless config.json's engines keeps it; saved choices of it are ignored."""
+    root = settings.root
+    dev = {"engine": "gemini", "engines": ["gemini", "agy"], "agents": {"gemini": {"mode": "safe"}}}
+    settings.write(agents=[GEMINI, {"key": "antigravity", "name": "Antigravity", "run": ["agy"]}],
+                   state={"projects": {root: {"dev": dev}}}, config={"roles": {"dev": "gemini"}})
+    rows = {r["key"]: r for r in cd.list_engines(root)}
+    assert "gemini" not in rows and rows["agy"]["allowed"]
+    assert rows["codex"]["default"]  # the saved and configured gemini default fall back to codex
+    with pytest.raises(cd.EngineMismatch):
+        cd.resolve_spec(root, "gemini")
+    assert cd.resolve_spec(root, "agy").engine == "agy"
+    settings.write(config={"roles": {"dev": "gemini"}, "engines": {"gemini": {"name": "My Gemini"}}})
+    rows = {r["key"]: r for r in cd.list_engines(root)}
+    assert rows["gemini"]["default"] and rows["gemini"]["name"] == "My Gemini"
+    assert cd.build_argv(cd.resolve_spec(root)) == ["gemini"]  # its saved mode (safe) applies again
 
 
 @pytest.mark.parametrize("engine,flag", [("claude", cd.CLAUDE_YOLO), ("codex", cd.CODEX_YOLO)])
@@ -237,7 +256,7 @@ def test_engines_json_and_text(settings, started, capsys):
               {"key": "none", "run": []}, {"key": "wrong", "run": "wrong"},
               {"key": "cursor", "name": "Cursor", "run": ["agent", "a b", "$HOME"], "installed": False}]
     dev = {"engines": ["gemini", "unknown", []], "lead_as_dev": True}
-    settings.write(agents=agents, state={"projects": {settings.root: {"dev": dev}}})
+    settings.write(agents=agents, state={"projects": {settings.root: {"dev": dev}}}, config={"engines": KEEP_GEMINI})
     before = cd.AGENTS.read_bytes()
     assert cd.main(["engines", "--json"]) == 0
     rows = {r["key"]: r for r in json.loads(capsys.readouterr().out)}
@@ -310,7 +329,7 @@ def test_agent_basic_command(settings, monkeypatch):
     agent = {"command": 'X="$MY_DIR" gemini "two words" --token private', "mode": "safe",
              "model": "ignored", "effort": "low", "account": str(settings.tmp)}
     dev = {"engine": "gemini", "agents": {"gemini": agent}}
-    settings.write(config={"projects": {root: {"gemini": "gemini --project"}}}, agents=[GEMINI],
+    settings.write(config={"projects": {root: {"gemini": "gemini --project"}}, "engines": KEEP_GEMINI}, agents=[GEMINI],
                    state={"projects": {root: {"dev": dev}}})
     spec = cd.resolve_spec(root)
     assert cd.build_argv(spec) == ["env", "X=/a b", "gemini", "two words", "--token", "private"]
@@ -366,7 +385,7 @@ def test_explicit_engines_control_even_multi_account(settings, multi):
     dev = {"engine": "gemini", "engines": ["claude", "codex"], "lead_as_dev": False,
            "model": "stale", "effort": "max", "account": acc, "multi_account": {"enabled": multi, "ack_at": "yes"}}
     project = {"dev": dev, "lead": {"engine": "claude", "account": acc}}
-    settings.write(agents=[GEMINI], state={"projects": {root: project}})
+    settings.write(agents=[GEMINI], state={"projects": {root: project}}, config={"engines": KEEP_GEMINI})
     spec = cd.resolve_spec(root)
     assert spec.engine == "gemini" and not (spec.account or spec.model or spec.effort)
     assert cd.resolve_spec(root, engine="claude").account == ""  # explicit list disables lead_as_dev fallback
@@ -391,7 +410,8 @@ def test_explicit_engines_control_even_multi_account(settings, multi):
 @pytest.mark.parametrize("flag", ["--model", "--effort", "--account"])
 def test_basic_unsupported_flags(settings, started, flag, caplog):
     hc = started([])
-    settings.write(agents=[GEMINI], state={"projects": {settings.root: {"dev": {"engines": ["gemini"]}}}})
+    settings.write(agents=[GEMINI], state={"projects": {settings.root: {"dev": {"engines": ["gemini"]}}}},
+                   config={"engines": KEEP_GEMINI})
     assert cd.main(["start", "x", "--engine", "gemini", flag, "custom", "--dry-run"]) == 2
     assert flag in caplog.text and "basic engine gemini" in caplog.text
     assert not hc.calls
@@ -1062,7 +1082,7 @@ def test_basic_dev_lifecycle(started, settings, tmp_path):
 
 
 def test_basic_missing_status_and_counter(started, settings, tmp_path, caplog):
-    settings.write(agents=[GEMINI], config={"roles": {"dev": "gemini"}})
+    settings.write(agents=[GEMINI], config={"roles": {"dev": "gemini"}, "engines": KEEP_GEMINI})
     hc = started([None, "starting"])
     assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 2
     assert not hc.sent("send")
@@ -1079,7 +1099,7 @@ def test_wait_refuses_unbounded_timeout(timeout):
 
 
 def test_uninstalled_basic_engine(started, settings, tmp_path, capsys):
-    settings.write(agents=[dict(GEMINI, installed=False)], config={"roles": {"dev": "gemini"}})
+    settings.write(agents=[dict(GEMINI, installed=False)], config={"roles": {"dev": "gemini"}, "engines": KEEP_GEMINI})
     hc = started([None])
     assert cd.main(["start", "x", "--dry-run"]) == 0
     assert _dev_argv(shlex.split(capsys.readouterr().out), "gemini") == ["gemini", "--yolo"]

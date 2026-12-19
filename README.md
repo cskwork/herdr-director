@@ -153,8 +153,8 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
 - **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
 - **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
   Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
-  account and shows its weekly limit). Other agents Herdr knows, Gemini CLI included, have **basic support**
-  (mode and an optional command).
+  account and shows its weekly limit). Other agents Herdr knows have **basic support** (mode and an optional
+  command). Gemini CLI is hidden: Antigravity replaces it (add `"engines": {"gemini": {}}` to `config.json` to keep it).
 - **Auto-approve** lets an agent act without asking. **Ask first** keeps the tool's own approval prompts.
   The lead answers the devs' prompts within the scope of their task.
 - **Save** keeps the lead running. **Save and restart lead** restarts it once it is idle and resumes the conversation

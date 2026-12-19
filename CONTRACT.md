@@ -9,8 +9,9 @@ instructions) agrees on what is below. Change a contract here first, then every 
   integrates, and only asks the user what belongs to the user. Engine: `claude` or `codex`.
 - **Devs** run in individual worktrees. The lead can choose any installed engine allowed for this project.
   Claude Code (`claude`), OpenAI Codex CLI (`codex`) and Google's Antigravity CLI (`agy`, devs only) have `full`
-  support. Other engines (Gemini CLI included) have `basic` support for launch, brief, wait, reply, stop, status
-  and labels.
+  support. Other engines have `basic` support for launch, brief, wait, reply, stop, status and labels. Gemini CLI
+  (Herdr key `gemini`) is superseded by Antigravity: Claudex hides it (no engine row, no Settings entry, a saved
+  `dev.engine` / `dev.engines` naming it is ignored) unless `config.json`'s `engines` has a `gemini` entry, even `{}`.
 
 ## Settings: `$HERDR_APP_HOME/data/claudex/` (default `~/.config/herdr-app/data/claudex/`)
 
@@ -19,7 +20,7 @@ The mod writes `agents.json` from Herdr's local `knownAgents()`. The CLI only re
 ```json
 {
   "updated_at": "2026-12-19T10:00:00Z",
-  "agents": [{"key": "gemini", "name": "Gemini", "run": ["gemini"], "installed": true}]
+  "agents": [{"key": "opencode", "name": "OpenCode", "run": ["opencode"], "installed": true}]
 }
 ```
 
@@ -48,7 +49,7 @@ launch Claude or Codex. It gets basic support and only the flags listed for its 
 {
   "claude": "claude",                 // base command of each engine (before Claudex's own flags)
   "codex": "codex",
-  "engines": { "gemini": { "name": "Gemini", "command": "gemini --yolo" } },
+  "engines": { "opencode": { "name": "OpenCode", "command": "opencode" } },  // "gemini": {} keeps Gemini CLI
   "rules": [{ "prefix": "~/work", "claude": "…", "codex": "…" }],
   "projects": { "/abs/root": { "claude": "…", "codex": "…" } },
   "roles": { "lead": "claude", "dev": "codex" },
@@ -94,11 +95,11 @@ fields into the current project and reports conflicting edits. A final expected-
     "/abs/root": {
       "lead": { "engine": "claude", "model": "", "effort": "", "mode": "yolo", "account": "" },
       "dev":  { "engine": "codex",
-                "engines": ["codex", "gemini"],
+                "engines": ["codex", "opencode"],
                 "agents": {
                   "codex": { "model": "", "effort": "high", "mode": "yolo", "account": "/home/me/.codex-work" },
                   "claude": { "model": "sonnet", "effort": "", "mode": "safe", "account": "" },
-                  "gemini": { "mode": "yolo", "command": "" }
+                  "opencode": { "mode": "yolo", "command": "" }
                 },
                 "lead_as_dev": true,
                 "multi_account": { "enabled": true, "ack_at": "2026-12-17T13:20:00Z" } }
@@ -238,9 +239,9 @@ of objects like this one.
 
 ```json
 {
-  "key": "gemini", "name": "Gemini", "installed": true, "allowed": true, "default": false,
-  "support": "basic", "command": ["gemini"], "yolo_flags": ["--yolo"],
-  "settings": { "model": "", "effort": "", "mode": "yolo", "account": "", "command": "gemini" }
+  "key": "opencode", "name": "OpenCode", "installed": true, "allowed": true, "default": false,
+  "support": "basic", "command": ["opencode"], "yolo_flags": [],
+  "settings": { "model": "", "effort": "", "mode": "yolo", "account": "", "command": "opencode" }
 }
 ```
 
@@ -258,7 +259,7 @@ In `safe` mode append nothing, even when the base command already requests auto-
 
 | Basic engine key | yolo flags |
 |---|---|
-| `gemini` | `--yolo` (verified with `gemini --help`; Gemini CLI stays basic, Antigravity is `agy`) |
+| `gemini` | `--yolo` (verified with `gemini --help`; only when `config.json`'s `engines` keeps Gemini CLI, see above) |
 | Any other basic engine | none |
 
 Basic engines ignore saved model, effort and account fields and refuse explicit `--model`, `--effort`
