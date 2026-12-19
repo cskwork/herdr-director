@@ -99,7 +99,7 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 - **Devs**, in the middle: a header listing every agent allowed for new devs (the default ringed, missing ones
   dimmed) with live counts and each Claude Code or Codex account's usage. Hover a badge for its stats: devs
   running on it, account, model and effort, 5h and weekly usage with reset times, and a plain verdict
-  (**Plenty left**, **Getting high**, **Nearly out**). Then one live card per dev,
+  (**Plenty left**, **On track**, **Getting high**, **Burning fast**, **Nearly out**, judged by your pace in the window). Then one live card per dev,
   newest first, with its number, task, state and usage.
   **Needs lead** means the dev is waiting for an answer. Finished devs stay as **in review** cards until
   their branch is merged.

@@ -115,8 +115,8 @@ export function usagePace(limit, now = Date.now()) {
   const nowSec = now / 1000, left = reset - nowSec;
   if (left > length * 1.02) return pace; // a reset further away than the window is long: not this window's
   pace.elapsed = Math.max(0, Math.min(1, 1 - left / length));
-  if (pace.elapsed < PACE_MIN) return pace;
-  pace.projected = used / pace.elapsed;
+  // Early in a window, floor the time gone so a burst still projects (conservatively) instead of reading calm.
+  pace.projected = used / Math.max(pace.elapsed, PACE_MIN);
   if (used > 0 && used < 100) {
     const outAt = nowSec + ((100 - used) / used) * pace.elapsed * length;
     if (outAt < reset) pace.outAt = Math.round(outAt);

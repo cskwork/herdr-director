@@ -242,7 +242,7 @@ test("usage pace: window lengths, share gone, projection at the reset and when i
   assert.equal(pace.outAt, Math.round(NOW / 1000 + (42 / 58) * 2 * 86400));
   assert.deepEqual(terms.usagePace(weekAt(10, 0.5), NOW).outAt, null, "on course to stay under 100%: no run-out time");
   const early = terms.usagePace(fiveAt(30, 0.04), NOW);
-  assert.ok(Math.abs(early.elapsed - 0.04) < 1e-9 && early.projected === null, "too early in the window for a pace");
+  assert.ok(Math.abs(early.elapsed - 0.04) < 1e-9 && Math.abs(early.projected - 600) < 1e-9, "early in the window: time gone floored at 5%");
   assert.equal(terms.usagePace({ label: "week", percent: 40, resets_at: null }, NOW).elapsed, null);
   assert.equal(terms.usagePace({ label: "?", percent: 40, resets_at: NOW / 1000 + 60 }, NOW).elapsed, null);
   assert.equal(terms.usagePace({ label: "5h", percent: 40, resets_at: NOW / 1000 + 86400 }, NOW).elapsed, null,
@@ -260,8 +260,8 @@ test("usage verdicts follow the pace: plenty, on track, getting high, burning fa
   const outAt = terms.usagePace(weekAt(58, 2 / 7), NOW).outAt;
   assert.equal(one(weekAt(58, 2 / 7)), `Burning fast: out around ${terms.fmtReset(outAt, NOW)} at this pace`);
   assert.equal(one(weekAt(91, 0.99)), "Nearly out");
-  assert.equal(one(fiveAt(55, 0.02)), "On track", "too early for a pace: the share used decides");
-  assert.equal(one(fiveAt(30, 0.02)), "Plenty left");
+  assert.ok(one(fiveAt(55, 0.02)).startsWith("Burning fast"), "a burst early in the window still projects");
+  assert.equal(one(fiveAt(2, 0.02)), "Plenty left");
   // The reported case: 58% and 67% of the week used a third of the way in are not "Plenty left".
   assert.match(terms.usageVerdict([fiveAt(10, 0.5), weekAt(58, 0.31)], NOW), /^Week: Burning fast: out around .+ at this pace$/);
   assert.match(terms.usageVerdict([weekAt(67, 0.31)], NOW), /^Burning fast/);
