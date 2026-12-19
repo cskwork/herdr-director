@@ -2,6 +2,14 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.14] - 2026-12-19
+
+- Read the integration level per project only, as Settings shows it (ef23a60)
+- Gate lead integration on the current project setting and full checks (eca3530)
+- Add per-project integration choices to Lead settings (6acf80d)
+- Report flow metrics for all completed tickets in claudex-ticket stats (5e56fdd)
+- Retake the README picture on v0.1.13 (e3863ce)
+
 ## [0.1.13] - 2026-12-19
 
 - Use Auto as the initial Board layout (0a202a8)
