@@ -19,7 +19,6 @@ const MAX_UNTRACKED = 400;                  // untracked files whose lines are c
 const MAX_ROWS = 2000;                      // rows of the "Changed" list
 const POLL_MS = 10000, DEBOUNCE_MS = 300;
 const FEW_WORKTREES = 6;                    // more than this: the selector shows the useful ones and "+N"
-const ENGINE_NAME = { claude: "Claude", codex: "Codex" };
 const MARK = { M: "M", T: "M", A: "A", C: "A", "?": "A", D: "D", R: "R", U: "U" };
 
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
@@ -378,7 +377,7 @@ export class FilesPart {
   devTag(t, d, path) {
     const st = termState(d), eng = d.labels?.["claudex.engine"];
     return h_flex().id(`cxf-dev-${d.address}`).flex_none().max_w_full().gap(4).px(5).h(16).items_center().rounded(4).bg(t.hover)
-      .tooltip(`${d.name || d.address} · ${ENGINE_NAME[eng] || "dev"} · ${st || "no status"}`)
+      .tooltip(`${d.name || d.address} · ${eng ? this.view.engineName(eng) : "dev"} · ${st || "no status"}`)
       .on_click((_e, cx) => { cx.stop_propagation(); this.select(path, cx); })
       .child(div().size(6).flex_none().rounded_full().bg(st === "working" ? "#4ade80" : st === "blocked" ? t.ansi3 : t.dim)
         .when(st === "working", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 })))
@@ -510,7 +509,10 @@ export class FilesPart {
     if (!this.ready) return root; // not initialised (herdr-app check)
     if (this.local || w) root.child(this.place(t, w));
     if (this.showTickets && this.tickets) {
-      const live = new Map(this.devs().map((d) => [d.name, { state: termState(d), engine: d.labels?.["claudex.engine"] }]));
+      const live = new Map(this.devs().map((d) => {
+        const engine = d.labels?.["claudex.engine"];
+        return [d.name, { state: termState(d), engine, tint: this.view.engineTint(t, engine) }];
+      }));
       return root.child(this.tickets.render(t, this.seg, live));
     }
     const list = v_flex().id("cxf-list").flex_1().min_h(0).overflow_hidden().px(4).py(2);

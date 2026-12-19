@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import * as terms from "../mods/claudex/terms.js";
 import * as git from "../mods/claudex/gitstat.js";
 
 const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
@@ -63,10 +64,11 @@ function host() {
     spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
     async sleep(ms) { h.now += ms; },
   };
+  const controls = h.controls = {};
   const labels = h.labels = [], clicks = h.clicks = {}, tips = h.tips = {};
-  function element() {
-    let id;
+  function element(id) {
     const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (["checked", "disabled", "on_change"].includes(method)) (controls[id] ??= {})[method] = args[0];
       if (method === "id") id = args[0];
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
@@ -77,8 +79,11 @@ function host() {
     return el;
   }
   const imports = {
-    image: element, div: element, h_flex: element, v_flex: element,
-    ...Object.fromEntries(["Checkbox", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
+    ...terms,
+    svg: element, image: element, div: element, h_flex: element, v_flex: element,
+    ...Object.fromEntries(["Checkbox", "Radio", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
+    closeOverlay() { h.closed = true; },
+    knownAgents() { return h.agents?.() ?? Promise.reject(Error("offline")); },
     openOverlay(options) { h.overlay = options; },
     View: class {}, checking: () => h.checking ?? false, props: () => h.props,
     spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => h.focus,
@@ -94,8 +99,20 @@ function host() {
     },
     async exec(cmd, args, opts) {
       if (cmd === "env" && args[4] === "hc") return anonHc(args, async (a) => { keys.push(a); return h.hc?.(a) ?? { code: 0 }; });
+      if (cmd === "env" && args[3] === "engines") {
+        h.engineCall = { args, opts };
+        return { code: 0, stdout: JSON.stringify(h.engines ?? ["codex", "claude"].map(key =>
+          ({ key, name: key, support: "full", installed: true, allowed: true, default: key === "codex" }))) };
+      }
       if (cmd === "env") return h.git?.(args, opts) ?? { code: 0, stdout: "/project/.git\n" };
       if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], "", []]) };
+      if (cmd === "mktemp" && args[0].includes(".agents.")) {
+        const path = args[0].replace("XXXXXXXXXX", "1234567890");
+        files[path] = "";
+        return { code: 0, stdout: path + "\n" };
+      }
+      if (cmd === "ln") { files[args[1]] = files[args[0]]; return { code: 0 }; }
+      if (cmd === "rm" && args.at(-1).includes(".agents.")) { delete files[args.at(-1)]; return { code: 0 }; }
       if (cmd === "mktemp") return { code: 0, stdout: "/tmp/claudex." + String(writes.length).padStart(10, "0") };
       if (cmd === "hc" && args[0] === "get") {
         const term = h.terms.find((t) => t.address === args[1] && t.state === "live");
@@ -1049,4 +1066,208 @@ test("Changelog can load the installed notes without an available update", async
   assert.ok(!labels.includes("new"));
   assert.ok(!labels.some(label => label.startsWith("Update to")));
   assert.deepEqual(h.updates, ["check", "changelog"]);
+});
+
+const catalog = "/app/data/claudex/agents.json", config = "/app/data/claudex/config.json", state = "/app/data/claudex/state.json";
+const gemini = { key: "gemini", name: "Gemini", run: ["gemini", "--profile", "two words"], installed: true };
+
+test("startup and Settings publish only changed local launchers, keeping argv and skipping full-engine aliases", async () => {
+  const h = host();
+  let calls = 0;
+  const entries = [
+    { ...gemini, icon: "icons/gemini.svg", tint: true, tile: "#002244" },
+    { key: "codex", name: "My Codex", run: ["mise", "codex"], installed: false },
+    { key: "claudex", run: ["open"] }, { key: "empty", run: [] }, { key: "bad", run: ["", "a"] },
+    ...[["/bin/claude"], ["A=x", "env", "-u", "B", "mise", "x", "node", "--", "codex"],
+      ["npx", "--yes", "@anthropic-ai/claude-code@latest"], ["bunx", "--bun", "@openai/codex"],
+      ["mise", "--", "claude"]].map((run, i) => ({ key: "alias" + i, run })),
+    { key: "wrapper", run: ["tool", "codex"], installed: true },
+  ];
+  h.agents = async () => { calls++; return entries; };
+  const { view } = await h.main();
+  const original = h.files[catalog], saved = JSON.parse(original);
+  assert.ok(Number.isFinite(Date.parse(saved.updated_at)));
+  assert.deepEqual(saved.agents, [gemini, { key: "codex", name: "My Codex", run: ["codex"], installed: false },
+    { key: "wrapper", name: "wrapper", run: ["tool", "codex"], installed: true }]);
+  assert.equal(view.engineName("gemini"), "Gemini");
+  assert.equal(view.engineName("constructor"), "constructor");
+  assert.equal(terms.engineTint("gemini", entries[0], "#abcabc"), "#002244");
+  assert.equal(terms.engineTint("__proto__", null, "#abcabc"), "#abcabc");
+  assert.equal(h.writes.length, 1);
+  h.tick(4000);
+  await h.drain();
+  assert.equal(calls, 1);
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  assert.equal(calls, 2);
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.files[catalog], original);
+  entries[0].installed = false;
+  h.props = space;
+  h.now += 300000;
+  h.tick(4000);
+  await h.drain();
+  assert.equal(calls, 3);
+  assert.equal(h.writes.at(-1)[2], original);
+  assert.equal(JSON.parse(h.files[catalog]).agents[0].installed, false);
+  h.agents = async () => { throw Error("unavailable"); };
+  await popup.refreshAgents();
+  assert.equal(h.writes.length, 2);
+  assert.ok(!JSON.stringify(h.published).includes("two words"));
+});
+
+test("Settings migrates legacy permission, selects and saves a basic default and keeps the lead full", async () => {
+  const h = host();
+  h.files[catalog] = JSON.stringify({ agents: [gemini] });
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: { account: "/old", model: "custom", lead_as_dev: false } } } });
+  h.engines = [
+    { key: "claude", name: "Claude Code", support: "full", installed: true, allowed: false },
+    { key: "codex", name: "Codex", support: "full", installed: true, allowed: true, default: true },
+    { key: "gemini", name: "Gemini", support: "basic", installed: true, allowed: false },
+    { key: "opencode", name: "OpenCode", support: "basic", installed: false, allowed: false },
+  ];
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  assert.equal(h.engineCall.opts.cwd, space.folder);
+  assert.deepEqual([...h.engineCall.args], ["HERDR_APP_HOME=/app", "python3", "/app/mods/claudex/bin/claudex-dev", "engines", "--json"]);
+  assert.equal(popup.engineName("gemini"), "Gemini", "last successful catalog after knownAgents fails");
+  const render = () => { h.labels.length = 0; popup.renderSettings({}); };
+  render();
+  assert.equal(h.labels.filter(x => x === "Account").length, 2);
+  assert.ok(h.labels.includes("not installed") && h.labels.includes("basic") && h.labels.includes("full"));
+  assert.equal(h.controls["s-dev-allow-claude"].checked, false);
+  assert.equal(h.controls["s-dev-allow-codex"].disabled, true);
+  assert.equal(h.controls["s-dev-default-opencode"].disabled, true);
+  assert.equal(h.clicks["s-lead-e-gemini"], undefined);
+  assert.ok(!h.labels.includes("Lead can also be dev"));
+  h.controls["s-dev-default-gemini"].on_change(true, h.cx);
+  render();
+  assert.equal(h.controls["s-dev-allow-gemini"].checked, true);
+  assert.equal(h.controls["s-dev-allow-gemini"].disabled, true);
+  assert.equal(h.controls["s-dev-default-codex"].checked, false);
+  assert.equal(h.labels.filter(x => x === "Model").length, 1);
+  assert.equal(h.labels.filter(x => x === "Account").length, 1);
+  assert.ok(!h.labels.includes("Reasoning") && !h.labels.includes("Approvals"));
+  h.controls["s-dev-allow-codex"].on_change(false, h.cx);
+  h.controls["s-dev-allow-claude"].on_change(true, h.cx);
+  h.clicks["s-lead-e-codex"]({}, h.cx);
+  h.clicks["s-save"]({}, h.cx);
+  await h.drain();
+  assert.ok(h.closed, popup.error);
+  const project = JSON.parse(h.files[state]).projects[space.folder];
+  assert.equal(project.lead.engine, "codex");
+  assert.equal(project.dev.engine, "gemini");
+  assert.deepEqual(project.dev.engines, ["gemini", "claude"]);
+  assert.equal(project.dev.account, "");
+  assert.equal(project.dev.model, "");
+  const { view } = await h.main();
+  view.renderBar({});
+  assert.ok(h.labels.includes("· Codex leads · Gemini devs"));
+  assert.match(h.tips["claudex-swap"], /Only Claude Code or Codex/);
+  assert.equal(h.clicks["claudex-swap"], undefined);
+  view.swapRoles(h.cx);
+  assert.ok(!view.swapArmed);
+  assert.equal(view.accessOf({ engine: "gemini", mode: "yolo" }), null);
+  const files = h.init({ ...space, part: "files" });
+  files.sub.devTag({}, { address: "t5", labels: { "claudex.engine": "gemini" } }, "/project");
+  assert.match(h.tips["cxf-dev-t5"], /Gemini/);
+  await h.drain();
+});
+
+test("the first save records the CLI's inherited default and effective legacy permissions without touching other fields", async () => {
+  const h = host();
+  h.files[config] = JSON.stringify({ roles: { dev: "gemini" }, engines: { gemini: { command: "gemini --yolo" } } });
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: { lead_as_dev: true }, extra: 7 } } });
+  h.engines = [
+    { key: "claude", name: "Claude Code", support: "full", installed: true, allowed: true },
+    { key: "codex", name: "Codex", support: "full", installed: false, allowed: false },
+    { ...gemini, support: "basic", allowed: true, default: true },
+  ];
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.renderSettings({});
+  h.clicks["s-save"]({}, h.cx);
+  await h.drain();
+  assert.deepEqual(JSON.parse(h.files[state]).projects[space.folder],
+    { dev: { lead_as_dev: true, engine: "gemini", engines: ["claude", "gemini"] }, extra: 7 });
+  h.labels.length = 0;
+  popup.devBanner({}, { address: "t5", status: "working" }, { engine: "other", engine_name: "Other CLI", mode: "yolo" });
+  assert.ok(h.labels.includes("Other CLI"));
+  assert.ok(!h.labels.includes("Bypass permissions") && !h.labels.includes("default model"));
+});
+
+test("an explicit allow list wins over multi-account, conflicts are rejected and Swap leaves it with devs", async () => {
+  const h = host();
+  const dev = { engine: "codex", engines: [], lead_as_dev: true, multi_account: { enabled: true, ack_at: "yes" } };
+  const save = engines => { h.files[state] = JSON.stringify({ projects: { "/project": { dev: { ...dev, engines } } } }); };
+  save([]);
+  h.engines = ["codex", "claude"].map(key => ({ key, name: key, support: "full", installed: true,
+    allowed: key === "codex", default: key === "codex" }));
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.renderSettings({});
+  assert.equal(h.controls["s-dev-allow-claude"].checked, false);
+  assert.equal(h.controls["s-dev-allow-codex"].checked, true);
+  h.controls["s-dev-allow-claude"].on_change(true, h.cx);
+  save(["gemini"]);
+  await assert.rejects(popup.saveRoles(popup.draft), /dev.engines changed elsewhere/);
+  const { view } = await h.main();
+  view.restartLead = () => {};
+  view.swapRoles(h.cx);
+  view.swapRoles(h.cx);
+  await h.drain();
+  const project = JSON.parse(h.files[state]).projects[space.folder];
+  assert.equal(project.lead.engine, "codex");
+  assert.equal(project.dev.engine, "claude");
+  assert.deepEqual(project.dev.engines, ["gemini"]);
+  assert.equal(project.lead.engines, undefined);
+});
+
+test("config and state accept custom dev keys and reject invalid shapes and basic leads", async () => {
+  const h = host(), { view } = await h.main();
+  h.files[config] = JSON.stringify({ roles: { dev: "custom" }, engines: { custom: { command: "agent --flag", name: "Custom CLI" } } });
+  assert.equal(await view.loadSettings(), true);
+  assert.equal(view.engineName(view.roles().dev.engine), "Custom CLI");
+  for (const role of [{ dev: { engine: "x", engines: ["x", "custom"] } }, { dev: { engines: [] } }]) {
+    h.files[state] = JSON.stringify({ projects: { "/project": role } });
+    assert.equal(await view.loadSettings(), true);
+  }
+  for (const role of [{ lead: { engine: "custom" } }, { dev: { engines: "x" } }, { dev: { engines: [1] } }, { dev: { engine: " " } }]) {
+    h.files[state] = JSON.stringify({ projects: { "/project": role } });
+    await assert.rejects(view.readSettings(), /state.json/);
+  }
+  delete h.files[state];
+  for (const value of [{ roles: { lead: "custom" } }, { engines: [] }, { engines: { custom: { command: 4 } } }]) {
+    h.files[config] = JSON.stringify(value);
+    await assert.rejects(view.readSettings(), /config.json/);
+  }
+});
+
+test("a backlog pause tells the lead to wait for todo and keeps the queued title and interrupt outcome", async () => {
+  for (const status of ["backlog", "doing", "stale"]) {
+    const h = host(), { view, term } = await h.main();
+    const event = { id: "T-7", title: "Queued", assignee: "dev", revision: 3, kind: "pause", outcome: "interrupted" };
+    h.files["/app/data/claudex/ticket-queue.json"] = JSON.stringify({ events: [event] });
+    const commands = [];
+    h.exec = (_, args) => {
+      commands.push(args);
+      const ticket = { id: "T-7", title: "Edited", status, notify_lead: "pause", notify_rev: status === "stale" ? 4 : 3 };
+      return { code: 0, stdout: JSON.stringify(args[1] === "next" ? event : ticket) };
+    };
+    view.deliverTickets(h.cx);
+    h.now += 1500;
+    view.deliverTickets(h.cx);
+    await h.drain();
+    assert.deepEqual([...commands[1]].slice(1), ["show", "T-7", "--json", "--root", "/project"]);
+    if (status === "stale") {
+      assert.equal(h.keys.length, 0);
+      assert.equal(commands.length, 2);
+      continue;
+    }
+    const message = status === "backlog"
+      ? 'Claudex: the user moved T-7 to the backlog: "Queued". Its dev was interrupted; leave the ticket and its dev alone until it is moved back to todo.'
+      : 'Claudex: the user paused T-7: "Queued". Its dev was interrupted; leave the ticket and its dev alone until it is resumed.';
+    assert.deepEqual([...h.keys[0]], ["send", term.address, message]);
+    assert.equal(commands[2][1], "ack");
+  }
 });

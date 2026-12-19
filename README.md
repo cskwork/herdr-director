@@ -122,8 +122,12 @@ Keep the tab visible so Claudex can deliver requests when the lead is idle.
 
 ## Settings
 
-Choose an engine (Claude or Codex), account, model, effort or reasoning level, and permissions for each role.
-Claudex saves these choices per project.
+Choose Claude Code or Codex as the lead. In **Settings → Devs**, tick the engines the lead may use for
+this project and pick a default. The default is always allowed. Claude Code and Codex have **full** support
+for accounts, models, effort and permissions. Other installed Herdr agents have **basic** support and run
+their own command unchanged. To set flags, use `engines.<key>.command` in
+`$HERDR_APP_HOME/data/claudex/config.json`, for example `{"engines":{"gemini":{"command":"gemini --yolo"}}}`
+for unattended Gemini runs.
 
 - For the tool’s usual approval rules, select **Default permissions** for Claude or **Default approvals** for Codex.
   The lead handles dev approval prompts.
@@ -132,12 +136,13 @@ Claudex saves these choices per project.
   At a shell prompt, the same button starts the lead immediately. If the lead quits or stays busy for a minute,
   Claudex cancels the queued restart. To apply the saved settings then, quit the lead if needed and click **Start lead**.
 - Click **⇄ Swap** twice within four seconds to exchange the role settings and restart the lead.
+  This requires a full engine as the dev default.
 
 <details>
 <summary>Accounts and custom defaults</summary>
 
-**Lead can also be dev** is on by default. When the engines differ, the lead may start a dev on its own engine
-and account. When both use the same engine, devs use the dev account by default.
+Saving the allowed engines replaces the old **Lead can also be dev** rule. To keep that option, tick the
+lead’s engine under **Devs**. When both roles use the same engine, devs use the dev account by default.
 **Allow multiple account devs** is off by default. Read the warning in **Settings → Devs** before enabling it.
 
 See [CONTRACT.md](CONTRACT.md) for account discovery, custom commands, model lists and optional `config.json` defaults.

@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import * as terms from "../mods/claudex/terms.js";
 import * as git from "../mods/claudex/gitstat.js";
 
 function load(name, result, imports) {
@@ -57,6 +58,7 @@ function host() {
     },
   };
   const imports = {
+    ...terms,
     View: class {}, div: element, h_flex: element, v_flex: element,
     props: () => ({ space: "s", folder: "/repo/sub", part: "head", slot: "feed" }),
     spaces: () => [{ id: "s", active: true, tabs: [{ id: "tab", active: true }] }],

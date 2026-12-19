@@ -1,6 +1,12 @@
 // Claudex: the words each engine uses for its own settings, and small formatters for the headers.
 // Pure module (no imports): testable with node.
 
+export function engineTint(key, agent, fallback) {
+  if (key === "claude") return "#D97757";
+  if (key === "codex") return "#4E8DEB";
+  return /^#[0-9a-f]{6}$/i.test(agent?.tile) ? agent.tile : fallback;
+}
+
 // Claude Code permission modes (`permissionMode` in its transcript): [label, tooltip].
 export const PERMISSION = {
   default: ["Default permissions", "Asks before edits and commands"],

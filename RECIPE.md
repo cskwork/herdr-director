@@ -67,11 +67,16 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      or a dim `not sent`; the age (`5 min ago`, `Dec 8`).
 
 Overlays: **Settings** is a dialog (72% × 86% of the window): `Claudex settings · <folder>` header 46px, two
-blocks side by side from 760px wide ("Lead (you talk to it)", "Devs (driven by the lead)"), each with Engine,
-Model, Effort/Reasoning, Permissions/Approvals and Account rows of 24px choice chips; the Lead block also has
-the **Lead can also be dev** checkbox, the Devs block the red-bordered "Multiple account devs (not recommended)"
-warning, an "I have read and understood" checkbox and an "Allow multiple account devs" switch; footer
-**Cancel**, **Save**, **Save and restart lead** (`ansi3`). The **editor** is a 1100×760 window: the file, a
+blocks side by side from 760px wide ("Lead (you talk to it)", "Devs (driven by the lead)"). Choose Claude Code
+or Codex for the lead. Opening Settings refreshes `agents.json` from Herdr's local `knownAgents()`.
+The Devs block lists the project's engines with a name, **full** or **basic** support, an **Allowed**
+checkbox and a **Default** radio. Unavailable engines are dimmed and marked **not installed**. Selecting a
+default always allows it. The first save replaces **Lead can also be dev** with the explicit list. Full engines
+show Model, Effort/Reasoning, Permissions/Approvals and Account. With a full dev default the Devs block also
+shows the red-bordered "Multiple account devs (not recommended)" warning, an "I have read and understood"
+checkbox and an "Allow multiple account devs" switch. With a basic dev default **⇄ Swap** is disabled.
+The footer offers **Cancel**, **Save** and **Save and restart lead** (`ansi3`).
+The **editor** is a 1100×760 window: the file, a
 status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and **Save  Ctrl+S** when edited.
 
 ## How it behaves
