@@ -201,6 +201,13 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 }
 ```
 
+**README check**. Only `--link` installs `hooks/commit-msg-docs` as `commit-msg` for the clone and all its
+worktrees. It skips installation when `core.hooksPath` is set. An existing hook moves to
+`commit-msg.pre-claudex` and runs first with its arguments and stdin. A failure stops the commit.
+Staged changes to `install.sh` or under `mods/claudex/` or `skill/` require a staged change to `README.md`
+or a non-empty `Docs:` trailer, except for merges (`MERGE_HEAD`) and subjects starting with `release: v`.
+`--no-hooks` controls auto-update only. `--uninstall` removes the unchanged wrapper and restores the original.
+
 **Auto-update** is opt-in per checkout: `--hooks` installs `hooks/auto-update` as `post-merge`, `post-checkout`
 and `post-rewrite` (an existing hook is kept as `<name>.pre-claudex`, run first with its arguments and stdin; its
 exit status is the wrapper's) and writes `<gitdir>/claudex-install` (NUL-separated: `claudex-hooks-2`, last

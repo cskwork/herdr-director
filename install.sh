@@ -8,7 +8,7 @@ Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
        ./install.sh --check | --uninstall | --help
 
   (no option)   copy the mod, tools, skill and playbook
-  --link        symlink instead of copying (to develop Claudex from this folder)
+  --link        symlink for development and install the clone's README commit-msg hook
   --no-bin      skip the copies of the tools in ~/.local/bin (Claudex calls them from the mod folder;
                 they are only a convenience for your own shell)
   --hooks       opt in to auto-update: Git pull/merge/checkout/rebase in this checkout reinstall Claudex
@@ -431,10 +431,9 @@ finally:
 save()
 PY
 
-# Git hooks: opt-in (--hooks), per checkout. Git shares hooks across worktrees, so a wrapper stays while any
-# checkout of the repository still has auto-update on.
-marker='# Claudex auto-update hook'
-hook_names=(post-merge post-checkout post-rewrite)
+# Git shares hooks across worktrees. The README check applies to the whole clone, auto-update per checkout.
+update_hooks=(hooks/auto-update '# Claudex auto-update hook' post-merge post-checkout post-rewrite)
+docs_hook=(hooks/commit-msg-docs '# Claudex README hook' commit-msg)
 hooks_ctx() { # sets gitdir, common, dir, state; fails outside a Git checkout
   [ -e "$here/.git" ] && command -v git >/dev/null 2>&1 || return 1
   gitdir="$(git -C "$here" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
@@ -443,11 +442,11 @@ hooks_ctx() { # sets gitdir, common, dir, state; fails outside a Git checkout
   [[ $dir = /* ]] || dir="$here/$dir"
   state="$gitdir/claudex-install"
 }
-ours() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sed -n '2p;2q' "$1")" = "$marker" ]; }
-known_wrapper() { # any version of hooks/auto-update this repository ever had, unchanged
+ours() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sed -n '2p;2q' "$1")" = "$2" ]; }
+known_wrapper() { # any version of the wrapper this repository ever had, unchanged
   local blob; blob="$(git -C "$here" hash-object "$1")"
-  [ "$blob" = "$(git -C "$here" hash-object "$here/hooks/auto-update")" ] && return 0
-  git -C "$here" log --all --format= --raw --no-abbrev -- hooks/auto-update 2>/dev/null | grep -q " $blob "
+  [ "$blob" = "$(git -C "$here" hash-object "$here/$2")" ] && return 0
+  git -C "$here" log --all --format= --raw --no-abbrev -- "$2" 2>/dev/null | grep " $blob " >/dev/null
 }
 disable_hooks() (
   hooks_ctx || exit 0
@@ -460,12 +459,40 @@ disable_hooks() (
       exit 0
     fi
   done
-  for name in "${hook_names[@]}"; do
+  restore_wrappers "${update_hooks[@]}"
+)
+restore_wrappers() (
+  source_path="$1" marker="$2"
+  shift 2
+  for name in "$@"; do
     hook="$dir/$name"
-    ours "$hook" || continue
-    if ! known_wrapper "$hook"; then echo "  $hook was edited: left in place." >&2; continue; fi
+    ours "$hook" "$marker" || continue
+    if ! known_wrapper "$hook" "$source_path"; then echo "  $hook was edited: left in place." >&2; continue; fi
     if [ -e "$hook.pre-claudex" ] || [ -L "$hook.pre-claudex" ]; then mv "$hook.pre-claudex" "$hook"; else rm -f "$hook"; fi
     echo "  $hook restored"
+  done
+)
+install_wrappers() (
+  source_path="$1" marker="$2"
+  shift 2
+  mkdir -p "$dir"
+  for name in "$@"; do
+    hook="$dir/$name"
+    chain=no
+    if ours "$hook" "$marker"; then
+      if [ -x "$hook" ] && cmp -s "$here/$source_path" "$hook"; then continue; fi
+      if ! known_wrapper "$hook" "$source_path"; then echo "  $hook was edited: left in place." >&2; continue; fi
+    elif [ -e "$hook.pre-claudex" ] || [ -L "$hook.pre-claudex" ] || [ -d "$hook" ]; then
+      echo "  Cannot safely chain $hook; skipping it." >&2
+      continue
+    elif [ -e "$hook" ] || [ -L "$hook" ]; then
+      chain=yes
+    fi
+    tmp="$(mktemp "$hook.XXXXXX")"
+    cp "$here/$source_path" "$tmp"
+    chmod +x "$tmp"
+    if [ "$chain" = yes ]; then mv "$hook" "$hook.pre-claudex"; fi
+    mv "$tmp" "$hook"
   done
 )
 enable_hooks() (
@@ -474,30 +501,23 @@ enable_hooks() (
     echo "  core.hooksPath is set; skipping Claudex auto-update hooks." >&2
     exit 0
   fi
-  mkdir -p "$dir"
-  for name in "${hook_names[@]}"; do
-    hook="$dir/$name"
-    chain=no
-    if ours "$hook"; then
-      if [ -x "$hook" ] && cmp -s "$here/hooks/auto-update" "$hook"; then continue; fi
-    elif [ -e "$hook.pre-claudex" ] || [ -L "$hook.pre-claudex" ] || [ -d "$hook" ]; then
-      echo "  Cannot safely chain $hook; skipping it." >&2
-      continue
-    elif [ -e "$hook" ] || [ -L "$hook" ]; then
-      chain=yes
-    fi
-    tmp="$(mktemp "$hook.XXXXXX")"
-    cp "$here/hooks/auto-update" "$tmp"
-    chmod +x "$tmp"
-    if [ "$chain" = yes ]; then mv "$hook" "$hook.pre-claudex"; fi
-    mv "$tmp" "$hook"
-  done
+  install_wrappers "${update_hooks[@]}"
   # The state is data, never shell code: format, last installed commit, options, destinations.
   tmp="$(mktemp "$state.XXXXXX")"
   printf '%s\0' claudex-hooks-2 "$(git -C "$here" rev-parse HEAD)" "$mode" "$tools" "$herdr" "$bin" "$skills" > "$tmp"
   mv "$tmp" "$state"
   echo "  Auto-update on: Git updates of this checkout reinstall Claudex (./install.sh --no-hooks to stop)."
 )
+
+if [[ $action = uninstall || $mode = --link ]] && hooks_ctx; then
+  if git -C "$here" config --get core.hooksPath >/dev/null; then
+    echo "  core.hooksPath is set; skipping Claudex README hook." >&2
+  elif [ "$action" = uninstall ]; then
+    restore_wrappers "${docs_hook[@]}"
+  else
+    install_wrappers "${docs_hook[@]}"
+  fi
+fi
 
 if [ "$action" = uninstall ]; then
   disable_hooks force

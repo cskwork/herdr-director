@@ -269,6 +269,12 @@ Choose **⋯ → Layout** in the bar to recreate missing panes and reset their s
 ## Develop and test
 
 Run `./install.sh --link` to run Claudex straight from your checkout. Repeat it after edits to reload the tab.
+
+`--link` also installs a Git `commit-msg` hook for all worktrees unless you set `core.hooksPath`. When you
+change `mods/claudex/`, `install.sh` or `skill/`, stage `README.md` too or explain why it needs no update in a
+commit trailer such as `Docs: internal refactor, no visible change`. Merges and `release: v…` commits are exempt.
+Use `git commit --no-verify` only as a last resort.
+
 Run the checks from the repository root with pytest, pytest-xdist and Node.js installed. The two suites are
 independent: run them at the same time (two terminals or two background jobs).
 

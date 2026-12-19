@@ -303,6 +303,9 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 ## Done when
 
 - `herdr-app check mods/claudex` passes and `./install.sh` finishes with `data/claudex/install.json` written.
+- In a temporary clone with default Git hooks, `./install.sh --link` adds a `commit-msg` check across worktrees.
+  Changes under `mods/claudex/` or `skill/`, or to `install.sh`, require a staged `README.md` change or a
+  `Docs: <reason>` trailer. Check that `--uninstall` restores any previous hook and a copy install adds none.
 - Palette → **Claudex** opens one tab per space; opening it again selects the same tab.
 - The bar, both headers, the lead terminal, the Devs list and the side panel appear; the lead pane starts the
   chosen engine and its header fills (model, access, context) within a few seconds.

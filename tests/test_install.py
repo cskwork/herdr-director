@@ -79,6 +79,84 @@ def manifest(c):
     return json.loads((c.data / "install.json").read_text())
 
 
+# Contributor README check
+
+@pytest.mark.parametrize("path", ["install.sh", "mods/claudex/main.js", "mods/claudex/lead/LEAD.md",
+                                  "mods/claudex/bin/claudex-open", "skill/SKILL.md"])
+def test_docs_hook_requires_staged_readme_or_reason(clone, path):
+    c = clone
+    c.install("--link")
+    (c.repo / path).write_text("changed")
+    (c.repo / "README.md").write_text("updated")
+    c.git("add", path)
+    result = c.git("commit", "-qm", "Change behavior", check=False)
+    assert result.returncode and path in result.stderr
+    assert "README.md" in result.stderr and "Docs: <reason>" in result.stderr
+    c.git("add", "README.md")
+    c.git("commit", "-qm", "Change behavior")
+
+
+def test_docs_hook_checks_git_trailers_and_renames(clone):
+    c = clone
+    c.install("--link")
+    c.git("mv", "skill/SKILL.md", "notes.md")
+    for msg in ("Docs: as subject", "Move skill\n\nDocs:  \t", "Move skill\n\nDocs: example\n\nMore prose"):
+        assert c.git("commit", "-qm", msg, check=False).returncode
+    c.git("commit", "-qm", "Move skill", "-m", "Docs: internal refactor\nAssisted-by: Claude-Code")
+
+
+def test_docs_hook_skips_merges_in_linked_worktree(clone):
+    c = clone
+    sibling = c.home / "sibling"
+    c.git("worktree", "add", "-q", "--detach", sibling, "main")
+    c.install("--link", cwd=sibling)
+    assert os.access(hook_dir(c) / "commit-msg", os.X_OK)
+    c.git("merge", "--no-ff", "--no-commit", "next", cwd=sibling)
+    c.git("commit", "-qm", "Integrate changes", cwd=sibling)
+    c.git("merge", "--no-ff", "--no-edit", "next")
+    c.install("--uninstall", cwd=sibling)
+    assert not (hook_dir(c) / "commit-msg").exists()
+
+
+def test_docs_hook_skips_tests_releases_and_no_verify(clone):
+    c = clone
+    c.install("--link")
+    for path in ("tests/check.py", "docs/demo.png", "scripts/demo", ".github/example", "CHANGELOG.md", "VERSION"):
+        (c.repo / path).parent.mkdir(exist_ok=True)
+        (c.repo / path).write_text("test")
+    c.git("add", "tests")
+    c.git("commit", "-qm", "Add tests")
+    c.git("add", ".")
+    c.git("commit", "-qm", "Update metadata and tooling")
+    (c.repo / "mods/claudex/main.js").write_text("release")
+    assert c.git("commit", "-qam", "Ordinary commit", check=False).returncode
+    c.git("commit", "-qam", "release: v1.2.3")
+    c.git("rm", "skill/SKILL.md")
+    c.git("commit", "--no-verify", "-qm", "Bypass")
+
+
+def test_link_chains_commit_msg_once_and_restores_it(clone):
+    c = clone
+    hook = hook_dir(c) / "commit-msg"
+    script(hook, """
+        head -n 1 "$1" >> "$HOME/log"
+        if grep -q '^Reject' "$1"; then exit 7; fi
+        printf '\\nDocs: internal change\\n' >> "$1"
+    """)
+    original = hook.read_bytes()
+    c.install("--link")
+    c.install("--link", "--no-hooks")
+    backup = hook.with_suffix(".pre-claudex")
+    assert backup.read_bytes() == original
+    c.git("rm", "mods/claudex/main.js")
+    assert c.git("commit", "-qm", "Reject", "-m", "Docs: reason", check=False).returncode
+    c.git("commit", "-qm", "Accept")
+    assert (c.home / "log").read_text().splitlines() == ["Reject", "Accept"]
+    assert "Docs: internal change" in c.git("log", "-1", "--format=%B").stdout
+    c.install("--uninstall")
+    assert hook.read_bytes() == original and not backup.exists()
+
+
 # Auto-update (opt-in hooks)
 
 @pytest.mark.parametrize("linked", [False, True])
@@ -86,6 +164,7 @@ def test_merge_updates_same_mode_and_destinations(clone, linked):
     c = clone
     mod = c.app / "mods/claudex"
     c.install("--hooks", *(["--link"] if linked else []))
+    assert (hook_dir(c) / "commit-msg").exists() == linked
     assert (mod / "main.js").read_text() != "// updated"
     result = c.git("merge", "-q", "next")
     assert result.stdout == ""
@@ -117,7 +196,7 @@ def test_default_install_adds_no_hooks(clone):
     c = clone
     result = c.install()
     assert "--hooks" in result.stdout
-    assert all(not (hook_dir(c) / name).exists() for name in HOOKS)
+    assert all(not (hook_dir(c) / name).exists() for name in (*HOOKS, "commit-msg"))
     c.git("merge", "-q", "next")
     assert (c.app / "mods/claudex/main.js").read_text() != "// updated"
 
@@ -291,10 +370,10 @@ def test_hooks_from_older_installers_are_turned_off(clone):
 def test_custom_hooks_path(clone):
     c = clone
     c.git("config", "core.hooksPath", "custom")
-    result = c.install("--hooks")
+    result = c.install("--hooks", "--link")
     assert "core.hooksPath" in result.stderr
     assert not (c.repo / "custom").exists()
-    assert all(not (hook_dir(c) / name).exists() for name in HOOKS)
+    assert all(not (hook_dir(c) / name).exists() for name in (*HOOKS, "commit-msg"))
     assert (c.app / "mods/claudex/main.js").is_file()
 
 
