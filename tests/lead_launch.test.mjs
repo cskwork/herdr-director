@@ -11,6 +11,12 @@ const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url),
 // macOS has no /bin/true; merged-/usr Linux has both.
 const TRUE = ["/usr/bin/true", "/bin/true"].find(existsSync);
 
+// The mod types text as no terminal: env -u HC_TERMINAL_ID -u HC_SCOPE hc <args>, never with Herdr's inherited id.
+const anonHc = (args, hc) => {
+  assert.equal(args.slice(0, 5).join(" "), "-u HC_TERMINAL_ID -u HC_SCOPE hc"); // the mod runs in another realm
+  return hc(args.slice(5));
+};
+
 function fixture(t) {
   // realpath: on macOS tmpdir() is a symlink (/var -> /private/var) and git reports resolved paths.
   const home = mkdtempSync(realpathSync(tmpdir()) + "/lead-");
@@ -80,8 +86,9 @@ print(json.dumps({"args":sys.argv[1:], "t":{"engine":"codex","session_id":"test-
     return { code: 0 };
   };
   const read = (file) => existsSync(file) ? readFileSync(file, "utf8") : null;
-  const stubs = { View: class {}, hc, home: () => home, appHome: () => app, readTextFile: async (file) => read(file),
+  const stubs = { View: class {}, hc: (args) => { assert.notEqual(args[0], "send"); return hc(args); }, home: () => home, appHome: () => app, readTextFile: async (file) => read(file),
     async exec(cmd, args, options) {
+      if (cmd === "env" && args[4] === "hc") return anonHc(args, hc);
       if (cmd === "hc") {
         probe.calls.push({ args, options, now, dirs: probe.dirs.length });
         return { code: 0, stdout: JSON.stringify(probe.get(probe.calls.length)) };

@@ -94,6 +94,16 @@ const leadTools = ["claudex-dev", "claudex-ticket", "claudex-restart-lead"];
 const interpreter = () => "python3"; // every bundled tool is a Python script (bin/*: #!/usr/bin/env python3)
 const tool = (name, args, timeout) => exec(interpreter(name), [toolPath(name), ...args], { timeout });
 
+// Herdr keeps the environment it was started with. Started from a terminal, it carries that terminal's
+// HC_TERMINAL_ID, and hc then tags each send as a message from it (<hc from="t1">…</hc>): a shell cannot
+// parse that, and an agent reads it as a peer's report. Text the mod types speaks for no terminal.
+const hcAnon = ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc"];
+async function hcSend(terminal, text) {
+  const args = ["send", terminal, text];
+  const r = await exec("env", [...hcAnon, ...args], { timeout: 120000 });
+  return r.code === 127 ? hc(args) : r; // hc missing from PATH: Herdr's own hc still delivers it
+}
+
 // One installation for all spaces. Keep the in-flight click across popup closes and mod reloads,
 // but never persist an install request. Only the revision used to redraw the views goes to disk.
 const updates = globalThis[Symbol.for("claudex.updates")] ??= {};
@@ -1229,7 +1239,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         if (!message) return;
         // Keep observing turns even while hc send waits for the engine to start working.
         this.ticketSent = { at: Date.now(), turn: terminals().find((t) => t.address === terminal)?.turn ?? null };
-        const sent = await hc(["send", terminal, message]).catch(() => null);
+        const sent = await hcSend(terminal, message).catch(() => null);
         if (sent?.code !== 0) { this.ticketSent = null; return; }
         // Acknowledge exactly this revision: a newer notification, even of the same kind, stays pending.
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -1315,7 +1325,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const script = `rm -f -- ${path} && rmdir -- ${dir} || exit 1\n${this.leadArgv(resume, false)[2]}\n`;
       await writeTextFile(path, script, null);
       if (await this.interactiveLeadShell(target, true) && !this.settingsError && !this.loadingSettings && prepared === this.leadBase) {
-        const r = await hc(["send", terminal, `bash -c '[[ -O ${dir} && ! -L ${dir} ]] && source ${path}'`]);
+        const r = await hcSend(terminal, `bash -c '[[ -O ${dir} && ! -L ${dir} ]] && source ${path}'`);
         if (r.code === 0) {
           // hc confirms delivery to the terminal. The script removes its directory as its first action.
           failure = "The lead did not start. Use Start lead.";

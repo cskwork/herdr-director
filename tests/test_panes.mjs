@@ -11,6 +11,12 @@ const engine = { key: "claude", shell: false }, shell = { key: "shell", shell: t
 const editor = { key: "nvim", shell: false };
 const space = { space: "s", folder: "/project" };
 
+// The mod types text as no terminal: env -u HC_TERMINAL_ID -u HC_SCOPE hc <args>, never with Herdr's inherited id.
+const anonHc = (args, hc) => {
+  assert.equal(args.slice(0, 5).join(" "), "-u HC_TERMINAL_ID -u HC_SCOPE hc"); // the mod runs in another realm
+  return hc(args.slice(5));
+};
+
 function host() {
   const timers = [], tasks = [], calls = [], keys = [], reads = [], writes = [], published = [];
   const storage = {}, shared = {}, files = {};
@@ -81,8 +87,13 @@ function host() {
     shared: (k) => shared[k], setShared(k, v) { published.push([k, v]); shared[k] = v; },
     localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
     run(name, args) { calls.push([name, args]); h.run?.(name, args); },
-    async hc(args) { keys.push(args); return h.hc?.(args) ?? { code: 0 }; },
+    async hc(args) {
+      assert.notEqual(args[0], "send", "Herdr's hc carries the id of the terminal Herdr started from");
+      keys.push(args);
+      return h.hc?.(args) ?? { code: 0 };
+    },
     async exec(cmd, args, opts) {
+      if (cmd === "env" && args[4] === "hc") return anonHc(args, async (a) => { keys.push(a); return h.hc?.(a) ?? { code: 0 }; });
       if (cmd === "env") return h.git?.(args, opts) ?? { code: 0, stdout: "/project/.git\n" };
       if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], "", []]) };
       if (cmd === "mktemp") return { code: 0, stdout: "/tmp/claudex." + String(writes.length).padStart(10, "0") };

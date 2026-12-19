@@ -10,6 +10,12 @@ const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url),
 const engine = { key: "claude", shell: false }, shell = { key: "shell", shell: true };
 const space = { space: "s", folder: "/project" };
 
+// The mod types text as no terminal: env -u HC_TERMINAL_ID -u HC_SCOPE hc <args>, never with Herdr's inherited id.
+const anonHc = (args, hc) => {
+  assert.equal(args.slice(0, 5).join(" "), "-u HC_TERMINAL_ID -u HC_SCOPE hc"); // the mod runs in another realm
+  return hc(args.slice(5));
+};
+
 function host() {
   const timers = [], tasks = [], calls = [], keys = [], execs = [], storage = {}, shared = {};
   const files = { "/app/mods/claudex/lead/LEAD.md": "playbook" };
@@ -76,6 +82,7 @@ function host() {
     run(name, args) { calls.push([name, args]); },
     async hc(args) { keys.push(args); return { code: 0 }; },
     async exec(cmd, args) {
+      if (cmd === "env" && args[4] === "hc") return anonHc(args, (a) => { keys.push(a); return { code: 0 }; });
       execs.push([cmd, ...args]);
       if (cmd === "env") return { code: 0, stdout: "/project/.git\n" };
       if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], "", []]) };

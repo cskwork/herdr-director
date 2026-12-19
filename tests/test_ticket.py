@@ -556,8 +556,11 @@ const real = (cmd, args) => new Promise((resolve) => execFile(cmd, args, (e, std
   resolve({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, stdout, stderr })));
 globalThis.H = {
   appHome: () => process.env.APP, terminals: () => list,
-  exec: (cmd, args) => cmd === "hc" ? (interrupts.push(args), Promise.resolve({ code: 0, stdout: "", stderr: "" })) : real(cmd, args),
-  hc: (args) => (sends.push(args), Promise.resolve({ code: 0, stdout: "", stderr: "" })),
+  // Sends go out as no terminal (env -u HC_TERMINAL_ID -u HC_SCOPE hc send …), never through Herdr's hc.
+  exec: (cmd, args) => cmd === "env" && args.slice(0, 5).join(" ") === "-u HC_TERMINAL_ID -u HC_SCOPE hc"
+    ? (sends.push(args.slice(5)), Promise.resolve({ code: 0, stdout: "", stderr: "" }))
+    : cmd === "hc" ? (interrupts.push(args), Promise.resolve({ code: 0, stdout: "", stderr: "" })) : real(cmd, args),
+  hc: (args) => { throw new Error("Herdr's hc carries the id of the terminal Herdr started from"); },
   readTextFile: async (p) => { try { return (await import("node:fs")).readFileSync(p, "utf8"); } catch { return null; } },
 };
 const { saveTicket, devTerminal } = await import(`${mod}/tickets.js`);
