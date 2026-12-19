@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.11] - 2026-12-19
+
+- Open Claudex in the current tab's folder, like a new Claude or zsh tab (#1) (57ab57e)
+
 ## [0.1.10] - 2026-12-19
 
 - Retake the README picture with the real claudex-dev syntax and calmer usage (2f64f9e)
