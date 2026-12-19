@@ -219,7 +219,10 @@ def test_apply_refuses_without_installing(clone, state):
             git(c.repo, "add", "CHANGELOG.md")
         expected = "uncommitted"
     head = git(c.repo, "rev-parse", "HEAD")
-    assert expected in update("apply", exit_code=1).lower()
+    message = update("apply", exit_code=1)
+    assert expected in message.lower()
+    if state == "diverged":
+        assert "1 local commit not on origin, which has 1 new" in message and "git pull --rebase" in message
     assert git(c.repo, "rev-parse", "HEAD") == head
     assert not c.calls.exists()
 

@@ -156,6 +156,19 @@ def changelog(path: Path, source: str, current: str) -> dict:
     return {"current": current, "latest": latest, "releases": ordered}
 
 
+def diverged_hint(source: str) -> str:
+    # Name the usual cause: local commits not on origin while origin moved on (a merge, a release commit).
+    try:
+        ahead, behind = (int(n) for n in git(source, "rev-list", "--left-right", "--count", "HEAD...@{upstream}").split())
+    except (*ERRORS, TypeError):
+        return "Check the upstream and branch history."
+    if ahead and behind:
+        commits = "commit" if ahead == 1 else "commits"
+        return (f"This clone has {ahead} local {commits} not on origin, which has {behind} new. "
+                "Run git pull --rebase (or push yours first), then update.")
+    return "Check the upstream and branch history."
+
+
 def apply(path: Path, source: str, current: str, manifest: dict) -> dict:
     require_clone(source)
     if not git(source, "branch", "--show-current"):
@@ -178,7 +191,7 @@ def apply(path: Path, source: str, current: str, manifest: dict) -> dict:
     try:
         git(source, "pull", "--ff-only")
     except ValueError:
-        raise ValueError("Cannot fast-forward with git pull --ff-only. Check the upstream and branch history.") from None
+        raise ValueError(f"Cannot fast-forward with git pull --ff-only. {diverged_hint(source)}") from None
     changed = bool(git(source, "diff", "--name-only", previous, "HEAD", "--", "install.sh", "hooks"))
     version = (Path(source) / "VERSION").read_text(encoding="utf-8").strip()
     if not re.fullmatch(VERSION, version):
