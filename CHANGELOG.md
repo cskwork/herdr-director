@@ -2,6 +2,19 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.9] - 2026-12-19
+
+- Name the window in the Antigravity badge verdict after the pace merge (bb8de9f)
+- Hide Gemini CLI: Antigravity supersedes it (T-39) (b6a4fbf)
+- Run agy devs through known launchers and find agy without mise on PATH (7ff0835)
+- docs: document Antigravity (agy) as a full dev engine (3633643)
+- Show Antigravity as a full dev engine in Settings, headers and dev cards (796208a)
+- Add Antigravity (agy) as a full dev engine in claudex-dev and claudex-status (5081ad2)
+- Make the Board's Auto width really fit the window and caption the switch (945cb4d)
+- Project early-window bursts conservatively and list the pace verdicts in the README (da46c65)
+- Judge plan usage by pace, not only by the share used (a12500b)
+- Show agent stats on Dev Team badges, a Plan usage card, and rename Files to Side panel (3f51815)
+
 ## [0.1.8] - 2026-12-19
 
 - docs: mention the Board width switch in the README (d8b8582)
