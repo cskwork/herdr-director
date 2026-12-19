@@ -39,7 +39,7 @@ function host() {
     timer: { every(ms, fn) { timers.push({ ms, fn }); } },
   };
   const h = {
-    terms: [], tickets: [{ ...ticket }], git: main + linked, commands: [], storage, shared, tips, fills,
+    terms: [], tickets: [{ ...ticket }], git: main + linked, commands: [], storage, shared, tips, fills, labels,
     async drain() { while (tasks.length) await tasks.shift(); },
     async tick(ms) {
       for (const timer of timers) if (timer.ms === ms) timer.fn(cx);
@@ -79,7 +79,8 @@ function host() {
   };
   const tickets = load("tickets", "({ TicketsPart, ticketCommand })", imports);
   const FilesPart = load("files", "FilesPart", { ...imports, ...tickets, ...git });
-  const { Claudex, live, devCounts } = load("main", "({ Claudex, live, devCounts })", { ...imports, FilesPart });
+  const { Claudex, live, devCounts } = load("main", "({ Claudex, live, devCounts })",
+    { ...imports, ...tickets, READ: git.READ, parseWorktrees: git.parseWorktrees, FilesPart });
   const newView = () => Object.assign(new Claudex(), { spaceId: "s", project: "/repo", settingsError: true });
   h.main = newView();
   h.main.live = {};
@@ -108,6 +109,34 @@ test("a live card takes precedence until exit, then only live teammates count", 
   h.terms = [];
   assert.ok(!h.render().includes("No dev running."));
   assert.equal(h.counts(), "0 devs · 0 working · 0 waiting");
+});
+
+test("the Board pill shares the Devs and Files polls and counts only open tickets", async () => {
+  const h = host();
+  const count = () => {
+    h.main.boardButton({});
+    return h.labels.at(-1);
+  };
+  h.tickets = ["todo", "backlog", "done", "canceled"].map((status, i) =>
+    ({ ...ticket, id: "T-" + (i + 1), status, notify_lead: "comment" }));
+  await h.tick(2000);
+  assert.equal(count(), "2");
+  assert.equal(h.commands.length, 1);
+  h.tickets = [];
+  await h.tick(2000);
+  assert.equal(count(), "0");
+  h.error = true;
+  await h.tick(2000);
+  assert.equal(count(), "!");
+  h.error = false;
+  h.tickets = [ticket];
+  const files = await h.openFiles();
+  assert.equal(count(), "1");
+  h.commands.length = 0;
+  files.tickets.open = [];
+  assert.equal(count(), "0");
+  await h.tick(2000);
+  assert.deepEqual(h.commands, []);
 });
 
 test("hidden Files opens on the Git path, even if Tickets was saved and the feed is rebuilt", async () => {

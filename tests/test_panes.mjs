@@ -60,7 +60,7 @@ function host() {
         const timer = register(ms, (cx) => { timer.cancel(); fn(cx); });
         return timer;
       },
-    }, notify() {}, stop_propagation() {}, focus_handle() { return { is_focused: () => false, focus() {} }; },
+    }, notify() {}, stop_propagation() {}, focus_handle() { return { is_focused: () => false, focus() {}, release() {} }; },
     spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
     async sleep(ms) { h.now += ms; },
   };
@@ -84,7 +84,7 @@ function host() {
     ...Object.fromEntries(["Checkbox", "Popover", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
     InputState: { new: ({ placeholder, value }) => ({
       placeholder, value: () => value, on(event, handler) { this[event] = handler; },
-      type(text) { value = text; this.change({}, cx); }, release() { this.released = true; },
+      type(text) { value = text; this.change({}, cx); }, set_step() {}, focus() {}, blur() {}, release() { this.released = true; },
     }) },
     Input: { new(input) { h.input = input; return element(); } },
     closeOverlay() { h.closed = true; },
@@ -92,7 +92,7 @@ function host() {
     openOverlay(options) { h.overlay = options; },
     View: class {}, checking: () => h.checking ?? false, props: () => h.props,
     spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => h.focus,
-    window: () => ({ visible: true }), Date: class extends Date { static now() { return h.now; } },
+    theme: () => ({}), window: () => ({ visible: h.visible ?? true }), Date: class extends Date { static now() { return h.now; } },
     home: () => "/home/test", appHome: () => "/app",
     shared: (k) => shared[k], setShared(k, v) { published.push([k, v]); shared[k] = v; },
     localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
@@ -138,9 +138,9 @@ function host() {
       .replace(/^import .*$/gm, "").replace(/^export /gm, "");
     return vm.runInNewContext(code + "\n(" + exports + ")", { ...imports, ...extra });
   };
-  const tickets = load("tickets", "{ TicketsPart, ticketCommand }");
+  const tickets = load("tickets", "{ TicketsPart, ticketCommand }", { TextareaState: imports.InputState });
   const FilesPart = load("files", "FilesPart", { ...tickets, ...git });
-  const { Claudex, FEED_ARGV } = vm.runInNewContext(source + "\n({ Claudex, FEED_ARGV })", { ...imports, FilesPart });
+  const { Claudex, FEED_ARGV } = vm.runInNewContext(source + "\n({ Claudex, FEED_ARGV })", { ...imports, ...tickets, ...git, FilesPart });
   h.feedArgv = FEED_ARGV;
   h.init = (props) => {
     h.props = props;
@@ -270,7 +270,7 @@ test("the launcher tolerates later focus changes but never closes a replaced, re
 });
 
 test("remote launcher and restored copies reject identical local paths before any I/O", async () => {
-  for (const part of ["launcher", "main", "files", "editor", "head", "settings"]) {
+  for (const part of ["launcher", "main", "files", "board", "editor", "head", "settings"]) {
     const h = host();
     h.spaces[0].machine = "other";
     h.spaces.push({ id: "local", folder: space.folder, tabs: [] });
@@ -961,6 +961,179 @@ test("a project label for the opening worktree keeps the lead's original subdire
   assert.ok(main.leadArgv()[2].includes("cd -- '" + original + "'"));
 });
 
+function publishBoard(h) {
+  const tab = { id: "board", name: "Board", panes: 1, active: true };
+  const pane = { tab: tab.id, pane: "kanban", mod: "claudex" };
+  h.spaces[0].tabs[0].active = false;
+  h.spaces[0].tabs.push(tab);
+  h.panes.push(pane);
+  h.run = (cmd, args) => {
+    if (cmd === "pane.rename" && args.pane === pane.pane) pane.name = args.name;
+  };
+  return { tab, pane };
+}
+
+test("Board opens once per space, tolerates delayed publication and reopens after close", async () => {
+  const h = host(), { view } = await h.main();
+  h.spaces.push({ id: "other", tabs: [{ id: "other-board", name: "Board" }] });
+  h.panes.push({ tab: "other-board", pane: "other-board-pane", mod: "claudex", name: "Claudex board" });
+  h.spaces[0].tabs.push({ id: "user", name: "Board" });
+  h.panes.push({ tab: "user", pane: "user-shell", terminal: "user" });
+  view.renderBar({});
+  const click = () => h.clicks["claudex-board"]({}, h.cx);
+  click();
+  click();
+  const props = { ...space, part: "board" };
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [
+    ["tab.new", { space: "s", mod: "claudex", name: "Board", props }],
+  ]);
+  h.git = () => noGit;
+  const board = h.init(props);
+  await h.drain();
+  assert.equal(board.board.root, space.folder);
+  assert.equal(h.calls.length, 1, "no pane was named before the new tab appeared");
+  const { tab, pane } = publishBoard(h);
+  click();
+  assert.equal(h.calls.at(-1)[1].id, tab.id);
+  h.tick(500, 2);
+  assert.equal(pane.name, "Claudex board");
+  tab.name = "Renamed";
+  click();
+  assert.equal(h.calls.at(-1)[0], "tab.select");
+  assert.equal(h.calls.at(-1)[1].id, tab.id);
+  await board.close(h.cx);
+  h.spaces[0].tabs.pop();
+  h.panes.pop();
+  click();
+  assert.equal(h.calls.at(-1)[0], "tab.new");
+});
+
+test("restoring and closing Board leaves the cockpit verified and the launcher selects only the cockpit", async () => {
+  for (const named of [false, true]) {
+    const h = host();
+    const { tab, pane } = publishBoard(h);
+    if (named) pane.name = "Claudex board";
+    h.add("lead");
+    h.add("feed", shell);
+    h.storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" }, feed: { marker: "feed", tab: "tab" } });
+    h.storage["claudex.layout"] = "claudex-7";
+    for (const name of ["🧑‍💼 Tech Lead Dev", "🧑‍💻 Dev Team", "Claudex files"])
+      h.panes.push({ tab: "tab", pane: name, name, mod: "claudex" });
+    const main = h.init(space);
+    await h.drain();
+    assert.equal(main.mine().pane, "bar");
+    assert.equal(main.onScreen(), false);
+    assert.ok(main.inTab().every(p => p.tab === "tab"));
+    h.spaces[0].tabs.push({ id: "launcher" });
+    h.panes.push({ tab: "launcher", pane: "launch", mod: "claudex" });
+    h.focus = null;
+    h.init({});
+    h.tick(250);
+    assert.deepEqual(h.calls.map(([cmd, a]) => [cmd, a.id]), [["tab.select", "tab"], ["tab.close", "launcher"]]);
+    h.spaces[0].tabs[0].active = true;
+    tab.active = false;
+    for (const closed of [false, true]) {
+      if (closed) {
+        h.spaces[0].tabs = h.spaces[0].tabs.filter(t => t !== tab);
+        h.panes = h.panes.filter(p => p !== pane);
+      }
+      h.tick(1500);
+      main.ensure(false, h.cx);
+      assert.equal(main.leadOf(main.inTab()).pane, "lead");
+      assert.equal(main.feedOf(main.inTab()).pane, "feed");
+      assert.doesNotMatch(main.notice || "", /Unverified/);
+      assert.ok(!main.building);
+      assert.equal(h.calls.length, 2);
+    }
+  }
+});
+
+test("Board renders the linked checkout's live devs, polls only while visible and pins edits through save", async () => {
+  const h = host(), { term } = h.add("lead");
+  h.storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" } });
+  const linked = { ...space, folder: "/linked/sub" }, reads = [];
+  h.git = (args, opts) => {
+    const root = (opts?.cwd || args[3]) === linked.folder ? "/project" : "/next";
+    return { code: 0, stdout: args.includes("worktree")
+      ? "worktree " + root + "\nbranch refs/heads/main\n\nworktree /linked\nbranch refs/heads/linked\n" : root + "/.git\n" };
+  };
+  h.exec = (_, args) => {
+    if (args[1] !== "board") return;
+    reads.push(args[args.indexOf("--root") + 1]);
+    return { code: 0, stdout: JSON.stringify({ tickets: [
+      { id: "T-1", title: "Test card", status: "doing", created_at: "2026-01-01", assignee: "dev", dev: "fix" },
+    ] }) };
+  };
+  const main = h.init(linked);
+  await h.drain();
+  const { tab } = publishBoard(h);
+  const dev = { address: "t1", state: "live", status: { state: "working" }, name: "cx-fix",
+    labels: { "claudex.role": "dev", "claudex.engine": "codex", "claudex.project": "/project" } };
+  h.terms.push(dev, { ...dev, address: "t2", state: "exited" }, { ...dev, address: "remote/t3" },
+    { ...dev, address: "t4", labels: { ...dev.labels, "claudex.project": "/next" } });
+  const board = h.init({ ...linked, part: "board" });
+  const tick = async () => { h.now += 500; h.tick(500, 2); await h.drain(); };
+  await h.drain();
+  const first = board.board;
+  assert.deepEqual(reads, ["/project"]);
+  assert.equal(first.layout, "board");
+  assert.deepEqual(board.devs(h.terms).map(d => d.address), ["t1"]);
+  board.render();
+  assert.ok(h.labels.includes("Filters · 0"));
+  assert.ok(h.labels.includes("Test card"));
+  assert.equal(h.controls["cxt-card-T-1"].bg, "#4E8DEB14");
+  await tick();
+  let notifications = 0;
+  h.cx.notify = () => notifications++;
+  await tick();
+  assert.equal(notifications, 0);
+  dev.status = "idle";
+  await tick();
+  assert.equal(notifications, 1);
+  assert.equal(reads.length, 1);
+  await tick();
+  assert.equal(reads.length, 2);
+  h.now += 2000;
+  h.visible = false;
+  await tick();
+  h.visible = true;
+  tab.active = false;
+  await tick();
+  tab.active = true;
+  h.spaces[0].active = false;
+  await tick();
+  assert.equal(reads.length, 2);
+  h.spaces[0].active = true;
+  await tick();
+  assert.equal(reads.length, 3);
+  h.clicks["cxt-new"]({}, h.cx);
+  term.labels = { "claudex.project": "/next" };
+  h.tick(200);
+  await h.drain();
+  assert.equal(main.folder(), "/next");
+  await tick();
+  assert.equal(board.board, first);
+  assert.deepEqual(board.devs(h.terms).map(d => d.address), ["t1"]);
+  first.closeForm();
+  first.saving = "new";
+  await tick();
+  assert.equal(board.board, first);
+  first.saving = null;
+  h.labels.length = 0;
+  board.render();
+  assert.deepEqual(h.labels, ["Loading tickets…"], "the old project cannot accept new edits between polls");
+  await tick();
+  assert.equal(board.board.root, "/next");
+  assert.equal(reads.at(-1), "/next");
+  assert.deepEqual(board.devs(h.terms).map(d => d.address), ["t4"]);
+  board.render();
+  h.clicks["cxt-new"]({}, h.cx);
+  const title = board.board.form.title;
+  await board.close(h.cx);
+  assert.equal(title.released, true);
+  assert.equal(board.board.form, null);
+});
+
 test("the bar keeps roles behind More, cancels Swap on dismissal and offers Layout", async () => {
   const h = host();
   h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
@@ -971,7 +1144,7 @@ test("the bar keeps roles behind More, cancels Swap on dismissal and offers Layo
     view.renderBar({ accent: "blue", selected: "filled" });
     return h.labels;
   };
-  assert.deepEqual(render(), ["Claudex", "project", "Settings", "Files", "⋯"]);
+  assert.deepEqual(render(), ["Claudex", "project", "Settings", "Files", "⋯", "Board", "…"]);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
   assert.equal(h.controls["claudex-files"].bg, "filled");
   const open = value => h.controls["claudex-actions"].on_open_change(value, h.cx);

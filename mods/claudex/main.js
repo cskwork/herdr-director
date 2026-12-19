@@ -1,7 +1,7 @@
 // Claudex — two AIs at full speed, one in charge. A Herdr mod.
 //
-// One tab per space:
-//   [ bar: Claudex · project · status · Start lead · Update · Settings · Files · ⋯ (Layout, Swap) ]
+// One cockpit per space, plus an optional Board tab:
+//   [ bar: Claudex · project · status · Start lead · Update · Settings · Files · ⋯ (Layout, Swap) · Board ]
 //   [ lead header  | Dev Team header               ]
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
@@ -23,6 +23,7 @@
 //   {space, folder, part: "settings"}    settings popup
 //   {space, folder, part: "files"}       the Files column (pane "Claudex files", right): changed files and +/− lines of
 //                                        the main checkout or a dev's worktree (files.js, git parsers in gitstat.js)
+//   {space, folder, part: "board"}       full-tab ticket board (tickets.js)
 //   {space, folder, part: "editor", file, root}  the editor window, one for all tabs (editor.js)
 // A tab mod has no props().pane: the space in the props is how a copy finds its tab (one Claudex tab per space).
 // Header panes are recognised by their NAME (pane.rename right after their split).
@@ -35,6 +36,8 @@ import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHand
 import { ago, claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { FilesPart } from "./files.js";
+import { TicketsPart, ticketCommand } from "./tickets.js";
+import { READ, parseWorktrees } from "./gitstat.js";
 import { EditorPart } from "./editor.js";
 
 const MOD = "claudex";
@@ -69,6 +72,25 @@ function clearLegacy(cx) {
 const isHead = (p) => p?.mod === MOD && Object.values(HEAD).includes(p?.name);
 const FILES_NAME = "Claudex files";         // the Files column pane (recognised by its name, like the headers)
 const isFiles = (p) => p?.mod === MOD && p?.name === FILES_NAME;
+const BOARD_TAB = "Board", BOARD_PANE = "Claudex board";
+const openCount = tickets => tickets?.error ? "!" : tickets?.open?.length ?? "…";
+// tab.new can publish the tab before the Board copy has named its pane. Never take it for a launcher or bar.
+const isBoard = (p, tab) => p?.mod === MOD && (p.name === BOARD_PANE
+  || (!p.name && tab?.name === BOARD_TAB && (tab.panes ?? 1) === 1));
+function boardIn(space) {
+  const tabs = new Map(space.tabs.map(tab => [tab.id, tab]));
+  const candidates = panes().filter(p => tabs.has(p.tab) && isBoard(p, tabs.get(p.tab)));
+  return candidates.find(p => p.name === BOARD_PANE) || candidates[0];
+}
+
+// Match Files' main checkout, including spaces opened inside a linked worktree.
+async function projectWorktrees(folder) {
+  const wt = await exec("env", ["LC_ALL=C", "git", ...READ, "worktree", "list", "--porcelain"], { cwd: folder, timeout: 10000 });
+  if (wt.code !== 0 && /not a git repository/i.test(wt.stderr)) return [];
+  const list = wt.code === 0 ? parseWorktrees(wt.stdout).filter(w => !w.bare && !w.prunable) : [];
+  if (!list.length) throw new Error(wt.stderr?.trim() || "Cannot find the main checkout");
+  return list;
+}
 const ROLE = "claudex.role", TASK = "claudex.task", PROJECT = "claudex.project", ENGINE = "claudex.engine";
 // The lead and feed terminals also carry their split marker as a core label. Labels, the address and the creation time
 // survive a core restart (the core relaunches a lost terminal as a plain shell); the marker in argv does not.
@@ -297,6 +319,11 @@ export default class Claudex extends View {
       const space = this.space();
       if (!space) { this.unavailable = localOnly; return; }
       this.spaceId = space.id;
+      if (this.part === "board") {
+        this.syncBoard(cx, true);
+        cx.timer.every(500, cx => this.syncBoard(cx));
+        return;
+      }
       if (this.part === "main" || this.part === "settings") {
         // Closing the popup must not strand a shared refresh in progress.
         cx.spawn(() => this.refreshAgents(), { owner: null });
@@ -361,7 +388,12 @@ export default class Claudex extends View {
     });
     // Saved settings and "Save and restart lead" requests: two shared reads, checked often so Save acts at once.
     cx.timer.every(200, (cx) => {
-      if (!this.ready || this.building || !this.onScreen()) return;
+      if (!this.ready || this.building) return;
+      if (!this.onScreen()) {
+        // The verified lead can change projects while the user is looking at Board.
+        if (this.visibleBoard()) this.followProject(cx);
+        return;
+      }
       if (this.followProject(cx)) return;
       const rev = shared("claudex.settings.rev") || 0;
       const req = shared("claudex.restart");
@@ -445,6 +477,7 @@ export default class Claudex extends View {
       redraw();
     }
     if (this.launcherPane) launchers.delete(this.launcherPane);
+    this.board?.closeForm();
     for (const input of this.commandInputs?.values() || []) input.release();
     this.closeLoader();
     await this.sub?.close?.(cx);
@@ -948,7 +981,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       for (const tab of sp.tabs || []) {
         const p = sole.get(tab.id);
         // A split or otherwise ineligible tab must not become a launcher during a retry.
-        if (tab.id === bar?.tab || tab.panes > 1 || p === null || (p && (p.mod !== MOD || p.name))) {
+        if (tab.id === bar?.tab || tab.panes > 1 || p === null || (p && (p.mod !== MOD || p.name || isBoard(p, tab)))) {
           this.excludedTabs.add(tab.id);
           continue;
         }
@@ -979,7 +1012,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const tab = sp?.tabs?.find((t) => t.id === id.tab);
       if (!tab || tab.panes > 1 || live.get(sp.id)?.bar?.tab === id.tab) return null;
       const ps = panes().filter((p) => p.tab === id.tab);
-      return ps.length === 1 && ps[0].pane === id.pane && ps[0].mod === MOD && !ps[0].name ? sp : null;
+      return ps.length === 1 && ps[0].pane === id.pane && ps[0].mod === MOD && !ps[0].name && !isBoard(ps[0], tab) ? sp : null;
     };
     const sp = id && current();
     if (!sp) { this.lost = true; cx.notify(); return; }
@@ -1059,10 +1092,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     cx.notify();
   }
   barIn(s, except) {
-    const tabs = new Set(s.tabs.map((t) => t.id));
+    const tabs = new Map(s.tabs.map((t) => [t.id, t]));
     const bar = live.get(s.id)?.bar;
     const matches = panes().filter((p) => p.mod === MOD && p.tab !== except && tabs.has(p.tab) && !launchers.has(p.pane)
-      && !isHead(p) && !Object.values(OLD_HEAD).flat().includes(p.name) && !isFiles(p));
+      && !isHead(p) && !Object.values(OLD_HEAD).flat().includes(p.name) && !isFiles(p) && !isBoard(p, tabs.get(p.tab)));
     if (bar) return matches.find((p) => p.pane === bar.pane && p.tab === bar.tab);
     return matches.length === 1 ? matches[0] : null;
   }
@@ -1222,7 +1255,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   // ── Devs of this project ──
   devs(all) {
-    const f = (this.projectFolder && this.projectFolder !== this.folder() ? null : this.project) || this.sub?.mainPath || this.folder();
+    const f = this.board?.root || (this.projectFolder && this.projectFolder !== this.folder() ? null : this.project)
+      || this.sub?.mainPath || this.folder();
     const ours = (t) => {
       const proj = norm(t.labels?.[PROJECT]);
       if (proj) return proj === f;
@@ -1245,12 +1279,25 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!state) return;
     this.readingCards = true;
     cx.spawn(async (cx) => {
-      let cards = null;
-      try { cards = await FilesPart.devCards(state.files, this.folder()); }
-      catch {} // Clear stale ticket data and retry on the next poll.
+      let cards = null, count = "!";
+      try {
+        const folder = this.folder();
+        let files = state.files;
+        if (!files) {
+          // Share the Devs poll with the bar when Files is closed. Even --done 0 includes pending closures.
+          const { tickets } = JSON.parse(await ticketCommand(["board", "--root", folder, "--done", "0"]));
+          const open = tickets.filter(t => t.status !== "done" && t.status !== "canceled");
+          const worktrees = open.some(t => t.status === "review" && t.dev)
+            ? await projectWorktrees(folder).catch(() => []) : [];
+          files = { tickets: { open }, worktrees };
+        }
+        count = openCount(files.tickets);
+        cards = await FilesPart.devCards(files, folder);
+      } catch {} // Clear stale ticket data and retry on the next poll.
       finally { this.readingCards = false; }
       if (this.reviewState() !== state) return;
-      if (JSON.stringify(cards) === JSON.stringify(state.cards)) return;
+      if (count === state.count && JSON.stringify(cards) === JSON.stringify(state.cards)) return;
+      state.count = count;
       state.cards = cards;
       cx.notify();
     });
@@ -1957,6 +2004,82 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     cx.notify();
   }
 
+  // ── Board is its own tab. Only the cockpit owns the layout and the lead. ──
+  openBoard() {
+    const space = this.space();
+    if (!space || this.closed) return;
+    const pane = boardIn(space);
+    if (pane) {
+      this.live.openingBoard = null;
+      return run("tab.select", { id: pane.tab });
+    }
+    // Ignore repeat clicks until Herdr publishes the new pane. Allow a retry if creation failed.
+    if (Date.now() < this.live.openingBoard) return;
+    this.live.openingBoard = Date.now() + 3000;
+    run("tab.new", { space: space.id, mod: MOD, name: BOARD_TAB,
+      props: { space: space.id, folder: this.folder(), part: "board" } });
+  }
+  visibleBoard() {
+    if (window()?.visible === false) return;
+    const space = this.space();
+    if (!space?.active) return;
+    const tab = space.tabs.find(t => t.active);
+    return tab && panes().find(p => p.tab === tab.id && isBoard(p, tab) && (!tab.zoomed || p.zoomed));
+  }
+  boardNeedsProject() {
+    return !this.board || (this.boardFolder !== this.panelFolder() && !this.board.form && !this.board.saving);
+  }
+  syncBoard(cx, mount = false) {
+    if (this.closed) return;
+    const pane = mount ? boardIn(this.space()) : this.visibleBoard();
+    if (!mount && !pane) return;
+    const data = live.get(this.spaceId);
+    if (data?.openingBoard && pane) data.openingBoard = null;
+    if (pane && !pane.name) run("pane.rename", { pane: pane.pane, name: BOARD_PANE });
+    if (this.boardNeedsProject()) {
+      if (this.loadingBoard || (this.boardError && Date.now() < this.retryBoardAt)) return;
+      const folder = this.panelFolder();
+      this.loadingBoard = true;
+      this.board = this.boardError = null;
+      cx.notify();
+      cx.spawn(async cx => {
+        try {
+          const root = this.reviewState()?.files?.tickets?.root || (await projectWorktrees(folder))[0]?.path || folder;
+          if (this.closed || folder !== this.panelFolder()) return;
+          this.boardFolder = folder;
+          this.board = new TicketsPart(root, { layout: "board" });
+          this.board.poll(cx);
+        } catch (e) {
+          this.boardError = String(e.message || e);
+          this.retryBoardAt = Date.now() + 2000;
+        } finally {
+          this.loadingBoard = false;
+          cx.notify();
+        }
+      });
+      return;
+    }
+    this.board.poll(cx);
+    const sig = JSON.stringify(this.devs(terminals()).map(d => [d.address, d.name, d.labels[ENGINE], stateOf(d)]));
+    if (sig !== this.boardSig) { this.boardSig = sig; cx.notify(); }
+  }
+  renderBoard(t) {
+    // On return to a hidden tab, don't offer edits on the old project before the next timer tick.
+    if (this.boardNeedsProject()) return div().p(10).text_size(12).text_color(this.boardError ? t.ansi1 : t.dim)
+      .child(this.boardError || "Loading tickets…");
+    const live = new Map(this.devs(terminals()).map(d => {
+      const engine = d.labels[ENGINE];
+      return [d.name, { state: stateOf(d), engine, tint: this.engineTint(t, engine) }];
+    }));
+    return this.board.render(t, FilesPart.prototype.seg, live);
+  }
+  boardButton(t) {
+    const state = this.reviewState(), files = state?.files;
+    const count = files ? openCount(files.tickets) : state?.count ?? "…";
+    return this.btn(t, "claudex-board", BOARD_TAB, "Open the project ticket board", () => this.openBoard())
+      .gap(5).child(div().flex_none().text_size(10.5).px(5).rounded(5).border_1().border_color(t.dim).child(String(count)));
+  }
+
   // ── Drawing ──
   btn(t, id, label, tip, action, color) {
     return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(6).text_size(12)
@@ -2055,6 +2178,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(this.lost ? "Claudex: open it from the palette or the New tab menu while a space is shown." : "Opening Claudex…");
     }
     if (this.part === "head") return this.renderHead(t);
+    if (this.part === "board") return this.renderBoard(t);
     if (this.filesFolder && this.filesFolder !== this.panelFolder() && this.sub.tickets?.form) {
       return v_flex().size_full().child(div().p(8).text_size(12).text_color(t.ansi3)
         .child(`Save or cancel the ticket in ${this.filesFolder} to switch projects.`))
@@ -2150,7 +2274,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", () => this.openSettings()))
       .child(this.btn(t, "claudex-files", "Files", "Show or hide the Files column", cx => this.toggleFiles(cx))
         .when(this.filesWanted(), el => el.bg(t.selected).border_color(t.accent)))
-      .child(this.barMenu(t, roles));
+      .child(this.barMenu(t, roles))
+      .child(this.boardButton(t));
   }
 
   // The team banner's bottom border aligns with Herdr's divider under the lead.

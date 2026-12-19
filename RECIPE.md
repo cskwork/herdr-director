@@ -17,7 +17,8 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    version, commit, date and install mode. An asterisk marks local changes at installation. The project name
    comes next, followed by any notice. Hover to read its details. The controls include **Start lead** for
    a bare shell, **Update** in the accent color when available, **Settings**, **Files** with a filled background
-   while open, and **⋯** for **Layout** and **⇄ Swap**. Hover over Swap to see the current roles.
+   while open, **⋯** for **Layout** and **⇄ Swap**, then **Board** with the open ticket count in a small
+   pill. Hover over Swap to see the current roles.
    During setup the bar shows a loader with
    `claudex.svg` 40px, "Setting up Claudex…" 15px, a dim 12px phase and a 240×5px progress bar in the theme
    accent. Below 140px high it switches to a row with a 16px icon, "Claudex" 13px, the same phase and a
@@ -130,6 +131,9 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Files** toggles the column (remembered per project). Closing the Files pane by hand also hides it.
   **⋯ → Layout** recreates missing panes and resets the sizes. A large change in window width or height resets
   the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
+- **Board** opens the Kanban in its own Herdr tab in the same space. Click again to select that tab.
+  It follows the same project as Files, waiting for you to save or cancel any open edit before switching.
+  Closing Board leaves the Claudex layout intact.
 - **Files column**: click a worktree chip to show that worktree. Files remembers the selection per folder
   and checks it against the next successful Git worktree listing. Click a file to open it in the editor.
   Git is polled every 10 s and on folder changes, the ticket count every 2 s.
@@ -166,6 +170,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   closes itself); `{space, folder}` main (the bar, the layout, the 4 s status poll, ticket delivery);
   `{…, part: "head", slot: "lead" | "feed"}` the two headers; `{…, part: "settings"}` the dialog;
   `{…, part: "files"}` the Files column (`files.js`, `tickets.js`, Git parsers in `gitstat.js`);
+  `{…, part: "board"}` the Board tab (`tickets.js`);
   `{…, part: "editor", file, root}` the editor window (`editor.js`). `terms.js` holds each engine's words.
 - **`mod.json`**: `place: "none"`, one palette entry → `tab.new {mod: "claudex", name: "Claudex"}`.
 - **herdr functions**: `exec`, `hc`, `run`, `panes`, `spaces`, `terminals`, `focused`, `props`, `theme`,
