@@ -30,7 +30,7 @@ Exit codes (ask, wait, reply, run): 0 ok, 1 failed (missing output, bad input), 
 error (its last screen lines are printed on stderr: read them and answer with `reply`), 4 dev gone.
 ask, wait and run also exit 5 if a turn ends without the --expect file on a paused ticket. The dev stays open.
 start and run exit 2 for disallowed engines, accounts or unsupported options, including on --dry-run.
-start --dry-run defaults to the current directory when --cwd is omitted.
+start --dry-run defaults to the current directory when --cwd is omitted. It previews Dev #1 without querying hc.
 
 Settings (precedence: permitted flags > state.json projects[<root>] > config.json > defaults), in
 $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
@@ -78,12 +78,13 @@ Full engines run the base command plus Claudex's flags:
 Both modes trust the new dev's --cwd. Interactive Claude Code can remember this decision for the repository.
 `start` answers its folder dialog once after checking the paths. Only yolo answers the Bypass Permissions warning.
 
-Labels (read by the mod): claudex.role=dev, claudex.engine, claudex.task, claudex.slug, claudex.lead (the lead's
+Labels (read by the mod): claudex.role=dev, claudex.number, claudex.engine, claudex.task, claudex.slug, claudex.lead (the lead's
 $HC_TERMINAL_ID, omitted when unset), claudex.project. Terminal name: cx-<name>, at most 32 chars of [a-z0-9-_].
 """
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import logging
@@ -638,9 +639,17 @@ def term_name(name: str) -> str:
     return (PREFIX + base)[:32].rstrip("-")
 
 
+def hc_call(*args: str) -> subprocess.CompletedProcess:
+    """Bound hc calls and keep potentially sensitive argv out of timeout errors."""
+    try:
+        return subprocess.run(["hc", *args], capture_output=True, text=True, check=False, timeout=2)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"hc {args[0]} timed out") from exc
+
+
 def hc(*args: str, strict: bool = True) -> dict:
     """Run an hc command and return its JSON answer ({} when it printed nothing)."""
-    res = subprocess.run(["hc", args[0], "--json", *args[1:]], capture_output=True, text=True, check=False)
+    res = hc_call(args[0], "--json", *args[1:])
     if strict and res.returncode != 0:
         # hc may echo argv, environment assignments and prompt contents in either stream.
         reason = "still starting" if "still starting" in (res.stderr or res.stdout) else f"exit {res.returncode}"
@@ -654,16 +663,24 @@ def hc(*args: str, strict: bool = True) -> dict:
         return {"raw": out}
 
 
-def get(term: str, include_dead: bool = False) -> dict | None:
+def get(term: str, include_dead: bool = False, *, required: bool = False) -> dict | None:
     """The terminal as `hc get` describes it, optionally including an exited terminal."""
-    res = subprocess.run(["hc", "get", term, "--json"], capture_output=True, text=True, check=False)
-    if res.returncode != 0 or not res.stdout.strip():
-        return None
+    res = hc_call("get", term, "--json")
     try:
-        info = json.loads(res.stdout)
+        info = json.loads(res.stdout) if not res.returncode else None
+    except ValueError:
+        info = None
+    if required and (not isinstance(info, dict) or not info.get("state")):
+        raise RuntimeError(f"cannot check live dev numbers: hc get failed for {term}")
+    return info if isinstance(info, dict) and (include_dead or info.get("state") == "live") else None
+
+
+def dev_number(labels: dict) -> int | None:
+    value = labels.get("claudex.number")
+    try:
+        return int(value) if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value) else None
     except ValueError:
         return None
-    return info if isinstance(info, dict) and (include_dead or info.get("state") == "live") else None
 
 
 @dataclass
@@ -675,6 +692,10 @@ class DevTerminal:
     launch: str = ""
     instance: str = ""
     fresh: bool = False
+    number: int | None = None
+
+    def display(self) -> str:
+        return f"(Dev #{self.number} · {self.name})" if self.number else self.name
 
     def lookup(self, include_dead: bool = False) -> dict | None:
         term = term_name(self.name)
@@ -694,6 +715,7 @@ class DevTerminal:
             raise RuntimeError(f"{term}: incompatible launch settings, refusing to reuse it")
         self.address = address
         self.instance = labels.get("claudex.instance", "")
+        self.number = dev_number(labels)
         return info
 
 
@@ -712,7 +734,7 @@ def state(info: dict | None) -> str:
 
 def screen(term: str, lines: int = 25) -> str:
     """The last lines of the dev's screen."""
-    res = subprocess.run(["hc", "read", term], capture_output=True, text=True, check=False)
+    res = hc_call("read", term)
     tail = res.stdout.rstrip().splitlines()[-lines:]
     private = re.compile(r"(\b[A-Za-z_][A-Za-z0-9_]*=|--[\w-]*(?:token|secret|password|api[-_]?key)\s+).*", re.I)
     return "\n".join(private.sub(r"\1<redacted>", line) for line in tail)
@@ -768,8 +790,7 @@ def save_log(term: str, path: str | None) -> None:
     """Replace a log only when hc returned a usable history and the private write succeeded."""
     if not path:
         return
-    res = subprocess.run(["hc", "read", term, "--lines", str(HISTORY_LINES)], capture_output=True, text=True,
-                         check=False)
+    res = hc_call("read", term, "--lines", str(HISTORY_LINES))
     if res.returncode or not res.stdout:
         raise RuntimeError(f"hc read failed for {term}, log unchanged")
     with output_file(path) as (parent, name, _):
@@ -838,7 +859,7 @@ def stuck(dev: DevTerminal, st: str, log_path: str) -> int:
     save_log(term, log_path)
     what = "blocked (asking something)" if st == "blocked" else "in error"
     log.error("%s is %s. Its screen:\n%s\nAnswer with: claudex-dev reply %s <text> | --keys KEY...",
-              term, what, screen(term), dev.name)
+              dev.display(), what, screen(term), dev.name)
     return 3
 
 
@@ -958,7 +979,7 @@ def feed_exec(engine: str, argv: list[str]) -> None:
     os.execvp(argv[0], argv)
 
 
-def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance: str = "") -> list[str]:
+def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance: str = "", number: int = 1) -> list[str]:
     """The `hc run` arguments that start the dev."""
     argv = build_argv(spec)
     if spec.engine == "codex":
@@ -976,7 +997,8 @@ def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance:
     # Compare the effective launch (including account, mode and wrapper) without putting its values on labels.
     launch_id = hashlib.sha256(json.dumps([cwd, spec.mode, mode, argv]).encode()).hexdigest()
     return ["run", "--bg", "--no-parent", "--name", term_name(name), *labels_for(spec, task or name, root),
-            "--label", f"claudex.slug={name}", "--label", f"claudex.launch={launch_id}",
+            "--label", f"claudex.slug={name}", "--label", f"claudex.number={number}",
+            "--label", f"claudex.launch={launch_id}",
             *(["--label", f"claudex.instance={instance}"] if instance else []), "--cwd", cwd, "--", *launch, *argv]
 
 
@@ -1078,40 +1100,123 @@ def label_project(root: str) -> None:
         pass
 
 
-def start(name: str, cwd: str, task: str = "", effort: str | None = None, model: str | None = None,
-          engine: str = "", mode: str = "", dry_run: bool = False, account: str | None = None) -> DevTerminal | str:
-    """Return a verified terminal, or a redacted command preview for --dry-run."""
-    term = term_name(name)
-    cwd = str(Path(cwd).resolve())
-    root = project_root(cwd)
-    spec = resolve_spec(root, engine, model, effort, mode, account, cwd=cwd)
-    instance = "" if dry_run else secrets.token_hex(16)
-    args = run_args(name, cwd, spec, task, root, instance)
-    if dry_run:
-        return preview(args)
+@contextmanager
+def number_lock(root: str):
+    """Serialize discovery through publication, independently of the ticket writer lock."""
+    meta = Path(root) / ".claudex"
+    meta.mkdir(exist_ok=True)
+    directory = os.open(meta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        # On macOS simultaneous O_CREAT | O_NOFOLLOW opens can return ENOENT to the loser.
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open("dev-number.lock", flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        except FileExistsError:
+            fd = os.open("dev-number.lock", flags, dir_fd=directory)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("dev-number.lock is not a regular file")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def ticket(root: str, *args: str) -> str:
+    """Automatic ticket changes must not select the lead's project."""
+    cli = Path(__file__).resolve().with_name("claudex-ticket")
+    return subprocess.run(["python3", str(cli), *args, "--root", root],
+                          env={**os.environ, "HC_TERMINAL_ID": ""},
+                          capture_output=True, text=True, check=True, timeout=5).stdout
+
+
+def open_tickets(dev: DevTerminal) -> list[dict]:
+    try:
+        items = json.loads(ticket(dev.root, "list", "--json"))
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
+        log.warning("cannot list tickets for %s: %s", dev.display(), exc)
+        return []
+    if not isinstance(items, list):
+        return []
+    return [t for t in items if isinstance(t, dict) and t.get("dev") == dev.name]
+
+
+def choose_number(dev: DevTerminal) -> int:
+    """Only live peers reserve numbers. Same-slug history is a preference."""
+    used = {dev_number(t["labels"]) for t in list_devs()
+            if t["labels"].get("claudex.project") == dev.root and t.get("address") != dev.address}
+    if dev.number and dev.number not in used:
+        return dev.number
+    if (Path(dev.root) / ".claudex/tickets.json").exists():
+        for item in open_tickets(dev):
+            previous = item.get("dev_number")
+            if type(previous) is int and previous > 0 and previous not in used:
+                return previous
+    number = 1
+    while number in used:
+        number += 1
+    return number
+
+
+def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec) -> tuple[DevTerminal, dict]:
+    """Called under number_lock. Verify the launch before publishing its number on tickets."""
     dev = DevTerminal(name, root)
     old = dev.lookup(include_dead=True)
+    number = choose_number(dev)
+    instance = secrets.token_hex(16)
+    args = run_args(name, cwd, spec, task, root, instance, number)
     launch = next(a.partition("=")[2] for a in args if a.startswith("claudex.launch="))
     if old and old.get("state") == "live":
         if (old["labels"].get("claudex.engine") != spec.engine or old["labels"].get("claudex.launch") != launch
                 or old.get("cwd") != cwd):
-            raise RuntimeError(f"{term}: incompatible launch settings, refusing to reuse it")
+            raise RuntimeError(f"{dev.display()}: incompatible launch settings, refusing to reuse it")
         dev.launch = launch
-        label_project(root)
+        if dev.number != number:
+            if hc_call("label", dev.address, f"claudex.number={number}").returncode:
+                raise RuntimeError(f"hc label failed for {dev.address}")
+            dev.number = number
+        info = old
+    else:
+        if spec.engine not in FULL_ENGINES and not spec.installed:
+            raise EngineMismatch(f"claudex-dev: engine {spec.engine} is not installed. Check claudex-dev engines.")
+        if old:
+            hc("rm", dev.address)
+        # A concurrent creator could acquire the name between lookup and run.
+        dev = DevTerminal(name, root, launch=launch, instance=instance, fresh=True)
+        hc(*args)
+        info = dev.lookup()
+        if info is None:
+            raise StartupGone(f"{term_name(name)} exited at startup")
+        if dev.number != number:
+            raise RuntimeError(f"{term_name(name)}: dev number mismatch after launch")
+    if (Path(root) / ".claudex/tickets.json").exists():
+        try:
+            ticket(root, "_dev-number", f"--dev={name}", str(number))
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("cannot number tickets for %s: %s", dev.display(), exc)
+    return dev, info
+
+
+def start(name: str, cwd: str, task: str = "", effort: str | None = None, model: str | None = None,
+          engine: str = "", mode: str = "", dry_run: bool = False, account: str | None = None) -> DevTerminal | str:
+    """Return a verified terminal, or a redacted command preview for --dry-run."""
+    cwd = str(Path(cwd).resolve())
+    root = project_root(cwd)
+    spec = resolve_spec(root, engine, model, effort, mode, account, cwd=cwd)
+    if dry_run:
+        return preview(run_args(name, cwd, spec, task, root))
+    with number_lock(root):
+        dev, info = launch_dev(name, cwd, task, root, spec)
+    label_project(root)
+    term = dev.display()
+    if not dev.fresh:
         log.info("%s already live: reused", term)
         return dev
-    if spec.engine not in FULL_ENGINES and not spec.installed:
-        raise EngineMismatch(f"claudex-dev: engine {spec.engine} is not installed. Check claudex-dev engines.")
-    if old:
-        hc("rm", dev.address)
-    # A concurrent creator could acquire the name between lookup and run.
-    dev = DevTerminal(name, root, launch=launch, instance=instance, fresh=True)
-    hc(*args)
-    label_project(root)
     answered: set[str] = set()
     deadline = time.monotonic() + READY_S
     while time.monotonic() < deadline:
-        info = dev.lookup()
         st = state(info)
         if st in IDLE:
             log.info("%s (%s) ready in %s", term, spec.engine, cwd)
@@ -1129,11 +1234,11 @@ def start(name: str, cwd: str, task: str = "", effort: str | None = None, model:
                     hc("keys", dev.address, *dialog[1])
                     answered.add(dialog[0])
                     log.info("%s: answered Claude Code's %s dialog (%s)", term, dialog[0], " ".join(dialog[1]))
-                time.sleep(1)
-                continue
+                st = "starting"
         if st in STUCK:
             raise StartupBlocked(f"{term} is {st} at startup:\n{screen(dev.address)}")
         time.sleep(1)
+        info = dev.lookup()
     raise TimeoutError(f"{term} not ready after {READY_S}s:\n{screen(dev.address)}")
 
 
@@ -1150,7 +1255,7 @@ def await_turn(dev: DevTerminal, turn0: int | None, timeout: float, log_path: st
         info = dev.lookup()
         st = state(info)
         if st == "gone":
-            log.error("%s exited during the turn", term)
+            log.error("%s exited during the turn", dev.display())
             return 4
         if st in STUCK:
             return stuck(dev, st, log_path)
@@ -1160,12 +1265,12 @@ def await_turn(dev: DevTerminal, turn0: int | None, timeout: float, log_path: st
         if time.monotonic() - began > timeout:
             save_log(term, log_path)
             if st == "starting":
-                log.error("%s has reported no agent status after %ss", term, timeout)
+                log.error("%s has reported no agent status after %ss", dev.display(), timeout)
             else:
-                log.error("%s still working after %ss", term, timeout)
+                log.error("%s still working after %ss", dev.display(), timeout)
             return 2
     save_log(term, log_path)
-    log.info("%s finished in %ds", term, time.monotonic() - began)
+    log.info("%s finished in %ds", dev.display(), time.monotonic() - began)
     return 0
 
 
@@ -1185,44 +1290,29 @@ def paused_ticket(name: str, info: dict, cwd: str) -> str | None:
 
 def review_tickets(dev: DevTerminal) -> None:
     """Hand a finished run back to the lead without changing the run's exit code."""
-    def ticket(*args: str) -> str:
-        cli = Path(__file__).resolve().with_name("claudex-ticket")
-        # A late review from an older run must not steal the panel back.
-        return subprocess.run(["python3", str(cli), *args, "--root", dev.root],
-                              env={**os.environ, "HC_TERMINAL_ID": ""},
-                              capture_output=True, text=True, check=True, timeout=5).stdout
-
-    try:
-        tickets = json.loads(ticket("list", "--json"))
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
-        log.warning("cannot list tickets for %s: %s", dev.name, exc)
-        return
-    if not isinstance(tickets, list):
-        return
-    for item in tickets:
-        if not isinstance(item, dict) or item.get("dev") != dev.name or item.get("status") != "doing":
+    for item in open_tickets(dev):
+        if item.get("status") != "doing":
             continue
         ticket_id = item.get("id")
         if not isinstance(ticket_id, str) or not re.fullmatch(r"T-\d+", ticket_id):
             continue
         try:
-            ticket("set", ticket_id, "--status", "review")
+            ticket(dev.root, "set", ticket_id, "--status", "review")
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             log.warning("cannot move %s to review: %s", ticket_id, exc)
 
 
-def check_expect(name: str, expect: str, info: dict | None = None, cwd: str = "") -> int:
+def check_expect(dev: DevTerminal, expect: str, info: dict, cwd: str = "") -> int:
     """After a completed turn, distinguish a paused ticket from a missing report."""
     if not expect:
         return 0
     with output_file(expect) as (_, _, report):
         if report:
             return 0
-    if info is not None and (ticket_id := paused_ticket(name, info, cwd)):
-        print(f"claudex-dev: {name} paused by the user ({ticket_id}); the dev is kept", file=sys.stderr)
+    if ticket_id := paused_ticket(dev.name, info, cwd):
+        print(f"claudex-dev: {dev.display()} paused by the user ({ticket_id}); the dev is kept", file=sys.stderr)
         return 5
-    term = (info or {}).get("address")
-    log.error("%s ended without writing %s:\n%s", term, expect, screen(term, 12) if term else "")
+    log.error("%s ended without writing %s:\n%s", dev.display(), expect, screen(dev.address, 12))
     return 1
 
 
@@ -1239,7 +1329,7 @@ def ask(name: str, prompt_file: str, expect: str = "", log_path: str = "", timeo
         validate_outputs(prompt_file, expect, log_path)
         return stuck(dev, state(info), log_path)
     if state(info) not in IDLE:
-        log.error("%s is %s: wait for it first", term, state(info))
+        log.error("%s is %s: wait for it first", dev.display(), state(info))
         return 1
     prompt = Path(prompt_file).resolve()
     if not prompt.is_file() or not prompt.read_text(encoding="utf-8").strip():
@@ -1254,7 +1344,7 @@ def ask(name: str, prompt_file: str, expect: str = "", log_path: str = "", timeo
     def finish():
         try:
             code = await_turn(dev, info.get("turn") or 0, timeout, log_path)
-            return code or check_expect(name, expect, info, cwd)
+            return code or check_expect(dev, expect, info, cwd)
         finally:
             if run_dev is not None:
                 review_tickets(run_dev)
@@ -1276,9 +1366,9 @@ def wait(name: str, expect: str = "", log_path: str = "", timeout: float = 3600)
         return stuck(dev, st, log_path)
     if st in IDLE:
         save_log(term, log_path)
-        return check_expect(name, expect, info)
+        return check_expect(dev, expect, info)
     code = await_turn(dev, None, timeout, log_path)
-    return code or check_expect(name, expect, info)
+    return code or check_expect(dev, expect, info)
 
 
 def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = None,  # pylint: disable=too-many-arguments
@@ -1292,7 +1382,7 @@ def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = No
         log.error("%s is not running", term)
         return 4
     if st not in IDLE | STUCK:
-        log.error("%s is %s: wait for it first (claudex-dev wait %s)", term, st, name)
+        log.error("%s is %s: wait for it first (claudex-dev wait %s)", dev.display(), st, name)
         return 1
     if file:
         path = Path(file).resolve()
@@ -1313,7 +1403,7 @@ def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = No
 
     def finish():
         code = await_turn(dev, info.get("turn") or 0, timeout, log_path)
-        return code or check_expect(name, expect, info)
+        return code or check_expect(dev, expect, info)
 
     return dispatch_turn(expect, send, finish)
 
@@ -1334,28 +1424,32 @@ def stop(name: str, log_path: str = "", *, finished: DevTerminal | None = None) 
 
 def list_devs() -> list[dict]:
     """Live dev terminals (`hc ls` has no labels: each cx-* terminal is read with `hc get`)."""
-    res = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, check=False)
-    try:
-        terms = json.loads(res.stdout or "{}").get("terminals", [])
-    except (ValueError, AttributeError):
-        return []
+    result = hc("ls")
+    terms = result.get("terminals") if isinstance(result, dict) else None
+    if not isinstance(terms, list) or not all(isinstance(t, dict) for t in terms):
+        raise RuntimeError("cannot check live dev numbers: invalid hc ls response")
     devs = []
     for t in terms:
-        info = get(t.get("name") or t.get("address", "")) if t.get("name", "").startswith(PREFIX) else None
-        if info and (info.get("labels") or {}).get("claudex.role") == "dev":
+        name = t.get("name")
+        if not isinstance(name, str) or not name.startswith(PREFIX):
+            continue
+        info = get(name, required=True)
+        if info and isinstance(info.get("labels"), dict) and info["labels"].get("claudex.role") == "dev":
             devs.append(info)
     return devs
 
 
 def ls_lines(devs: list[dict], here: str, show_all: bool) -> list[str]:
-    """`ls` rows: name, address, state, engine, task, cwd (tab-separated)."""
+    """`ls` rows: name, address, state, engine, task, cwd, number (tab-separated)."""
     rows = []
     for t in devs:
         labels = t.get("labels") or {}
         if not show_all and labels.get("claudex.project", here) != here:
             continue
+        number = dev_number(labels)
+        display = f"Dev #{number}" if number else "-"
         rows.append(f"{t.get('name')}\t{t.get('address')}\t{state(t)}\t{labels.get('claudex.engine') or '-'}"
-                    f"\t{labels.get('claudex.task', '')}\t{t.get('cwd', '')}")
+                    f"\t{labels.get('claudex.task', '')}\t{t.get('cwd', '')}\t{display}")
     return rows
 
 

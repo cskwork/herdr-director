@@ -358,6 +358,7 @@ A herdr-core terminal **without a pane**, name `cx-<slug>` (≤ 32 chars of `[a-
 | `claudex.engine` | the selected engine key, including basic engines |
 | `claudex.task` | `--task`, else the first Markdown heading (`#` through `######`) for `run`, else the slug. Separate `start` needs `--task` for a title |
 | `claudex.slug` | full original dev slug, before normalization or truncation |
+| `claudex.number` | positive decimal integer N, displayed as Dev #N within the project |
 | `claudex.launch` | SHA-256 of the resolved working directory, mode, feed setting and effective engine command including the account |
 | `claudex.instance` | unique random value per launch |
 | `claudex.lead` | the lead's hc terminal id (`$HC_TERMINAL_ID`), may be absent |
@@ -369,6 +370,14 @@ collisions and incomplete identity labels, including old devs without a slug. Ad
 kill and removal by the verified hc address. Check the instance on subsequent lookups. Reuse requires the same
 engine, working directory and launch settings.
 
+- `start` and `run` reserve the lowest positive number unused by another live dev in the same
+  `claudex.project`. Prefer the same slug's previous number if free, first from its terminal, then
+  from its open tickets. Stopping a dev frees its number. Launches share an exclusive lock on
+  `.claudex/dev-number.lock` in the main checkout through publication of the label. A dry run
+  previews `claudex.number=1` without contacting hc or reserving a number.
+- `claudex-dev ls` lists live devs of this project (`--all` includes other projects). Each row has
+  tab-separated terminal name, address, state, engine, task, cwd and number (`Dev #N`, or `-`
+  for an older terminal without a number).
 - `ask` accepts only idle or done devs. A busy or starting dev receives no input and keeps its report.
   For every engine, `hc send` submits a single line pointing to the brief with Enter. Herdr reports state
   via OSC 7501. Without a status the terminal stays starting, startup times out after 90 seconds and
@@ -460,7 +469,7 @@ current folder). Outside Git, that folder is the root.
 
 - `add TITLE` prints the new ID. `list` hides backlog, done and canceled tickets. `list --json` includes backlog tickets.
   `--all` includes every status in both formats. `show ID --json` returns one ticket.
-  `set ID` updates fields (`--dev none` clears the slug). `done ID`
+  `set ID` updates fields (`--dev none` clears the slug and number). `done ID`
   sets status to `done`. `learned` prints `.claudex/learned.md`, where the view records user reassignments.
 - `add` and `set` accept `--estimate N` (AI dev minutes, integer ≥ 1) or `--estimate none` to clear it.
   `--comment TEXT` appends a comment, even by itself on `set`. Creating or moving a ticket into `blocked`
@@ -499,6 +508,11 @@ current folder). Outside Git, that folder is the root.
 - File format `{"version": 1, "next": 1, "tickets": []}`. Each ticket has `id` (`T-<next>`, then increment),
   `title`, `detail`, `assignee` (`lead` by default, `dev` or `user`), `status` (board order `backlog`, `todo` by default,
   `doing`, `blocked`, `review`, `done`, `canceled`), `dev` (slug or null), `created_at`, `updated_at` and `history`.
+- Optional `dev_number` stores a positive integer. On launch or reuse, update it on all open tickets
+  with that exact slug, preserving history, timestamps and notifications. Closed tickets keep their number.
+  `set --dev SLUG` takes the number from the matching live dev of this project when available.
+  Keep the number after stop and clear it on reassignment if the new dev has no number.
+  Text `list` and `show` display `(Dev #2 · slug)` when numbered and `(dev: slug)` otherwise.
 - Optional v1 fields include `estimate_min`, `progress` (integer 0–100) and `progress_at` (last progress timestamp).
   They default to null except `created_by` (default `lead`) and `comments` (default empty list). Comments are
   `{at, by, text}` oldest first, with a UTC timestamp, author (`user`, `lead` or `dev`) and 1–4000 trimmed characters.
@@ -535,7 +549,7 @@ current folder). Outside Git, that folder is the root.
   to tell the lead to leave it alone, without interrupting the dev or setting `paused_at`. Only `pause`
   can be delivered while parked. Moving it to `todo` queues `new`, or `now` for Force now.
 - `--json` on `add`, `set`, `comment` and `done` prints
-  `{id, root, changed, notify: {kind, revision} | null, queued, dev, spent_min, waiting_on, blocks}`
+  `{id, root, changed, notify: {kind, revision} | null, queued, dev, dev_number?, spent_min, waiting_on, blocks}`
   (`root` is the resolved project root).
 - **Trust boundary.** A pending `notify_lead` in `tickets.json` is never enough: the file travels with the
   project (clone, pull, checkout). The mod delivers only events in the user's private queue

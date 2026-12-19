@@ -271,6 +271,42 @@ def add_ticket(data: dict, args: argparse.Namespace) -> tuple[dict, dict | None]
     return ticket, notify(ticket, REASON_KINDS.get(ticket["status"], "new"))
 
 
+def dev_number(value: str) -> int:
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*", value):
+        raise ValueError("expected a positive dev number")
+    return int(value)
+
+
+def live_dev_number(root: str, name: str) -> int | None:
+    """Best-effort lookup before taking the writer lock. Terminal names can collide after truncation."""
+    base = name.strip("-").removeprefix("cx-")
+    term = ("cx-" + base)[:32].rstrip("-")
+    try:
+        result = subprocess.run(["hc", "get", term, "--json"], capture_output=True, timeout=1, check=True)
+        info = json.loads(result.stdout)
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        return None
+    labels = info.get("labels") if isinstance(info, dict) else None
+    if (not isinstance(labels, dict) or info.get("state") != "live" or info.get("name") != term
+            or labels.get("claudex.role") != "dev" or labels.get("claudex.project") != root
+            or labels.get("claudex.slug") != name or not labels.get("claudex.task")):
+        return None
+    try:
+        return dev_number(labels.get("claudex.number"))
+    except ValueError:
+        return None
+
+
+def set_dev_number(ticket: dict, number: int | None) -> bool:
+    """Change only the stored display number, without moving the ticket or notifying the lead."""
+    if number is None:
+        return ticket.pop("dev_number", None) is not None
+    if type(ticket.get("dev_number")) is int and ticket["dev_number"] == number:
+        return False
+    ticket["dev_number"] = number
+    return True
+
+
 def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | None, str | None]:
     """Record actual changes, keeping history and extra fields. Only the user's changes notify the lead.
 
@@ -348,6 +384,9 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
         entry = next(e for e in reversed(ticket["history"]) if e.get("field") == "assignee")
         title = " ".join(ticket["title"].splitlines())
         line = f'- {stamp[:10]} · "{title}": {entry["from"]} → {entry["to"]} (set by the user)\n'
+    if args.cmd == "set" and args.dev is not None:
+        if args.dev_number is not None or "dev" in changes or args.dev == "none":
+            changed |= set_dev_number(ticket, args.dev_number)
     return changed or bool(event), event, line
 
 
@@ -361,7 +400,9 @@ def summary(ticket: dict, index: TicketIndex) -> str:
     title = " ".join(ticket["title"].splitlines())
     priority = "NOW  " if ticket.get("priority") == "now" else ""
     paused = "PAUSED  " if ticket.get("paused_at") else ""
-    dev = f'  (dev: {ticket["dev"]})' if ticket["dev"] else ""
+    number = ticket.get("dev_number")
+    prefix = f"Dev #{number} · " if type(number) is int and number > 0 else "dev: "
+    dev = f'  ({prefix}{ticket["dev"]})' if ticket["dev"] else ""
     details = [f'spent {ticket["spent_min"]}m']
     if ticket.get("estimate_min") is not None:
         details.insert(0, f'est {ticket["estimate_min"]}m')
@@ -495,6 +536,14 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     where = f"{root}/.claudex/tickets.json"
     data = parse_tickets(meta.read("tickets.json"), where)
     check_ids(data, where)
+    if args.cmd == "_dev-number":
+        changed = False
+        for item in data["tickets"]:
+            if item.get("dev") == args.dev and item.get("status") not in CLOSED:
+                changed |= set_dev_number(item, args.number)
+        if changed:
+            meta.write("tickets.json", dump(data))
+        return 0
     if args.cmd == "progress":
         return progress(meta, data, args)
     queue = Queue(args.queue) if getattr(args, "queue", None) else None
@@ -553,7 +602,8 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
 def result(root: str, data: dict, ticket: dict, changed: bool, event: dict | None, queue: Queue | None) -> dict:
     index = TicketIndex(data["tickets"], now())
     return {"id": ticket["id"], "root": root, "changed": changed, "notify": event,
-            "queued": bool(event and queue), "dev": ticket.get("dev"), **index.computed(ticket)}
+            "queued": bool(event and queue), "dev": ticket.get("dev"),
+            **({"dev_number": ticket["dev_number"]} if "dev_number" in ticket else {}), **index.computed(ticket)}
 
 
 def next_event(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
@@ -700,9 +750,12 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--root", type=Path, default=Path.cwd(), metavar="DIR")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for cmd in ("add", "list", "show", "set", "done", "comment", "progress", "stats",
-                "learned", "board", "next", "enqueue", "ack"):
+                "learned", "board", "next", "enqueue", "ack", "_dev-number"):
         p = sub.add_parser(cmd)
         p.add_argument("--root", type=Path, default=argparse.SUPPRESS, metavar="DIR")
+        if cmd == "_dev-number":
+            p.add_argument("--dev", required=True)
+            p.add_argument("number", type=dev_number)
         if cmd in ("show", "set", "done", "comment", "enqueue", "ack"):
             p.add_argument("id", metavar="ID")
         if cmd in ("add", "set"):
@@ -788,12 +841,16 @@ def main(argv: list[str]) -> int:
             text = meta.read("learned.md") if meta else None
             sys.stdout.write(text or "")
             return 0
-        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack"):
+        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack", "_dev-number"):
             if meta is None:  # nothing to change: every ticket is unknown
+                if args.cmd == "_dev-number":
+                    return 0
                 if args.cmd == "progress" and args.id is None:
                     raise ValueError(f"no doing tickets for dev {args.dev}")
                 log.error("unknown ticket: %s", args.id)
                 return 3
+            if args.cmd == "set" and args.dev is not None:
+                args.dev_number = None if args.dev == "none" else live_dev_number(root, args.dev)
             # One lock for every writer (the lead's CLI and the view, which calls this CLI too).
             meta.lock()
             code = write_command(meta, root, args)

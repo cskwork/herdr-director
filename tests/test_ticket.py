@@ -15,8 +15,18 @@ STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 
 
 @pytest.fixture(autouse=True)
-def isolate_terminal(monkeypatch):
+def isolate_terminal(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
+    monkeypatch.delenv("HC_INFO", raising=False)
+    tools = tmp_path_factory.mktemp("fake-hc")
+    hc = tools / "hc"
+    hc.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\n'
+                  'if [ "$1" = get ]; then echo "$HC_INFO"; exit 0; fi\necho noise\nexit 1\n')
+    hc.chmod(0o700)
+    log = tools / "labels"
+    monkeypatch.setenv("LOG", str(log))
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    return log
 
 
 def ticket(cwd, *args, exit_code=0):
@@ -76,6 +86,55 @@ def test_list_show_and_done(tmp_path):
     assert json.loads(ticket(tmp_path, "list", "--json", "--all")) == [done, todo]
     assert ticket(tmp_path, "list") == "T-2  todo    user  Decide  spent 0m\n"
     assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ") + "T-2  todo    user  Decide  spent 0m\n"
+
+
+def test_set_dev_number_from_live_terminal(tmp_path, monkeypatch, isolate_terminal):
+    name = "long-dev-" + "x" * 30
+    term = ("cx-" + name)[:32]
+    labels = {"claudex.project": str(tmp_path.resolve()), "claudex.slug": name, "claudex.role": "dev",
+              "claudex.task": "Job", "claudex.number": "2"}
+    info = {"name": term, "state": "live", "labels": labels}
+    ticket(tmp_path, "add", "Job")
+    monkeypatch.setenv("HC_INFO", json.dumps(info))
+    result = json.loads(ticket(tmp_path, "set", "T-1", "--dev", name, "--json"))
+    assert isolate_terminal.read_text().splitlines() == ["get", term, "--json"]
+    assert result["dev_number"] == 2 and result["changed"] and not result["notify"]
+    for cmd in (["list"], ["show", "T-1"]):
+        assert f"(Dev #2 · {name})" in ticket(tmp_path, *cmd)
+    assert json.loads(ticket(tmp_path, "board"))["tickets"][0]["dev_number"] == 2
+    assert not json.loads(ticket(tmp_path, "set", "T-1", "--dev", name, "--json"))["changed"]
+    labels["claudex.number"] = "3"
+    monkeypatch.setenv("HC_INFO", json.dumps(info))
+    assert json.loads(ticket(tmp_path, "set", "T-1", "--dev", name, "--json"))["changed"]
+    monkeypatch.setenv("HC_INFO", "")
+    ticket(tmp_path, "set", "T-1", "--dev", name)
+    ticket(tmp_path, "done", "T-1")
+    saved = json.loads((tmp_path / FILE).read_text())["tickets"][0]
+    assert saved["dev_number"] == 3 and [e["field"] for e in saved["history"]] == ["dev", "status"]
+    assert f"(Dev #3 · {name})" in ticket(tmp_path, "list", "--all")
+    ticket(tmp_path, "set", "T-1", "--dev", "none")
+    saved = json.loads((tmp_path / FILE).read_text())["tickets"][0]
+    assert saved["dev"] is None and saved.get("dev_number") is None
+
+
+@pytest.mark.parametrize("bad", [{"state": "exited"}, {"name": "cx-other"}, {"claudex.project": "/other"},
+                                  {"claudex.role": "lead"}, {"claudex.slug": "other"}, {"claudex.number": "0"},
+                                  {"claudex.number": "x"}, {"claudex.number": True}, None])
+def test_reassignment_never_inherits_a_wrong_number(tmp_path, monkeypatch, bad):
+    ticket(tmp_path, "add", "Job", "--dev", "before")
+    data = json.loads((tmp_path / FILE).read_text())
+    data["tickets"][0]["dev_number"] = 4
+    (tmp_path / FILE).write_text(json.dumps(data))
+    labels = {"claudex.project": str(tmp_path.resolve()), "claudex.slug": "after", "claudex.role": "dev",
+              "claudex.task": "Job", "claudex.number": "2"}
+    info = {"name": "cx-after", "state": "live", "labels": labels}
+    if bad:
+        (info if "state" in bad or "name" in bad else labels).update(bad)
+    monkeypatch.setenv("HC_INFO", json.dumps(info) if bad else "invalid")
+    ticket(tmp_path, "set", "T-1", "--dev", "after")
+    saved = json.loads((tmp_path / FILE).read_text())["tickets"][0]
+    assert saved["dev"] == "after" and saved.get("dev_number") is None
+    assert "(dev: after)" in ticket(tmp_path, "list")
 
 
 def test_dependencies_follow_status_across_ticket_outputs(tmp_path):
@@ -522,18 +581,12 @@ def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path):
     assert path.read_text() == before and not (work / FILE).exists()
 
 
-def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypatch):
+def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypatch, isolate_terminal):
     repo, work = tmp_path / "main checkout", tmp_path / "linked"
     git("init", "-q", repo)
     git("-C", repo, "commit", "-qm", "base", "--allow-empty")
     git("-C", repo, "worktree", "add", "-q", "--detach", work)
-    hc = tmp_path / "hc"
-    hc.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\n'
-                  'if [ "$1" = get ]; then echo "$HC_INFO"; exit 0; fi\necho noise\nexit 1\n')
-    hc.chmod(0o700)
-    log = tmp_path / "labels"
-    monkeypatch.setenv("LOG", str(log))
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    log = isolate_terminal
     ticket(repo, "add", "No terminal")
     monkeypatch.setenv("HC_TERMINAL_ID", "t7")
     monkeypatch.setenv("HC_INFO", '{"labels":{"claudex.marker":"claudex-lead-1"}}')

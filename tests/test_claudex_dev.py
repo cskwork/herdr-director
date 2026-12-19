@@ -6,7 +6,9 @@ import shlex
 import subprocess
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Event
 
 import pytest
 
@@ -572,6 +574,7 @@ def test_start_dry_run_prints_command(settings, monkeypatch, capsys):
     out = shlex.split(capsys.readouterr().out)
     assert out[:7] == ["hc", "run", "--bg", "--no-parent", "--name", "cx-fix", "--label"]
     assert "claudex.engine=claude" in out and "claudex.lead=t3" in out and "claudex.task=T" in out
+    assert "claudex.number=1" in out and not Path(settings.root, ".claudex").exists()
     assert _dev_argv(out, "claude")[:5] == ["env", "-u", "CLAUDE_CONFIG_DIR", "claude", "--dangerously-skip-permissions"]
 
 
@@ -616,6 +619,7 @@ class FakeHC:
         self.labels = {}
         self.address = "t9"
         self.live = True
+        self.peers = {}
         self.fail_read = False
         self.calls = []
         self.fail_send = []  # stderr texts of failing sends, consumed in order
@@ -644,9 +648,14 @@ class FakeHC:
         assert argv[0] == "hc", argv
         self.calls.append(argv)
         out, code, err = "", 0, ""
-        if argv[1] == "get":
-            info = self.info()
+        if argv[1] == "ls":
+            out = json.dumps({"terminals": [{"name": name} for name in self.peers]})
+        elif argv[1] == "get":
+            info = self.peers[argv[2]] if argv[2] in self.peers else self.info()
             out, code = (json.dumps(info), 0) if info else ("", 3)
+        elif argv[1] == "label" and self.address in argv:
+            key, value = argv[-1].split("=", 1)
+            self.labels[key] = value
         elif argv[1] == "run":
             self.launched(argv)
         elif argv[1] == "read":
@@ -753,7 +762,7 @@ def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, cap
         monkeypatch.chdir(work)
         hc.launched(cd.run_args(name, str(work), _spec("codex"), "Task", str(repo)))
     assert cd.main(args) == 5
-    assert capsys.readouterr().err == f"claudex-dev: {name} paused by the user (T-7); the dev is kept\n"
+    assert capsys.readouterr().err == f"claudex-dev: (Dev #1 · {name}) paused by the user (T-7); the dev is kept\n"
     assert not hc.states and not hc.sent("kill") and not hc.sent("rm") and not hc.sent("read")
 
 
@@ -912,6 +921,7 @@ def test_reply_cli_needs_exactly_one_input(fake):
 @pytest.fixture
 def started(settings, fake, monkeypatch):
     """start() with project_root pinned and hc faked."""
+    Path(settings.root).mkdir(parents=True)
     monkeypatch.setattr(cd, "project_root", lambda cwd: settings.root)
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
     return fake
@@ -976,6 +986,104 @@ def test_start_reuses_live_dev(started, settings, tmp_path):
     hc = started([("idle", 0)])
     hc.launched(cd.run_args("fix", str(tmp_path), _spec("claude"), "Task", settings.root))
     assert not cd.start("fix", str(tmp_path), engine="claude").fresh
+    assert not hc.sent("run")
+
+
+def peer(root, number, *, state="live", role="dev"):
+    return {"address": f"t{number}", "state": state,
+            "labels": {"claudex.project": str(root), "claudex.role": role, "claudex.number": str(number)}}
+
+
+def test_number_uses_lowest_free_live_slot(started, settings):
+    hc = started([None, ("idle", 0)])
+    hc.peers = {"cx-first": peer(settings.root, 1), "cx-third": peer(settings.root, 3),
+                "cx-foreign": peer("/other", 2), "cx-lead": peer(settings.root, 2, role="lead"),
+                "cx-old": peer(settings.root, 2, state="exited"), "cx-invalid": peer(settings.root, "2.0")}
+    assert cd.start("next", settings.root).number == 2
+    assert "claudex.number=2" in hc.sent("run")[0]
+    cd.stop("next")
+    hc.states = [None, ("idle", 0)]
+    assert cd.start("another", settings.root).number == 2
+
+
+@pytest.mark.parametrize("old,occupied,expected", [("7", [], 7), ("7", [7], 4), (None, [], 4),
+                                                  ("-1", [4], 1), ("4", [1, 4], 2)])
+def test_restart_prefers_old_then_open_ticket_number(fake, settings, tmp_path, old, occupied, expected):
+    hc = fake([("idle", 0), ("idle", 0)])
+    hc.live = False
+    hc.labels["claudex.number"] = old
+    hc.peers = {f"cx-peer{n}": peer(tmp_path, n) for n in occupied}
+    store = tmp_path / ".claudex/tickets.json"
+    store.parent.mkdir()
+    tickets = [{"id": f"T-{i}", "dev": name, "status": status, "dev_number": n, "updated_at": "old",
+                "notify_rev": 4, "notify_lead": "pause", "history": [], "extra": "keep"}
+               for i, (name, status, n) in enumerate([("x", "done", 8), ("x", "canceled", 6),
+                                                       ("xx", "doing", 5), ("x", "blocked", True),
+                                                       ("x", "backlog", 4), ("x", "doing", 0)], 1)]
+    store.write_text(json.dumps({"version": 1, "next": 7, "tickets": tickets}))
+    assert cd.start("x", str(tmp_path)).number == expected
+    assert hc.sent("rm")[0][-1] == "t9"
+    assert json.loads(store.read_text())["tickets"] == tickets[:3] + [
+        dict(t, dev_number=expected) for t in tickets[3:]]
+    cd.stop("x")
+    assert json.loads(store.read_text())["tickets"][-1]["dev_number"] == expected
+
+
+@pytest.mark.parametrize("existing,expected", [("5", 5), (None, 2), ("1", 2)])
+def test_reuse_labels_legacy_dev_and_syncs_tickets(fake, settings, tmp_path, existing, expected):
+    hc = fake([("idle", 0)])
+    hc.labels["claudex.number"] = existing
+    hc.peers["cx-peer"] = peer(tmp_path, 1)
+    store = tmp_path / ".claudex/tickets.json"
+    store.parent.mkdir()
+    store.write_text(json.dumps({"version": 1, "next": 2, "tickets": [
+        {"id": "T-1", "dev": "x", "status": "review", "history": []}]}))
+    dev = cd.start("x", str(tmp_path))
+    assert not dev.fresh and dev.number == expected and not hc.sent("run")
+    assert hc.sent("label") == ([] if existing == "5" else [["hc", "label", "t9", "claudex.number=2"]])
+    assert json.loads(store.read_text())["tickets"][0]["dev_number"] == expected
+
+
+def test_parallel_starts_serialize_discovery_and_launch(started, settings, monkeypatch):
+    hc = started([None])
+    start = Barrier(2)
+    other_scan = Event()
+
+    def dispatch(argv, **kwargs):
+        assert 0 < kwargs["timeout"] <= 2
+        result = hc(argv, **kwargs)
+        if argv[1] == "ls":
+            # Give an unlocked second scan time to take the same empty snapshot.
+            if len(hc.sent("ls")) == 1:
+                other_scan.wait(0.1)
+            else:
+                other_scan.set()
+        if argv[1] == "run":
+            hc.peers[hc.name] = {"name": hc.name, "cwd": hc.cwd, "labels": hc.labels.copy(),
+                                 "state": "live", "status": {"state": "idle"}, "address": "t-" + hc.name}
+        return result
+
+    def launch(name):
+        start.wait(timeout=5)
+        return cd.start(name, settings.root).number
+
+    monkeypatch.setattr(cd.subprocess, "run", dispatch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(launch, ["alpha", "beta"])) == [1, 2]
+    assert [a[1] for a in hc.calls if a[1] in ("ls", "run")] == ["ls", "run", "ls", "run"]
+
+
+def test_unavailable_inventory_prevents_launch(started, settings, monkeypatch):
+    hc = started([None])
+
+    def dispatch(argv, **kwargs):
+        if argv[1] == "ls":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return hc(argv, **kwargs)
+
+    monkeypatch.setattr(cd.subprocess, "run", dispatch)
+    with pytest.raises(RuntimeError, match="hc ls timed out"):
+        cd.start("x", settings.root)
     assert not hc.sent("run")
 
 
@@ -1119,13 +1227,13 @@ def test_start_failures(started, tmp_path):
 
 
 def test_ls_lines_show_engine():
-    """ls rows: name, address, state, engine, task, cwd; other projects hidden unless --all."""
+    """Keep the original columns and append the number, including a fallback for older devs."""
     devs = [{"name": "cx-a", "address": "t1", "status": {"state": "working"}, "cwd": "/r/.wt/a",
              "labels": {"claudex.role": "dev", "claudex.engine": "claude", "claudex.task": "A",
-                        "claudex.project": "/r"}},
+                        "claudex.project": "/r", "claudex.number": "2"}},
             {"name": "cx-b", "address": "t2", "labels": {"claudex.role": "dev", "claudex.project": "/o"}}]
-    assert cd.ls_lines(devs, "/r", False) == ["cx-a\tt1\tworking\tclaude\tA\t/r/.wt/a"]
-    assert cd.ls_lines(devs, "/r", True)[1] == "cx-b\tt2\tstarting\t-\t\t"
+    assert cd.ls_lines(devs, "/r", False) == ["cx-a\tt1\tworking\tclaude\tA\t/r/.wt/a\tDev #2"]
+    assert cd.ls_lines(devs, "/r", True)[1] == "cx-b\tt2\tstarting\t-\t\t\t-"
 
 
 # ---------------------------------------------------------------- accounts
@@ -1327,6 +1435,8 @@ def test_secrets_redacted(started, settings, monkeypatch, capsys, caplog):
     def fail(argv, **kw):
         if argv[1] == "get":
             return subprocess.CompletedProcess(argv, 3, "", "")
+        if argv[1] == "ls":
+            return subprocess.CompletedProcess(argv, 0, '{"terminals":[]}', "")
         assert "FOO=never-print-me" in argv
         return subprocess.CompletedProcess(argv, 1, "", shlex.join(argv))
 
@@ -1366,7 +1476,7 @@ def test_incompatible_live_launch(fake, settings, tmp_path, change):
         spec = _spec("codex", **{change: "safe" if change == "mode" else "/different"})
         hc.launched(cd.run_args("x", str(tmp_path), spec, "Task", str(tmp_path)))
     assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 1
-    assert all(c[1] == "get" for c in hc.calls)
+    assert all(c[1] in ("get", "ls") for c in hc.calls)
 
 
 def test_refuse_foreign_dead_terminal_and_replacement(fake, settings, tmp_path, monkeypatch):
@@ -1457,9 +1567,9 @@ def test_run_moves_only_matching_doing_tickets_to_review(fake, settings, tmp_pat
         monkeypatch.setattr(cd, "send_line", lambda *_: report.write_text("{}"))
     assert cd.main(["run", name, "--cwd", str(work), "--file", _brief(tmp_path), "--expect", str(report)]) == code
     result = json.loads(store.read_text())["tickets"]
-    assert result[1:5] == tickets[1:5]
+    assert result[1:5] == [tickets[1], dict(tickets[2], dev_number=1), dict(tickets[3], dev_number=1), tickets[4]]
     for item in (result[0], result[5]):
-        assert item["status"] == "review"
+        assert item["status"] == "review" and item["dev_number"] == 1
         assert item["history"] == [{"at": item["updated_at"], "by": "lead", "field": "status",
                                     "from": "doing", "to": "review"}]
 
