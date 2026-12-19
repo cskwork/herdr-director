@@ -2,6 +2,46 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.8] - 2026-12-19
+
+- docs: mention the Board width switch in the README (d8b8582)
+- Add a Default / Auto width switch to the Claudex Board (0499331)
+- Retry a timed-out hc send to an idle dev without sending twice (8d9b2dd)
+- docs: describe the multi-agent Dev Team header (1bc91bd)
+- Show every allowed dev agent in the Dev Team header (cc109bc)
+- docs: mention Check for updates and the Board List view in the README (7db4a3c)
+- Add Check for updates beside the version in the bar and Changelog (c618623)
+- Rename restored Board tabs while preserving custom titles (2c9897d)
+- Give Claudex Board fixed-width columns and a per-project List view (47d7c52)
+- docs: describe the reordered bar in the README and RECIPE (7024f2e)
+- Reorder the Claudex bar and show the installed version and Update beside the logo (62f6cf9)
+- docs: rewrite the README for newcomers and align RECIPE and the skill description (dd0077b)
+- Show account model and effort defaults and number live and review dev cards (8f9bc3b)
+- Assign project-local dev numbers and retain them on tickets (3da5ea1)
+- Resolve Claude and Codex account defaults for new sessions and terminal headers (ea80ef8)
+- Open the project Kanban in a reusable Board tab from the Claudex bar (11251ea)
+- Show dev numbers in Tickets and Files worktree tooltips (b2bdf6f)
+- Separate the Tickets list from the full-tab Board and keep cards visible while editing (6671a4c)
+- Compact the Claudex bar, headers, dev cards and Settings (8f20606)
+- Compact the Tickets list, adapt the board to panel width and move actions into the editor (a92815b)
+- Hide internal changes and commit metadata in release notes (17d62cc)
+- Compact the Files panel and keep the selected worktree across Git lookup failures (e2b940e)
+- Add a UI sandbox: an isolated Herdr window with Claudex and a fake project (de1b00b)
+- Keep tests from inheriting the calling terminal's Herdr identity (8fc32b2)
+- Only update the project label on the Claudex lead terminal (756c683)
+- Track ticket dependencies and show waiting work in List and Board (1bddb7b)
+- Show per-agent dev settings beside a compact agent list (0ffca26)
+- Resolve dev settings per engine, add Gemini auto-approval and skip zero-minute ticket samples (c81f5ac)
+- Use the engine tint from Files for ticket dots and cards (7702d2c)
+- Notify the lead of cancellations, blocks and comments and show progress in Devs (b4115fd)
+- Show ticket estimates, time spent, progress and comments in List and Board (5f37cf5)
+- Track ticket estimates, time, progress, comments and blocked or canceled work (43750bd)
+- Choose allowed Herdr dev engines in Settings and distinguish backlog notifications (393a755)
+- Keep Claude and Codex commands independent of the Herdr catalog (f88566f)
+- Support project-approved Herdr agents as dev engines (05cd2c4)
+- Add a filterable Kanban board to Tickets and remember the view per project (c1a9aa9)
+- Park backlog tickets until the user moves them to todo (46b411c)
+
 ## [0.1.7] - 2026-12-19
 
 - Send lead commands and ticket notes as no terminal (de1e558)
