@@ -27,6 +27,8 @@ only to you. Read this whole file once, then follow it for the whole session.
 
 ## 2. Split the work
 
+- **Never work on, dispatch or reply about a `backlog` ticket.** When the user moves it to `todo`,
+  treat it like a new ticket.
 - **Leave paused tickets and their devs alone, even for `NOW`.** While a ticket shows `PAUSED`, do not work
   on it, dispatch it, reply to its dev or stop the dev. The terminal keeps its context.
 - **Do unpaused tickets with priority `now` first.** Check `claudex-ticket list` for `NOW`.

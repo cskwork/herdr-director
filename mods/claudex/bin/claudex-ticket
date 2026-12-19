@@ -19,7 +19,7 @@ from pathlib import Path
 log = logging.getLogger("claudex-ticket")
 
 ASSIGNEES = ("lead", "dev", "user")
-STATUSES = ("todo", "doing", "review", "done")
+STATUSES = ("backlog", "todo", "doing", "review", "done")
 TRACKED = ("assignee", "status", "dev", "priority")
 # Delivery order of the user's notifications, most urgent first.
 KINDS = ("now", "pause", "close", "resume", "reopen", "new")
@@ -182,7 +182,7 @@ def add_ticket(data: dict, args: argparse.Namespace) -> tuple[dict, dict | None]
     if args.by != "user":
         return ticket, None
     ticket["created_by"] = "user"
-    return ticket, notify(ticket, "new")
+    return ticket, None if ticket["status"] == "backlog" else notify(ticket, "new")
 
 
 def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | None, str | None]:
@@ -193,13 +193,20 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
     stamp, by, user = now(), args.by, args.by == "user"
     force = getattr(args, "priority", None) == "now"
     paused = getattr(args, "paused", None)
-    was_done = ticket.get("status") == "done"
+    previous_status = ticket.get("status")
     if user and force:
-        if was_done:
+        if previous_status == "done":
             raise Refused("Only open tickets can be forced now")
+        if previous_status == "backlog" and args.status is None:
+            args.status = "todo"
         paused = "no"  # Force now also resumes the ticket.
-    if user and paused is not None and was_done:
+    if user and paused is not None and previous_status == "done":
         raise Refused("Only open tickets can be paused or resumed")
+    if (args.status or previous_status) == "backlog":
+        if force or paused == "yes":
+            raise Refused("A backlog ticket cannot have priority now or be paused")
+        args.priority = "none"
+        paused = "no"
     if user and getattr(args, "title", None) is not None:
         if not args.title.strip():
             raise Refused("Title is required")
@@ -230,13 +237,17 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
     changed = bool(changes) or pause_changed
     event = None
     if user:
-        if status_to == "done":
+        if status_to == "backlog":
+            event = notify(ticket, "pause")  # Leave it alone without interrupting the dev.
+        elif status_to == "done":
             event = notify(ticket, "close")
-        elif status_to is not None and was_done:
+        elif status_to is not None and previous_status == "done":
             event = notify(ticket, "reopen")
         elif force and (changed or ticket.get("notify_lead") != "now"):
             # Force again after delivery queues another message without a fictitious priority change.
             event = notify(ticket, "now")
+        elif status_to == "todo" and previous_status == "backlog":
+            event = notify(ticket, "new")
         elif pause_changed:
             event = notify(ticket, "pause" if paused == "yes" else "resume")
     if changed or event:
@@ -325,6 +336,7 @@ def read_queue(path: Path) -> list[dict]:
 def matches(event: dict, ticket: dict | None) -> bool:
     """The ticket still waits for exactly this notification."""
     return (ticket is not None and ticket.get("notify_lead") == event.get("kind")
+            and (ticket.get("status") != "backlog" or event.get("kind") == "pause")
             and ticket.get("notify_rev") == event.get("revision"))
 
 
@@ -447,7 +459,8 @@ def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> in
     tickets = data["tickets"]
     if args.cmd == "list":
         if not args.all:
-            tickets = [t for t in tickets if t["status"] != "done"]
+            hidden = ("done",) if args.json else ("backlog", "done")
+            tickets = [t for t in tickets if t["status"] not in hidden]
         tickets = sorted(tickets, key=lambda t: t.get("priority") != "now")
         if args.json:
             print(json.dumps(tickets, ensure_ascii=False))
@@ -492,10 +505,11 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("title" if cmd == "add" else "--title")
             p.add_argument("--detail")
             p.add_argument("--assignee", choices=ASSIGNEES)
-            p.add_argument("--status", choices=STATUSES)
+            p.add_argument("--status", choices=STATUSES, help="backlog parks a ticket until the user moves it to todo")
             p.add_argument("--dev", type=slug, metavar="SLUG" if cmd == "add" else "SLUG|none")
         if cmd == "set":
-            p.add_argument("--priority", choices=("now", "none"))
+            p.add_argument("--priority", choices=("now", "none"),
+                           help="with --by user, now also moves a backlog ticket to todo")
             p.add_argument("--paused", choices=("yes", "no"))
         if cmd in ("add", "set", "done"):
             p.add_argument("--by", choices=("lead", "user"), default="lead",
@@ -514,7 +528,8 @@ def parser() -> argparse.ArgumentParser:
         if cmd == "board":
             p.add_argument("--done", type=int, default=DONE_SHOWN, metavar="N")
         if cmd == "list":
-            p.add_argument("--all", action="store_true", help="include done tickets")
+            p.add_argument("--all", action="store_true",
+                           help="include backlog and done tickets (--json already includes backlog)")
         if cmd == "done":
             p.set_defaults(status="done")
     return ap

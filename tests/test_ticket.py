@@ -73,6 +73,21 @@ def test_list_show_and_done(tmp_path):
     assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ") + "T-2  todo    user  Decide\n"
 
 
+def test_backlog_visible_in_all_and_json(tmp_path):
+    ticket(tmp_path, "add", "Later", "--status", "backlog")
+    ticket(tmp_path, "add", "Finished", "--status", "done")
+    ticket(tmp_path, "add", "First")
+    ticket(tmp_path, "set", "T-3", "--priority", "now")
+    assert ticket(tmp_path, "list") == "T-3  NOW  todo    lead  First\n"
+    assert "T-1  backlog  lead  Later" in ticket(tmp_path, "list", "--all").splitlines()
+    assert ticket(tmp_path, "show", "T-1").startswith("T-1  backlog  lead  Later\n")
+    later, done, first = json.loads((tmp_path / FILE).read_text())["tickets"]
+    assert json.loads(ticket(tmp_path, "list", "--json")) == [first, later]
+    assert json.loads(ticket(tmp_path, "list", "--all", "--json")) == [first, later, done]
+    assert [t["status"] for t in json.loads(ticket(tmp_path, "board", "--done", "0"))["tickets"]] == [
+        "backlog", "todo"]
+
+
 def test_list_puts_now_first_in_file_order(tmp_path):
     ticket(tmp_path, "add", "First")
     ticket(tmp_path, "add", "Urgent", "--status", "doing", "--assignee", "dev")
@@ -387,6 +402,72 @@ def ack(cwd, queue, event):
                              "--revision", str(event["revision"]), "--queue", str(queue)))
 
 
+def test_backlog_add_is_silent_until_promoted(tmp_path):
+    queue = tmp_path / "q.json"
+    added = view(tmp_path, queue, "add", "Later", "--status", "backlog", "--assignee", "dev")
+    assert added["notify"] is None and not added["queued"]
+    saved = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert saved["created_by"] == "user" and saved["history"] == [] and not saved.get("notify_lead")
+    assert pending(tmp_path, queue) is None
+    assert view(tmp_path, queue, "set", "T-1", "--title", "Ready")["notify"] is None
+    promoted = view(tmp_path, queue, "set", "T-1", "--status", "todo")
+    assert promoted["notify"] == {"kind": "new", "revision": 1} and promoted["queued"]
+    event = pending(tmp_path, queue)
+    assert event == {"id": "T-1", "kind": "new", "revision": 1, "title": "Ready", "assignee": "dev",
+                     "outcome": None}
+    assert ack(tmp_path, queue, event) == {"acked": True}
+    assert not view(tmp_path, queue, "set", "T-1", "--status", "todo")["changed"]
+    assert pending(tmp_path, queue) is None
+
+
+def test_parking_replaces_now_and_promotion_replaces_pause(tmp_path):
+    queue = tmp_path / "q.json"
+    ticket(tmp_path, "add", "Job", "--status", "doing", "--dev", "worker")
+    view(tmp_path, queue, "set", "T-1", "--priority", "now")
+    parked = view(tmp_path, queue, "set", "T-1", "--status", "backlog")
+    assert parked["notify"] == {"kind": "pause", "revision": 2} and parked["queued"]
+    stop = pending(tmp_path, queue)
+    assert stop["kind"] == "pause" and stop["outcome"] is None
+    assert not view(tmp_path, queue, "set", "T-1", "--status", "backlog")["changed"]
+    saved = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert saved["priority"] is None and not saved.get("paused_at") and saved["dev"] == "worker"
+    assert saved["history"][-2:] == [
+        {"at": saved["updated_at"], "by": "user", "field": "status", "from": "doing", "to": "backlog"},
+        {"at": saved["updated_at"], "by": "user", "field": "priority", "from": "now", "to": None}]
+    view(tmp_path, queue, "set", "T-1", "--status", "todo")
+    assert ack(tmp_path, queue, stop) == {"acked": False}
+    assert pending(tmp_path, queue)["kind"] == "new"
+
+
+def test_lead_parking_suppresses_queued_work_and_clears_pause(tmp_path):
+    queue = tmp_path / "q.json"
+    view(tmp_path, queue, "add", "Job")
+    ticket(tmp_path, "set", "T-1", "--priority", "now", "--paused", "yes")
+    out = json.loads(ticket(tmp_path, "set", "T-1", "--status", "backlog", "--json"))
+    assert out["notify"] is None and pending(tmp_path, queue) is None
+    saved = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert saved["priority"] is None and saved["paused_at"] is None
+    assert [e["field"] for e in saved["history"][-3:]] == ["status", "priority", "resumed"]
+    assert ticket(tmp_path, "list") == ""
+
+
+def test_only_user_force_now_promotes_backlog(tmp_path):
+    queue = tmp_path / "q.json"
+    ticket(tmp_path, "add", "Later", "--status", "backlog")
+    before = (tmp_path / FILE).read_text()
+    ticket(tmp_path, "set", "T-1", "--priority", "now", exit_code=4)
+    view(tmp_path, queue, "set", "T-1", "--status", "backlog", "--priority", "now", exit_code=4)
+    view(tmp_path, queue, "set", "T-1", "--paused", "yes", exit_code=4)
+    assert (tmp_path / FILE).read_text() == before
+    forced = view(tmp_path, queue, "set", "T-1", "--priority", "now")
+    assert forced["notify"] == {"kind": "now", "revision": 1}
+    assert pending(tmp_path, queue)["kind"] == "now"
+    saved = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert saved["status"] == "todo" and saved["priority"] == "now"
+    assert [(e["by"], e["field"], e["from"], e["to"]) for e in saved["history"]] == [
+        ("user", "status", "backlog", "todo"), ("user", "priority", None, "now")]
+
+
 def test_view_add_is_delivered_once(tmp_path):
     project, queue = tmp_path / "p", tmp_path / "app/data/claudex/ticket-queue.json"
     project.mkdir()
@@ -583,6 +664,10 @@ await saveTicket(root, "T-1", { priority: "now" }, null, { run });
 await idle(10); step("no turn seen");
 lead.turn++; await idle(4); step("turn moved");
 await run("python3", [`${process.env.APP}/mods/claudex/bin/claudex-ticket`, "set", "T-2", "--dev", "worker", "--root", root]);
+await saveTicket(root, "T-2", { status: "backlog" }, null, { run });
+lead.turn++; await idle(4); step("parked");
+await saveTicket(root, "T-2", { status: "todo" }, null, { run });
+lead.turn++; await idle(4); step("promoted");
 await saveTicket(root, "T-2", { paused: true }, devTerminal("worker", root), { run });
 lead.turn++; await idle(4); step("pause interrupted");
 await saveTicket(root, "T-2", { paused: false }, null, { run });
@@ -638,6 +723,9 @@ def test_view_and_delivery_in_node(tmp_path):
     assert steps["no turn seen"]["sends"] == []  # waits for the turn of the last message (30 s at most)
     assert steps["turn moved"]["sends"] == ['Claudex: the user forced T-1 now: "Imported". '
                                             'Do it before anything else (claudex-ticket show T-1).']
+    assert steps["parked"]["interrupts"] == []
+    assert "Its dev was not interrupted; leave the ticket and its dev alone" in steps["parked"]["sends"][0]
+    assert steps["promoted"] == steps["added"]
     assert steps["pause interrupted"]["interrupts"] == [["interrupt", "t2"]]
     assert "Its dev was interrupted;" in steps["pause interrupted"]["sends"][0]
     assert steps["resumed"]["sends"][0].startswith("Claudex: the user resumed T-2")
