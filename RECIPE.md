@@ -1,14 +1,14 @@
 # Claudex
 
 A Herdr tab where one coding agent leads and others work for it. The lead (Claude Code or Codex) runs in the left
-half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code, Codex or
-another agent Herdr knows, each in its own Git worktree), answers their questions, reviews and integrates on your
-go. The right half lists the project's devs live, with their state and usage, and shows a dev's own terminal when
-you click it. A side panel on the far right shows what changed in each worktree, the project's tickets and each
+half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code, Codex,
+Antigravity or another agent Herdr knows, each in its own Git worktree), answers their questions, reviews and
+integrates on your go. The right half lists the project's devs live, with their state and usage, and shows a dev's
+own terminal when you click it. A side panel on the far right shows what changed in each worktree, the project's tickets and each
 account's plan usage. A thin
 bar on top shows the project, notices and controls.
 
-![Claudex](preview.png)
+![The Claudex tab on a demo project: the lead's conversation on the left, the Dev Team header and four dev cards in the middle, the side panel with changed files and Plan usage on the right, the bar on top](preview.png)
 
 ## What you see
 

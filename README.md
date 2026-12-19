@@ -3,15 +3,16 @@
 Claudex turns a [Herdr](https://herdr.dev) tab into a small AI dev team. You talk to one lead agent.
 It hands the work to several dev agents that code in parallel, and nothing merges without your go.
 
-![The Claudex tab: the lead terminal on the left, live dev cards in the middle and changed files on the right](preview.png)
+![The Claudex tab on a demo project. Left: the Claude Code lead has started three devs and reports their status. Middle: the Dev Team header with Codex, Claude Code and Antigravity badges above four dev cards (Dev #1 to #4: working, waiting for the lead, idle in review) with model, permissions and usage. Right: the side panel with the changed files and the Plan usage card. The bar on top shows the version, Check for updates, Swap, Board, Side panel and the ⋯ menu.](preview.png)
 
 ## What it does
 
 - **You talk to one lead.** Claude Code or Codex plays the tech lead. You describe what you want in plain words.
 - **The lead splits the work into tickets.** Each ticket has a status, an owner, an estimate and a comment thread.
-- **Devs work in parallel.** Each dev is its own agent session (Claude Code, Codex or another agent Herdr knows)
-  in its own Git worktree, so devs never edit your working files or each other's.
-- **You watch them live.** Numbered cards (Dev #1, Dev #2…) show what each dev is doing. Click one to see its terminal.
+- **Devs work in parallel.** Each dev is its own agent session (Claude Code, Codex, Antigravity or another agent
+  Herdr knows) in its own Git worktree, so devs never edit your working files or each other's.
+- **You watch them live.** Numbered cards (Dev #1, Dev #2…) show what each dev is doing and how much of your plan
+  it uses. Click one to see its terminal.
 - **The lead reviews before you decide.** It reads each diff, reruns the checks and answers the devs' questions.
 - **You stay in control.** The lead merges only when you say so and never pushes unless you ask.
 
@@ -30,13 +31,14 @@ It is not a hands-off autopilot. You still review what the lead reports and appr
 - Git, Bash and Python 3.9 or later (`python3`).
 - [Claude Code](https://claude.com/claude-code) (`claude`) or the [Codex CLI](https://github.com/openai/codex)
   (`codex`), installed and signed in. One is enough: it can play both roles.
+- Optional: Google's Antigravity CLI (`agy`), signed in, to run devs on it (it cannot lead).
 - A Git project to work on. Claudex can run outside Git, but only after you confirm it.
 
 ### What it costs
 
 Claudex itself is free and open source. Every lead and dev is a real agent session on your own plan,
 so three devs working at once use roughly three times the usage. The lead and dev headers show how
-much of your five-hour and weekly limits is left.
+much of your five-hour and weekly limits you have used.
 
 > [!IMPORTANT]
 > **By default, agents run commands without approval prompts or a sandbox.** Use Claudex on projects you trust.
@@ -74,7 +76,7 @@ Type a request in the lead terminal on the left, for example:
 
 > Have a dev add a short overview to README.md. Check it against the code and show me the changes before merging.
 
-The lead opens a ticket, creates a worktree and starts a dev. A **Dev #1** card appears on the right.
+The lead opens a ticket, creates a worktree and starts a dev. A **Dev #1** card appears in the middle column.
 Click it to watch the dev work and **← Devs** to return to the list. When the dev finishes, its card shows
 **in review**. Click it to see the branch's changes in the side panel's **Files** tab.
 
@@ -120,7 +122,13 @@ New tickets go to a **Dev** by default. You can also assign them to the **Lead**
 **Board** opens **Claudex Board** in its own Herdr tab. Switch between **Board** (Kanban, one column per status)
 and **List** (compact rows under collapsible status headings). Each project remembers your choice, and both views
 share the filters, **Show done** and the editor. **Default | Auto** at the right of the header keeps 300 px
-columns or fits the columns and the list to the window. The statuses are:
+columns or fits the columns and the list to the window.
+
+![Claudex Board in Board view: one column per status (backlog, todo, doing, blocked, review) with ticket cards showing the estimate, time spent, progress bar, a NOW tag, a PAUSED tag, dependency chips and comment counts](docs/board.png)
+
+![Claudex Board in List view: tickets grouped under collapsible status headings with owner, estimate, time spent and progress, and the editor open on the right for a blocked ticket with its title, status, owner and a thread of three comments](docs/list.png)
+
+The statuses are:
 
 | Status | Meaning |
 | --- | --- |
@@ -150,6 +158,8 @@ Claudex types your ticket actions into the lead terminal once the lead is idle, 
 
 Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.
 
+![Settings: on the left the lead block (engine Claude Code, model, effort, permissions and account); on the right the Devs block with Codex, Claude Code and Antigravity allowed, Codex as the default, and Codex's detail with model, reasoning, approvals and account](docs/settings.png)
+
 - **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
 - **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
   Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
@@ -165,8 +175,10 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
 
 ### Usage limits
 
-The bars in the lead and dev headers and on each dev card show the usage left over five hours and one week.
-In narrow panes, `5h 13%` and `wk 54%` show the percentage **used**. Hover for exact figures and reset times.
+The bars in the lead and dev headers and on each dev card show how much of each plan limit is **used**: five
+hours and one week for Claude Code and Codex, the weekly limit (and a daily one when Google reports it) for
+Antigravity. In narrow panes they shrink to `5h 41%` and `wk 63%`. Hover for exact figures, reset times and a
+verdict on your pace. The **Plan usage** card at the bottom of the side panel lists every account in use.
 
 ## Safety and control
 
@@ -182,8 +194,10 @@ In narrow panes, `5h 13%` and `wk 54%` show the percentage **used**. Hover for e
   the tool's own prompts.
 - **One account per engine.** **Multiple account devs** is off by default. Running devs on several accounts can breach
   Anthropic's and OpenAI's terms. Read the warning in **Settings → Devs** before you turn it on.
-- **Privacy.** Claudex makes no network requests of its own. It reads account emails and usage from your
-  local Claude Code and Codex folders and never reads out tokens.
+- **Privacy.** Claudex sends nothing anywhere. Its only network calls are the update checks against your Claudex
+  clone's Git remote and, for Antigravity, `agy usage` and `agy models`, which ask Google's servers. It reads
+  account emails and usage from your local Claude Code and Codex folders and Antigravity's logs, and never reads
+  out tokens.
 
 ## Update
 
@@ -267,19 +281,26 @@ command-line tools and file formats.
 
 `scripts/ui-sandbox start` opens a separate Herdr window so you can review the tab without touching your own.
 It installs this checkout into a private Herdr home under `/tmp/claudex-ui-sandbox` with its own herdr-core,
-creates a sample Git project with worktrees and about 25 tickets in every status, and starts a stand-in lead
-and stand-in devs that call no model.
+creates a sample "acme-shop" Git project with worktrees and about 25 tickets in every status, and starts a
+stand-in lead and four stand-in devs on Claude Code, Codex and Antigravity that call no model. Every command runs
+with the sandbox's own `HOME` and fake `claude`, `codex` and `agy`, so your accounts, keyring and Herdr window are
+never read or touched.
 
 ```bash
 scripts/ui-sandbox start
 scripts/ui-sandbox view list          # or: view board, view files
-scripts/ui-sandbox open settings      # views that need a click: settings, form, tickets
-scripts/ui-sandbox size narrow        # or: size wide
+scripts/ui-sandbox open settings      # views that need a click: settings, form, tickets, board
+scripts/ui-sandbox size narrow        # or: size wide, size demo
 scripts/ui-sandbox shot board.png
 scripts/ui-sandbox stop               # close the window, end its core, delete the sandbox
 ```
 
 The window must be on screen, so keep your desktop unlocked. Run `scripts/ui-sandbox --help` for every option.
+
+To regenerate `preview.png` and `docs/*.png`, run `CLAUDEX_UI_SANDBOX=/tmp/acme scripts/ui-sandbox start --demo
+--up-to-date` and `shot` the tab, then the dialogs `open board --board`, `open board --list --form T-14` and
+`open settings --agent codex`, cropped and scaled to 1600 px wide (`sips -Z 1600`). Check every picture for
+personal data before you commit it.
 
 ## Versioning
 
