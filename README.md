@@ -160,7 +160,7 @@ Claudex types your ticket actions into the lead terminal once the lead is idle, 
 
 Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.
 
-![Settings: on the left the lead block (engine Claude Code, model, effort, permissions and account); on the right the Devs block with Codex, Claude Code and Antigravity allowed, Codex as the default, and Antigravity's detail with its models from agy, effort, permissions, account and Google sign-in](docs/settings.png)
+![Settings: on the left the lead block (engine Claude Code, model, effort, permissions, account, and Integration set to Ask, with Merge and Merge + push beside it); on the right the Devs block with Codex, Claude Code and Antigravity allowed, Codex as the default, and Antigravity's detail with its models from agy, effort, permissions, account and Google sign-in](docs/settings.png)
 
 - **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
 - **Lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
