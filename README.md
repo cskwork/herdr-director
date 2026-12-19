@@ -90,9 +90,10 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 
 ### The Claudex tab
 
-- **Bar**, across the top: the project name, notices, **Start lead** when the lead is not running,
-  **Update** when a new version is out, **Settings**, **Files**, **⋯** (**Layout** to rebuild the panes,
-  **⇄ Swap** to exchange the lead and dev roles) and **Board** with the open ticket count.
+- **Bar**, across the top: the Claudex logo and version, with **Update to v…** beside it when a new version
+  is out, then the project name and notices, and **Start lead** when the lead is not running. On the right:
+  **⇄ Swap** to exchange the lead and dev roles, **Board** with the open ticket count, **Files**, and **⋯**
+  for **Settings** and **Layout** (rebuild the panes).
 - **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
   above the lead's own terminal. This is where you type.
 - **Devs**, in the middle: one live card per dev, newest first, with its number, task, state and usage.
@@ -138,7 +139,7 @@ Claudex types your ticket actions into the lead terminal once the lead is idle, 
 
 ### Settings
 
-Open **Settings** from the bar or the ⚙ in the lead header. Settings apply to the current project.
+Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.
 
 - **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
 - **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code and Codex

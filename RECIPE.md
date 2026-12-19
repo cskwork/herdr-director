@@ -13,12 +13,13 @@ bar on top shows the project, notices and controls.
 
 The tab has four regions; every pane is a copy of the `claudex` mod except the two terminals.
 
-1. **Bar** (full width, top, Herdr's minimum height + 46px). Hover over the Claudex logo for the installed
-   version, commit, date and install mode. An asterisk marks local changes at installation. The project name
-   comes next, followed by any notice. Hover to read its details. The controls include **Start lead** for
-   a bare shell, **Update** in the accent color when available, **Settings**, **Files** with a filled background
-   while open, **⋯** for **Layout** and **⇄ Swap**, then **Board** with the open ticket count in a small
-   pill. Hover over Swap to see the current roles.
+1. **Bar** (full width, top, Herdr's minimum height + 46px). The Claudex logo and dim installed version share a
+   tooltip with the version, commit, date and install mode. An asterisk marks local changes at installation.
+   When available, **Update to vX** appears in the accent color beside the version. Hover for release notes.
+   The project and any notice follow. The notice shortens first and shows its full text on hover. A bare shell
+   offers **Start lead** or **Start anyway**. On the right, hover over **⇄ Swap** to see the roles and click twice
+   within four seconds to swap them and restart the lead. Next come **Board** with its open ticket count,
+   **Files** filled while open, and the **⋯** button for **Settings** and **Layout**.
    During setup the bar shows a loader with
    `claudex.svg` 40px, "Setting up Claudex…" 15px, a dim 12px phase and a 240×5px progress bar in the theme
    accent. Below 140px high it switches to a row with a 16px icon, "Claudex" 13px, the same phase and a
