@@ -199,7 +199,9 @@ The **Plan usage** card at the bottom of the side panel lists every account in u
   or outward-facing actions you haven't authorized in one message. It never deploys unless you ask.
 - **Stopping work.** Pause, resume, force or close any ticket from the editor. Closing a ticket stops its dev.
 - **Permissions.** Agents start with auto-approval by default. Switch a role to **Ask first** in Settings to keep
-  the tool's own prompts.
+  the tool's own prompts. With **Ask first**, each prompt a dev raises goes to the lead, which answers it.
+  Codex's sandbox checks a symlink's real target and may ask again when a command retries outside the sandbox,
+  so a dev that works through symlinked shared folders can get more prompts than you expect.
 - **One account per engine.** **Multiple account devs** is off by default. Running devs on several accounts can breach
   Anthropic's and OpenAI's terms. Read the warning in **Settings → Devs** before you turn it on.
 - **Privacy.** Claudex sends nothing anywhere. Its only network calls are the update checks against your Claudex
