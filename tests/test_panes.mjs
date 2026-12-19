@@ -1271,3 +1271,65 @@ test("a backlog pause tells the lead to wait for todo and keeps the queued title
     assert.equal(commands[2][1], "ack");
   }
 });
+
+async function deliverEvent(kind, changes = {}) {
+  const h = host(), { view, term } = await h.main();
+  const event = { id: "T-7", title: "Queued", assignee: "dev", revision: 3, kind, ...changes };
+  h.files["/app/data/claudex/ticket-queue.json"] = JSON.stringify({ events: [event] });
+  const commands = [];
+  h.exec = (_, args) => {
+    commands.push([...args].slice(1));
+    return { code: 0, stdout: JSON.stringify(event) };
+  };
+  view.deliverTickets(h.cx);
+  h.now += 1500;
+  view.deliverTickets(h.cx);
+  await h.drain();
+  if (!h.keys.length) {
+    assert.equal(commands.length, 1, "do not ack a skipped event");
+    return null;
+  }
+  assert.equal(h.keys.length, 1);
+  assert.deepEqual([...h.keys[0]].slice(0, 2), ["send", term.address]);
+  assert.deepEqual(commands.map(args => args[0]), ["next", "ack"]);
+  assert.deepEqual(commands[1].slice(0, 6), ["ack", "T-7", "--kind", kind, "--revision", "3"]);
+  return h.keys[0][2];
+}
+
+test("cancel, blocked and comment deliver the user's reason and the next step for the lead", async () => {
+  const comment = "Wait for\r\nreview";
+  assert.equal(await deliverEvent("cancel", { comment, outcome: "not-running" }),
+    'Claudex: the user canceled T-7: "Queued". No running dev was found for it. Comment: "Wait for review". Stop its dev, keep the worktree and branch, and ask the user whether to keep or drop the work.');
+  assert.equal(await deliverEvent("blocked", { comment }),
+    'Claudex: the user marked T-7 blocked: "Queued". Its dev was not interrupted. Comment: "Wait for review". Stop dispatching it and leave its dev idle; read claudex-ticket show T-7.');
+  assert.equal(await deliverEvent("comment", { comment }),
+    'Claudex: the user commented on T-7: "Queued". Comment: "Wait for review". Read claudex-ticket show T-7, then act on it or answer with claudex-ticket comment T-7 --by lead.');
+});
+
+test("optional comments are quoted on one terminal line and older events keep their wording", async () => {
+  for (const kind of ["now", "new", "resume", "reopen"]) {
+    const original = await deliverEvent(kind);
+    assert.ok(original && !original.includes("Comment:"));
+    const comment = 'Use "this"\x00\x1b\tand\u0085that\u2028next\u2029line';
+    assert.equal(await deliverEvent(kind, { comment }), original + ' Comment: "Use \\"this\\" and that next line".');
+  }
+  for (const kind of ["cancel", "blocked", "comment"]) {
+    const message = await deliverEvent(kind);
+    assert.ok(message.includes('"Queued".') && !message.includes("Comment:"));
+  }
+});
+
+test("long comments point to the full ticket and never split a Unicode code point", async () => {
+  const prefix = "x".repeat(298) + "📌";
+  for (const kind of ["now", "cancel", "blocked", "resume", "reopen", "comment", "new"]) {
+    const message = await deliverEvent(kind, { comment: prefix + "yz" });
+    assert.ok(message.includes(`Comment: "${prefix}…".`));
+    assert.ok(message.includes("claudex-ticket show T-7"));
+  }
+  assert.ok((await deliverEvent("new", { comment: prefix + "y" })).endsWith(`Comment: "${prefix}y".`));
+});
+
+test("unknown kinds never reach the terminal or get acknowledged", async () => {
+  for (const kind of ["future", "constructor", "__proto__", ["comment"]])
+    assert.equal(await deliverEvent(kind), null);
+});

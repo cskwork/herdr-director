@@ -54,16 +54,26 @@ async function worktreeList(folder) {
 
 export class FilesPart {
   // Use the column's existing polls. With Files hidden, read only the board and, for reviews, the Git list.
-  static async reviewCards(files, folder) {
+  static async devCards(files, folder) {
     const tickets = files ? (files.tickets?.error ? [] : files.tickets?.open || [])
       : JSON.parse(await ticketCommand(["board", "--root", folder, "--done", "0"])).tickets;
+    const progress = Object.create(null);
+    for (const { status, dev, progress: pct, progress_at } of tickets) {
+      if ((status !== "doing" && status !== "blocked") || typeof dev !== "string" || !dev
+        || !Number.isFinite(pct) || pct < 0 || pct > 100) continue;
+      // One dev can have several tickets. Show its most recent report.
+      const at = typeof progress_at === "string" ? Date.parse(progress_at) : NaN;
+      if (!progress[dev] || at > (progress[dev].at ?? -Infinity))
+        progress[dev] = { pct, at: Number.isFinite(at) ? at : null };
+    }
     const reviews = tickets.filter((t) => t.status === "review" && typeof t.dev === "string" && t.dev
       && typeof t.title === "string" && /^T-\d+$/.test(t.id));
-    if (!reviews.length) return [];
+    if (!reviews.length) return { progress, reviews: [] };
     const list = files ? files.worktrees : (await worktreeList(folder)).list;
     const branches = new Set(list.slice(1).map((w) => w.branch));
-    return reviews.map(({ id, title, dev }) => ({ id, title, dev, branch: `claudex/${dev}` }))
+    const cards = reviews.map(({ id, title, dev }) => ({ id, title, dev, branch: `claudex/${dev}` }))
       .filter((card) => branches.has(card.branch));
+    return { progress, reviews: cards };
   }
 
   constructor(view) {

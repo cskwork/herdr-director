@@ -32,7 +32,7 @@
 // missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Popup, Radio, ScrollHandle, Select, Switch } from "gpui-base";
-import { claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok } from "./terms.js";
+import { ago, claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { FilesPart } from "./files.js";
 import { EditorPart } from "./editor.js";
@@ -178,9 +178,12 @@ const FEED_ARGV = ["bash", "-c", IDLE];
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
 const tilde = (p) => (p?.startsWith("~/") ? `${home()}${p.slice(1)}` : p);
 const cut = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + "…" : s || "");
+const oneLine = (s) => String(s).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ");
 const base = (f) => norm(f).split("/").pop() || f;
 const stateOf = (t) => (typeof t?.status === "string" ? t.status : t?.status?.state) || null;
 const devLabel = (t) => t?.labels?.[TASK] || t?.name || t?.address || "?";
+const devSlug = (d) => d.labels?.["claudex.slug"] || d.name?.replace(/^cx-/, "");
+const progressWidth = 46;
 const devCounts = (devs, overview = false) => {
   const working = devs.filter((d) => stateOf(d) === "working").length;
   const waiting = devs.filter((d) => stateOf(d) === "blocked").length;
@@ -199,6 +202,40 @@ const stateDot = (t, tint, state) => div().size(7).flex_none().rounded_full()
 const banner = (t, id) => v_flex().id(id).px(8).gap(2).justify_center().bg(t.background)
   .text_color(t.foreground).text_size(11.5).overflow_hidden();
 const bannerLine = () => h_flex().w_full().min_w(0).gap(6).items_center();
+
+// Only quote text from the private queue. Keep terminal input on a single line.
+function ticketMessage(event, status) {
+  const { id, kind, assignee, outcome } = event;
+  const title = cut(oneLine(event.title), 120);
+  const chars = typeof event.comment === "string" ? Array.from(oneLine(event.comment).trim()) : [];
+  const clipped = chars.length > 300;
+  const text = clipped ? chars.slice(0, 299).join("") + "…" : chars.join("");
+  const comment = text ? ` Comment: ${JSON.stringify(text)}.` : "";
+  // Tell the lead only what really happened to the dev.
+  const dev = {
+    __proto__: null,
+    interrupted: "Its dev was interrupted",
+    "not-working": "Its dev was not working, so it was not interrupted",
+    "not-running": "No running dev was found for it",
+    unverified: "Its dev's terminal could not be verified, so nothing was interrupted",
+    failed: "Claudex could not interrupt its dev, which may still be working: tell the user",
+  }[outcome] || "Its dev was not interrupted";
+  return {
+    __proto__: null,
+    now: `Claudex: the user forced ${id} now: "${title}". Do it before anything else (claudex-ticket show ${id}).${comment}`,
+    cancel: `Claudex: the user canceled ${id}: "${title}". ${dev}.${comment} Stop its dev, keep the worktree and branch, and ask the user whether to keep or drop the work.`
+      + (clipped ? ` Read claudex-ticket show ${id}.` : ""),
+    pause: status === "backlog"
+      ? `Claudex: the user moved ${id} to the backlog: "${title}". ${dev}; leave the ticket and its dev alone until it is moved back to todo.`
+      : `Claudex: the user paused ${id}: "${title}". ${dev}; leave the ticket and its dev alone until it is resumed.`,
+    blocked: `Claudex: the user marked ${id} blocked: "${title}". ${dev}.${comment} Stop dispatching it and leave its dev idle; read claudex-ticket show ${id}.`,
+    close: `Claudex: the user closed ${id}: "${title}". Stop working on it: stop its dev, remove its worktree once its work is merged; ask the user before dropping unmerged work.`,
+    resume: `Claudex: the user resumed ${id}: "${title}". Continue it (claudex-ticket show ${id}); its dev keeps its context.${comment}`,
+    reopen: `Claudex: the user reopened ${id}: "${title}". Pick it up again (claudex-ticket show ${id}).${comment}`,
+    comment: `Claudex: the user commented on ${id}: "${title}".${comment} Read claudex-ticket show ${id}, then act on it or answer with claudex-ticket comment ${id} --by lead.`,
+    new: `Claudex: the user added ${id}: "${title}" (assignee ${assignee}). Pick it up (claudex-ticket show ${id}).${comment}`,
+  }[kind];
+}
 
 // An agent runs in the pane (not its shell): Claude Code or Codex.
 const engineIn = (p) => {
@@ -300,7 +337,7 @@ export default class Claudex extends View {
     });
     if (this.part === "settings") { this.draft = null; this.loadAccounts(cx); return; }
     if (this.part === "head") {
-      if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollReviewCards(cx));
+      if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollDevCards(cx));
       // The status batch from main refreshes the figures; saved settings (roles, multiple account devs) are re-read here.
       this.settingsRev = shared("claudex.settings.rev") || 0;
       this.headFolder = this.folder();
@@ -308,7 +345,6 @@ export default class Claudex extends View {
         const rev = shared("claudex.settings.rev") || 0;
         if (rev === this.settingsRev && this.headFolder === this.folder()) return;
         this.headFolder = this.folder();
-        this.reviews = [];
         this.settingsRev = rev;
         cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
       });
@@ -1143,19 +1179,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const data = live.get(this.spaceId);
     return data && (data.review ??= {});
   }
-  pollReviewCards(cx) {
-    if (this.readingReviews || !this.onScreen()) return;
+  pollDevCards(cx) {
+    if (this.readingCards || !this.onScreen()) return;
     const state = this.reviewState();
     if (!state) return;
-    this.readingReviews = true;
+    this.readingCards = true;
     cx.spawn(async (cx) => {
-      let cards = [];
-      try { cards = await FilesPart.reviewCards(state.files, this.folder()); }
-      catch {} // No verified ticket/worktree pairs. Retry on the next poll.
-      finally { this.readingReviews = false; }
+      let cards = null;
+      try { cards = await FilesPart.devCards(state.files, this.folder()); }
+      catch {} // Clear stale ticket data and retry on the next poll.
+      finally { this.readingCards = false; }
       if (this.reviewState() !== state) return;
-      if (JSON.stringify(cards) === JSON.stringify(this.reviews || [])) return;
-      this.reviews = cards;
+      if (JSON.stringify(cards) === JSON.stringify(state.cards)) return;
+      state.cards = cards;
       cx.notify();
     });
   }
@@ -1321,8 +1357,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         const next = got?.code === 0 ? JSON.parse(got.stdout || "null") : null;
         if (!next) { this.ticketNothing = { key, ok: got?.code === 0, at: Date.now() }; return; }
         if (idleLead() !== terminal || this.folder() !== folder) return;
-        const { id, kind, assignee, revision, outcome } = next;
-        if (!/^T-\d+$/.test(id) || !["lead", "dev", "user"].includes(assignee) || !Number.isSafeInteger(revision)) return;
+        const { id, kind, assignee, revision } = next;
+        if (typeof kind !== "string" || !/^T-\d+$/.test(id)
+          || !["lead", "dev", "user"].includes(assignee) || !Number.isSafeInteger(revision)) return;
         // Older "next" responses omit status. Read only the matching ticket and keep the private queue's title.
         let status = next.status;
         if (kind === "pause" && !status) {
@@ -1335,25 +1372,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           if (idleLead() !== terminal || this.folder() !== folder) return;
           status = ticket.status;
         }
-        const title = cut(String(next.title).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " "), 120);
-        // Tell the lead only what really happened to the dev.
-        const dev = {
-          interrupted: "Its dev was interrupted",
-          "not-working": "Its dev was not working, so it was not interrupted",
-          "not-running": "No running dev was found for it",
-          unverified: "Its dev's terminal could not be verified, so nothing was interrupted",
-          failed: "Claudex could not interrupt its dev, which may still be working: tell the user",
-        }[outcome] || "Its dev was not interrupted";
-        const message = {
-          now: `Claudex: the user forced ${id} now: "${title}". Do it before anything else (claudex-ticket show ${id}).`,
-          pause: status === "backlog"
-            ? `Claudex: the user moved ${id} to the backlog: "${title}". ${dev}; leave the ticket and its dev alone until it is moved back to todo.`
-            : `Claudex: the user paused ${id}: "${title}". ${dev}; leave the ticket and its dev alone until it is resumed.`,
-          close: `Claudex: the user closed ${id}: "${title}". Stop working on it: stop its dev, remove its worktree once its work is merged; ask the user before dropping unmerged work.`,
-          resume: `Claudex: the user resumed ${id}: "${title}". Continue it (claudex-ticket show ${id}); its dev keeps its context.`,
-          reopen: `Claudex: the user reopened ${id}: "${title}". Pick it up again (claudex-ticket show ${id}).`,
-          new: `Claudex: the user added ${id}: "${title}" (assignee ${assignee}). Pick it up (claudex-ticket show ${id}).`,
-        }[kind];
+        const message = ticketMessage(next, status);
         if (!message) return;
         // Keep observing turns even while hc send waits for the engine to start working.
         this.ticketSent = { at: Date.now(), turn: terminals().find((t) => t.address === terminal)?.turn ?? null };
@@ -2054,14 +2073,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .bg(t.background).text_color(t.foreground).text_size(12)
       .child(team);
     const addr = this.shownDev(), height = this.leadHeight();
-    const card = (dev, opened) => this.devBanner(t, dev, status?.[dev.address], defaultEngine, opened).h(height);
+    const cards = this.reviewState()?.cards;
+    const card = (dev, opened) => {
+      const slug = devSlug(dev);
+      const progress = !opened && slug && cards?.progress[slug];
+      return this.devBanner(t, dev, status?.[dev.address], defaultEngine, opened, progress).h(height);
+    };
     if (addr) {
       // Keep Back available until the feed detaches, even if the terminal just exited.
       const dev = devs.find((d) => d.address === addr) || { address: addr };
       return root.child(card(dev, true));
     }
-    const running = new Set(devs.map((d) => d.labels?.["claudex.slug"] || d.name?.replace(/^cx-/, "")));
-    const reviews = (this.reviews || []).filter((item) => !running.has(item.dev));
+    const running = new Set(devs.map(devSlug));
+    const reviews = (cards?.reviews || []).filter((item) => !running.has(item.dev));
     if (!devs.length && !reviews.length) return root.child(v_flex().p(16).gap(6)
       .child(div().font_semibold().child("No dev running."))
       .child(div().text_color(t.dim).child("Ask the lead (left) to hand work to devs with claudex-dev. They show up here, live.")));
@@ -2101,8 +2125,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(this.pill(t, "multi user", t.ansi1, tip).flex_none());
   }
 
-  devBanner(t, dev, st, defaultEngine, opened) {
-    const width = this.headW ?? Infinity, engine = st?.engine || dev.labels?.[ENGINE] || defaultEngine;
+  devProgress(t, { pct, at }) {
+    const age = ago(at);
+    const fill = pct ? Math.max(1, Math.round(progressWidth * pct / 100)) : 0;
+    return v_flex().flex_none().w(progressWidth).gap(1)
+      .when(Boolean(age), (el) => el.tooltip(age === "now" ? "Reported <1 min ago" : `Reported ${age}`))
+      .child(h_flex().w_full().justify_end().font_semibold().child(`${pct}%`))
+      .child(div().w_full().h(3).rounded(2).bg(t.selected)
+        .child(div().h_full().w(fill).rounded(2).bg(t.accent)));
+  }
+
+  devBanner(t, dev, st, defaultEngine, opened, progress) {
+    const width = (this.headW ?? Infinity) - (progress ? progressWidth + 6 : 0);
+    const engine = st?.engine || dev.labels?.[ENGINE] || defaultEngine;
     const tint = this.engineTint(t, engine), title = devLabel(dev);
     const state = stateOf(dev) || st?.state;
     const label = state === "working" ? "working" : state === "blocked" ? "waiting for the lead" : "idle";
@@ -2120,7 +2155,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (dev.name && dev.name !== title) row.child(div().min_w(0).truncate().text_color(t.dim).tooltip(dev.name).child(dev.name));
     if (place.cwd && width >= 360) row.child(this.placeLabel(t, place));
     if (width >= 540) this.addEngine(t, row, engine, st?.account, st?.engine_name);
-    return this.finishBanner(t, root, row, "dev", st && { ...st, engine, state }, opened);
+    const body = progress ? v_flex().flex_1().min_w(0).gap(2).overflow_hidden() : root;
+    this.finishBanner(t, body, row, "dev", st && { ...st, engine, state }, opened, width);
+    if (progress) root.child(bannerLine().child(body).child(this.devProgress(t, progress)));
+    return root;
   }
 
   renderHead(t) {
@@ -2167,9 +2205,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   // On one line the identity can shrink, but the limits and controls must stay in view.
-  finishBanner(t, root, row, slot, st, opened = false) {
+  finishBanner(t, root, row, slot, st, opened = false, width = this.headW ?? Infinity) {
     if (!st) return root.child(row);
-    const width = this.headW ?? Infinity, stacked = this.stacked ?? true;
+    const stacked = this.stacked ?? true;
     const line = stacked ? row : bannerLine().child(row.overflow_hidden());
     const figures = stacked ? bannerLine() : line;
     const engine = st.engine, team = slot === "feed";

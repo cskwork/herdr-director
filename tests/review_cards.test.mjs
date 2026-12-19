@@ -19,10 +19,14 @@ const linked = "worktree " + path + "\nbranch refs/heads/" + branch + "\n";
 
 function host() {
   const labels = [], clicks = new Map(), storage = new Map(), tasks = [], timers = [], shared = new Map();
+  const tips = [], fills = [];
   function element() {
-    let id;
+    let id, width;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (method === "id") id = args[0];
+      if (method === "tooltip") tips.push(args[0]);
+      if (method === "w") width = args[0];
+      if (method === "bg" && args[0] === "#00abcd" && width != null) fills.push(width);
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       if (method === "on_click") clicks.set(id, args[0]);
@@ -35,16 +39,16 @@ function host() {
     timer: { every(ms, fn) { timers.push({ ms, fn }); } },
   };
   const h = {
-    terms: [], tickets: [{ ...ticket }], git: main + linked, commands: [], storage, shared,
+    terms: [], tickets: [{ ...ticket }], git: main + linked, commands: [], storage, shared, tips, fills,
     async drain() { while (tasks.length) await tasks.shift(); },
     async tick(ms) {
       for (const timer of timers) if (timer.ms === ms) timer.fn(cx);
       await h.drain();
     },
     render() {
-      labels.length = 0;
+      labels.length = tips.length = fills.length = 0;
       clicks.clear();
-      h.feed.renderHead({});
+      h.feed.renderHead({ accent: "#00abcd" });
       return labels.slice();
     },
     click(id = "claudex-review-T-1") { assert.ok(clicks.has(id), id); clicks.get(id)({}, cx); },
@@ -89,8 +93,7 @@ function host() {
 
 test("a live card takes precedence until exit, then only live teammates count", async () => {
   const h = host();
-  const dev = { address: "t1", state: "live", status: "working", name: "cx-short",
-    labels: { "claudex.role": "dev", "claudex.project": "/repo", "claudex.slug": ticket.dev } };
+  const dev = liveDev(ticket.dev);
   h.terms.push(dev, { ...dev, address: "t2", status: "blocked", labels: { ...dev.labels, "claudex.slug": "other" } });
   await h.tick(2000);
   assert.ok(!h.render().includes("in review"));
@@ -183,4 +186,69 @@ test("only review tickets with a checked-out dev branch survive refresh", async 
   h.error = true;
   await h.tick(2000);
   assert.ok(h.render().includes("No dev running."));
+});
+
+function liveDev(slug, project = "/repo") {
+  return { address: "t1", state: "live", status: "working", name: "cx-short",
+    labels: { "claudex.role": "dev", "claudex.project": project, "claudex.slug": slug } };
+}
+
+test("the Devs board poll shows the latest report for a live project slug, including blocked work", async () => {
+  const h = host();
+  h.terms = [liveDev(ticket.dev), { ...liveDev("elsewhere", "/other"), address: "t2" }];
+  const at = new Date(Date.now() - 5 * 60000).toISOString();
+  const report = { ...ticket, status: "blocked", progress: 40, progress_at: at };
+  h.tickets = [report, { ...report, id: "T-2", dev: "elsewhere", progress: 98 },
+    { ...report, id: "T-3", dev: "short", progress: 50 },
+    { ...report, id: "T-4", status: "doing", progress: 10, progress_at: new Date(Date.now() - 600000).toISOString() }];
+  await h.tick(2000);
+  assert.deepEqual(h.commands.map(args => args[2]), ["board"]);
+  assert.deepEqual(h.render().filter(x => x.endsWith("%")), ["40%"]);
+  assert.deepEqual(h.fills, [18]);
+  assert.ok(h.tips.includes("Reported 5 min ago"));
+  h.click("claudex-dev-t1");
+  assert.equal(h.shared.get("claudex.pick").terminal, "t1");
+
+  // Switching projects replaces the space's board before the new project's first poll.
+  h.main.live.folder = h.feed.project = "/other";
+  h.main.live.review = {};
+  h.terms = [liveDev(ticket.dev, "/other")];
+  assert.ok(!h.render().includes("40%"));
+});
+
+test("progress uses the open Files cache, supports zero and clears stale or ineligible reports", async () => {
+  const h = host();
+  h.terms = [liveDev(ticket.dev)];
+  h.tickets = [{ ...ticket, status: "doing", progress: 0 }];
+  const files = await h.openFiles();
+  h.commands.length = 0;
+  await h.tick(2000);
+  assert.ok(h.render().includes("0%"));
+  assert.deepEqual(h.fills, [0]);
+  assert.ok(!h.tips.some(x => x.startsWith("Reported")));
+  const active = files.tickets.open[0];
+  // The ticket view supplies blocked tickets in the same open list as doing.
+  active.status = "blocked";
+  active.progress = 1;
+  active.progress_at = new Date().toISOString();
+  await h.tick(2000);
+  assert.ok(h.render().includes("1%"));
+  assert.deepEqual(h.fills, [1]);
+  assert.ok(h.tips.includes("Reported <1 min ago"));
+  active.progress = 100;
+  await h.tick(2000);
+  assert.ok(h.render().includes("100%"));
+  assert.deepEqual(h.fills, [46]);
+  for (const change of [{ progress: null }, { progress: "40" }, { progress: -1 }, { progress: 101 },
+    { status: "todo" }, { status: "review" }, { status: "canceled" }, { status: "done" }]) {
+    files.tickets.open = [{ ...active, ...change }];
+    await h.tick(2000);
+    assert.ok(!h.render().some(x => x.endsWith("%")));
+    assert.deepEqual(h.fills, []);
+  }
+  files.tickets.open = [active];
+  files.tickets.error = "read failed";
+  await h.tick(2000);
+  assert.ok(!h.render().includes("100%"));
+  assert.deepEqual(h.commands, []);
 });
