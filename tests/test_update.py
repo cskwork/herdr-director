@@ -80,7 +80,7 @@ echo "$*" >> "$HERDR_APP_HOME/calls"
 def release(c, version="1.0.10"):
     (c.seed / "VERSION").write_text(version + "\n")
     notes = c.seed / "CHANGELOG.md"
-    section = f"## [{version}] - 2026-12-19\n\n- Fix café\n- Second change\n\n"
+    section = f"## [{version}] - 2026-12-19\n\n- fix(ui): Fix café (abc1234)\n- ci: run checks\n- Second change\n\n"
     notes.write_text(notes.read_text().replace("## [", section + "## [", 1))
     git(c.seed, "commit", "-qam", version)
     git(c.seed, "tag", "-a", "v" + version, "-m", version)
@@ -166,6 +166,32 @@ def test_changelog_combines_local_and_remote(clone):
         ]}
     assert (c.repo / "VERSION").read_text().strip() == "1.0.9"
     assert not c.calls.exists()
+
+
+def test_changelog_cleans_commit_subjects_and_keeps_release_metadata(clone):
+    (clone.repo / "CHANGELOG.md").write_text("""## [1.0.9] - 2026-12-18
+
+- ci: switch runner (a96cfbe)
+- chore(deps): upgrade packages
+- test!: change fixtures
+- BUILD(release): bundle assets
+
+## [1.0.0] - 2026-12-17
+
+- feat: check for updates (2e076a3)
+- fix(files)!: Restore the selection (ABC12345)
+- docs: Explain the main checkout
+- Keep the note (macOS) (0123456789abcdef0123456789abcdef01234567)
+- Settings: use a custom command (optional)
+- Inspect (abc1234) in the editor
+- Fix the build: preserve this text
+""")
+    installed, earlier = update("changelog")["releases"]
+    assert installed == {"version": "1.0.9", "date": "2026-12-18", "entries": [], "installed": True, "new": False}
+    assert earlier["entries"] == [
+        "check for updates", "Restore the selection", "Explain the main checkout", "Keep the note (macOS)",
+        "Settings: use a custom command (optional)", "Inspect (abc1234) in the editor", "Fix the build: preserve this text",
+    ]
 
 
 def test_changelog_offline(clone):

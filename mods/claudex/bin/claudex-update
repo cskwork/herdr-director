@@ -16,6 +16,8 @@ NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 TAG = re.compile(rf"refs/tags/v({VERSION})")
 HEADING = re.compile(rf"## \[({VERSION})\] - (\d{{4}}-\d{{2}}-\d{{2}})")
+COMMIT_PREFIX = re.compile(r"(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^)]+\))?!?:\s+", re.I)
+COMMIT_SUFFIX = re.compile(r"(?:^|\s+)\([0-9a-f]{7,64}\)$", re.I)
 ERRORS = (OSError, ValueError, subprocess.TimeoutExpired)
 
 
@@ -121,7 +123,15 @@ def sections(text: str, current: str) -> dict:
                            "new": bool(current) and version_key(version) > version_key(current)}
                 releases[version] = release
         elif release and line.startswith("- "):
-            release["entries"].append(line[2:].strip())
+            entry = line[2:].strip()
+            prefix = COMMIT_PREFIX.match(entry)
+            if prefix:
+                if prefix[1].lower() in {"ci", "chore", "test", "build"}:
+                    continue
+                entry = entry[prefix.end():]
+            entry = COMMIT_SUFFIX.sub("", entry)
+            if entry:
+                release["entries"].append(entry)
     return releases
 
 
