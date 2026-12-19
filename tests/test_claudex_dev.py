@@ -146,18 +146,18 @@ def test_bad_settings_fall_back(settings):
 @pytest.mark.parametrize("lead, roles, level, source", [
     ({}, {}, "ask", "default"),
     ({}, {"lead": "codex"}, "ask", "default"),
-    ({"engine": "claude"}, {"lead": "codex", "integration": "merge"}, "merge", "config"),
-    ({}, {"lead": {"integration": "push"}}, "push", "config"),
-    ({}, {"integration": "PUSH"}, "ask", "config"),
+    ({"engine": "claude"}, {"lead": "codex", "integration": "merge"}, "ask", "default"),
+    ({}, {"lead": {"integration": "push"}}, "ask", "default"),
     ({"integration": "ask"}, {"integration": "push"}, "ask", "project"),
     ({"integration": "merge"}, {"integration": "push"}, "merge", "project"),
     ({"integration": "push"}, {}, "push", "project"),
+    ({"integration": "PUSH"}, {}, "ask", "project"),
     ({"integration": "invalid"}, {"integration": "push"}, "ask", "project"),
     ({"integration": None}, {"integration": "push"}, "ask", "project"),
     ({"integration": ["push"]}, {"integration": "merge"}, "ask", "project"),
 ])
 def test_integration(settings, monkeypatch, capsys, lead, roles, level, source):
-    """Only an absent setting falls through, and --json identifies the winning layer."""
+    """Per project only: config.json never grants integration, and --json says where the level came from."""
     monkeypatch.chdir(settings.tmp)
     settings.write(config={"roles": roles}, state={"projects": {str(settings.tmp.resolve()): {"lead": lead}}})
     assert cd.main(["integration"]) == 0
@@ -179,7 +179,7 @@ def test_integration_from_dev_worktree(settings, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {"integration": "ask", "source": "default"}
     settings.write(config={"roles": {"integration": "push"}})
     assert cd.main(["integration"]) == 0
-    assert capsys.readouterr().out == "push\n"
+    assert capsys.readouterr().out == "ask\n"
     settings.write(state={"projects": {str(repo.resolve()): {"lead": {"integration": "merge"}}}})
     assert cd.main(["integration"]) == 0
     assert capsys.readouterr().out == "merge\n"

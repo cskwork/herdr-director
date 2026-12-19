@@ -52,7 +52,7 @@ launch Claude or Codex. It gets basic support and only the flags listed for its 
   "engines": { "opencode": { "name": "OpenCode", "command": "opencode" } },  // "gemini": {} keeps Gemini CLI
   "rules": [{ "prefix": "~/work", "claude": "…", "codex": "…" }],
   "projects": { "/abs/root": { "claude": "…", "codex": "…" } },
-  "roles": { "lead": "claude", "dev": "codex", "integration": "ask" },
+  "roles": { "lead": "claude", "dev": "codex" },
   "models": { "claude": ["opus", "sonnet", "haiku"], "codex": [] },
   "accounts": { "claude": ["~/.claude-work"], "codex": [] },  // extra account folders (see Accounts)
   "feed_bottom_codex": false          // opt-in: filter Codex devs' redraws so their input stays at the bottom
@@ -113,9 +113,8 @@ fields into the current project and reports conflicting edits. A final expected-
   effort and mode even when the engines match. Dev permissions stay with the dev role.
 - `lead.integration` controls how the lead integrates reviewed work. `ask` waits for the user's go,
   `merge` permits a guarded merge into the task's base branch without pushing, and `push` also permits
-  pushing that branch after checks pass. Use the project's value, then `config.json` `roles.integration`,
-  then `ask`. An invalid value means `ask` even if a lower level grants permission. `roles.lead` is the
-  engine string in Settings. The CLI also accepts `roles.lead.integration` when `roles.lead` is an object.
+  pushing that branch after checks pass. It is per project only (no `config.json` default), so the CLI
+  always matches what Settings shows. Missing, invalid or unreadable means `ask`.
 - Optional `dev.engines` lists the allowed dev keys. The default (`dev.engine` > `roles.dev` > `codex`)
   is always allowed, even with an empty list. With a list, only the default and listed known keys
   are allowed, regardless of `lead_as_dev` or `multi_account`. A refusal exits 2 and lists the allowed
@@ -314,8 +313,8 @@ The mod looks for each lead prompt and `LEAD.md` under `mods/claudex/lead` first
 
 `claudex-dev integration [--json]` reads the main checkout's current level on each call, including from
 a linked worktree. It prints `ask`, `merge` or `push` and exits 0. With `--json` it prints
-`{"integration": "merge", "source": "project"}`. Source is `project` or `config` for the first setting
-present (even when invalid), otherwise `default`.
+`{"integration": "merge", "source": "project"}`. Source is `project` when the project sets the key (even
+to an invalid value), otherwise `default`.
 
 `claudex-accounts`, `claudex-status`, `claudex-statusline`, `claudex-open` and `claudex-restart-lead`
 accept `-h` and `--help` before reading settings, accounts or stdin or contacting Herdr.

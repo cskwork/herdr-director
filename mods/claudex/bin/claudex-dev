@@ -35,7 +35,7 @@ start --dry-run defaults to the current directory when --cwd is omitted. It prev
 
 Settings (precedence: permitted flags > state.json projects[<root>] > config.json > defaults), in
 $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
-    integration  state lead.integration > config roles.integration > ask. Invalid values mean ask.
+    integration  state lead.integration (per project only), else ask. Invalid values mean ask.
     engine  state dev.engine > config roles.dev > codex. The default is always allowed. dev.engines lists
             other permitted keys. Without it, "Lead can also be dev" (dev.lead_as_dev,
             on by default) also permits the lead engine (state lead.engine > config roles.lead
@@ -204,26 +204,15 @@ def _for_root(table: object, root: str) -> dict:
 
 
 def integration(root: str) -> tuple[str, str]:
-    """Resolve the lead's current permission. Only a missing key inherits the global default."""
+    """Resolve the lead's current permission: per project only, as Settings shows it. Anything else means ask."""
     state = _load_json(STATE)
     projects = state.get("projects", {}) if state is not None else None
     project = _root_entry(projects, root) if isinstance(projects, dict) else None
     lead = project.get("lead", {}) if isinstance(project, dict) else None
-    if not isinstance(lead, dict):
+    if not isinstance(lead, dict) or "integration" not in lead:
         return "ask", "default"
-    if "integration" in lead:
-        level, source = lead["integration"], "project"
-    else:
-        roles = _read_json(CONFIG).get("roles")
-        if not isinstance(roles, dict):
-            return "ask", "default"
-        # Settings uses roles.lead for the engine string. Also accept nested lead defaults.
-        if "integration" not in roles and isinstance(roles.get("lead"), dict):
-            roles = roles["lead"]
-        if "integration" not in roles:
-            return "ask", "default"
-        level, source = roles["integration"], "config"
-    return (level if level in ("merge", "push") else "ask"), source
+    level = lead["integration"]
+    return (level if level in ("merge", "push") else "ask"), "project"
 
 
 def project_root(cwd: str) -> str:
