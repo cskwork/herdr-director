@@ -2,6 +2,13 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.10] - 2026-12-19
+
+- Retake the README picture with the real claudex-dev syntax and calmer usage (2f64f9e)
+- Use real claudex-dev syntax and calmer usage in the sandbox demo (726a05b)
+- Refresh the README picture and add Board, List and Settings shots from the demo sandbox (dd7916b)
+- Make the UI sandbox an anonymized demo: fake agy, own HOME, numbered devs (5061f2b)
+
 ## [0.1.9] - 2026-12-19
 
 - Name the window in the Antigravity badge verdict after the pace merge (bb8de9f)
