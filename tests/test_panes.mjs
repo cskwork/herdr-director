@@ -1466,6 +1466,135 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   await h.drain();
 });
 
+test("Settings resolves defaults asynchronously per engine and effective account, without changing selections", async () => {
+  const h = host(), calls = [];
+  h.files[state] = JSON.stringify({ projects: { "/project": {
+    lead: { engine: "codex", account: "/lead" },
+    dev: { engine: "codex", agents: { codex: { account: "/extra" } } },
+  } } });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  h.exec = (cmd, args) => {
+    if (cmd === "test") return { code: 0 };
+    calls.push([...args]);
+    const model_label = args[3] === "claude" ? "Opus 5.5" : args[5] === "/lead" ? "GPT Lead"
+      : args[5] === "/extra" ? "GPT Extra" : "GPT Main";
+    return { code: 0, stdout: JSON.stringify({ model_label, effort: args[5] === "/lead" ? "high" : "medium" }) };
+  };
+  const render = () => { h.labels.length = 0; popup.render(h.cx); return h.labels.filter(s => s.startsWith("Default (")); };
+  const click = id => h.clicks[id]({}, h.cx);
+  assert.deepEqual(render(), []);
+  assert.ok(h.labels.includes("Default") && !h.labels.includes("default"));
+  render();
+  await h.drain();
+  assert.deepEqual(calls.sort(), ["/lead", "default"].map(dir =>
+    ["/app/mods/claudex/bin/claudex-status", "defaults", "--engine", "codex", "--account", dir, "--json"]));
+  assert.deepEqual(render(), ["Default (GPT Lead)", "Default (high)", "Default (GPT Main)", "Default (medium)"]);
+  click("s-dev-multi");
+  render();
+  h.controls["s-dev-multi-ack"].on_change(true, h.cx);
+  render();
+  h.controls["s-dev-multi-allow"].on_change(true, h.cx);
+  assert.deepEqual(render(), ["Default (GPT Lead)", "Default (high)"]);
+  click("s-dev-agent-claude");
+  render();
+  await h.drain();
+  assert.deepEqual(render(), ["Default (GPT Lead)", "Default (high)", "Default (Opus 5.5)", "Default (medium)"]);
+  click("s-dev-agent-codex");
+  assert.ok(render().includes("Default (GPT Extra)"));
+  click("s-lead-e-claude");
+  assert.ok(render().includes("Default (Opus 5.5)"));
+  await h.drain();
+  assert.equal(calls.length, 4);
+  assert.equal(popup.draft.dev.agents.codex.model, "");
+  assert.equal(popup.draft.lead.effort, "");
+  assert.doesNotMatch(JSON.stringify(h.published), /GPT|Opus|\/extra/);
+});
+
+test("missing account folders use the engine default and failed lookups retry without blocking the dialog", async () => {
+  const h = host(), calls = [];
+  h.files[state] = JSON.stringify({ projects: { "/project": { lead: { account: "/missing" } } } });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  h.exec = (cmd, args) => {
+    if (cmd === "test") return { code: 1 };
+    if (args[3] === "codex") return { code: 0, stdout: '{"model_label":null,"effort":"default"}' };
+    calls.push(args[5]);
+    return { code: 0, stdout: calls.length === 1 ? "invalid" : '{"model_label":"Opus","effort":"high"}' };
+  };
+  const render = () => { h.labels.length = 0; popup.render(h.cx); return h.labels; };
+  render();
+  await h.drain();
+  assert.ok(render().includes("Default"));
+  assert.ok(!h.labels.includes("Default (default)"));
+  await h.drain();
+  assert.deepEqual(calls, ["default"]);
+  h.now += 31000;
+  render();
+  await h.drain();
+  assert.ok(render().includes("Default (Opus)"));
+  assert.equal(popup.draft.lead.account, "/missing");
+  h.now += 181000;
+  render();
+  await h.drain();
+  assert.deepEqual(calls, ["default", "default", "default"]);
+});
+
+test("lead summary and headers share cached defaults until live model and effort arrive", async () => {
+  const h = host(), calls = [];
+  h.files[state] = JSON.stringify({ projects: { "/project": {
+    dev: { engine: "claude", multi_account: { enabled: true, ack_at: "today" },
+      agents: { codex: { account: "/agent" } } },
+  } } });
+  const { view, pane } = await h.main();
+  pane.program = shell;
+  const header = h.init({ ...space, part: "head", slot: "lead" });
+  await h.drain();
+  h.exec = (cmd, args) => {
+    if (cmd === "test") return { code: 0 };
+    calls.push([args[3], args[5]]);
+    const model = args[5] === "default" ? "Opus 5.5" : "GPT Agent";
+    return { code: 0, stdout: JSON.stringify({ model, effort: args[5] === "/live" ? "low" : "high" }) };
+  };
+  const render = copy => {
+    h.labels.length = 0;
+    if (copy === view) copy.render(h.cx);
+    else copy.renderHead({ ansi1: "#ff0000" }, h.cx);
+    return h.labels;
+  };
+  assert.ok(render(header).includes("Default"));
+  render(view);
+  await h.drain();
+  render(view);
+  assert.match(h.tips["claudex-start"], /model Opus 5\.5$/);
+  assert.ok(render(header).includes("Opus 5.5"));
+  assert.ok(h.labels.includes("effort: high"));
+  assert.deepEqual(calls, [["claude", "default"]]);
+  const status = { engine: "claude", model_default: "Sonnet 5", effort: "default" };
+  view.live.batch = { lead: pane.terminal, status: { [pane.terminal]: status } };
+  assert.ok(render(header).includes("Sonnet 5"));
+  assert.ok(h.labels.includes("effort: high"));
+  Object.assign(status, { model_label: "Haiku", effort: "max" });
+  assert.ok(render(header).includes("Haiku"));
+  assert.ok(h.labels.includes("effort: max"));
+
+  h.terms.push({ address: "t2", state: "live", labels: {
+    "claudex.project": "/project", "claudex.role": "dev", "claudex.engine": "codex",
+  } });
+  const feed = h.init({ ...space, part: "head", slot: "feed" });
+  await h.drain();
+  render(feed);
+  await h.drain();
+  assert.ok(render(feed).includes("GPT Agent"));
+  assert.ok(h.labels.includes("reasoning: high"));
+  view.live.batch.status.t2 = { engine: "codex", account: { dir: "/live" }, model_default: "GPT Live" };
+  assert.ok(render(feed).includes("GPT Live"));
+  assert.ok(!h.labels.includes("reasoning: high"));
+  await h.drain();
+  assert.ok(render(feed).includes("reasoning: low"));
+  assert.deepEqual(calls, [["claude", "default"], ["codex", "/agent"], ["codex", "/live"]]);
+});
+
 test("restricted dev accounts stay saved and become available when the multi-account switch is enabled", async () => {
   const h = host();
   h.files[state] = JSON.stringify({ projects: { "/project": { dev: {

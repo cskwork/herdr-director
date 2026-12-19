@@ -111,6 +111,37 @@ test("a live card takes precedence until exit, then only live teammates count", 
   assert.equal(h.counts(), "0 devs · 0 working · 0 waiting");
 });
 
+test("dev numbers lead live, opened and review cards without changing counts or branch selection", async () => {
+  const h = host(), dev = liveDev(ticket.dev);
+  dev.labels["claudex.task"] = "Update README";
+  dev.labels["claudex.number"] = "2";
+  h.terms = [dev];
+  h.tickets = [{ ...ticket, dev_number: 7 }];
+  await h.tick(2000);
+  assert.ok(h.render().includes("Dev #2 · Update README"));
+  assert.ok(h.labels.includes("1 · 1 working"));
+  assert.ok(h.tips.includes("Dev #2 · Update README"));
+  h.feed.shownDev = () => dev.address;
+  assert.ok(h.render().includes("Dev #2 · Update README"));
+  assert.ok(h.labels.includes("← Devs"));
+  h.feed.shownDev = () => null;
+  delete dev.labels["claudex.number"];
+  assert.ok(h.render().includes("Dev #7 · Update README"));
+  dev.state = "exited";
+  assert.ok(h.render().includes("Dev #7 · T-1"));
+  assert.ok(h.labels.includes(ticket.title));
+  assert.ok(h.labels.includes("0"));
+  h.click();
+  assert.equal(h.main.live.review.branch, branch);
+
+  h.tickets[0].dev_number = -1;
+  await h.tick(2000);
+  assert.ok(h.render().includes(ticket.id));
+  dev.state = "live";
+  dev.labels["claudex.number"] = "2x";
+  assert.ok(h.render().includes("Update README"));
+});
+
 test("the Board pill shares the Devs and Files polls and counts only open tickets", async () => {
   const h = host();
   const count = () => {

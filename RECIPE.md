@@ -41,17 +41,19 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    shows access and the account's last known weekly usage. Multiple accounts replace the engine and account
    with a red `⚠ MULTI` badge and a `multi user` pill and hide account usage.
    - **list** — Live devs appear newest first, with an engine tint and content up to 640px wide. The title
-     gets its own line. The next shows the state, worktree slug and any progress report. **Needs lead**
+     starts with **Dev #N ·** when a number is known. The terminal number takes precedence over the
+     open ticket's number. The next line shows the state, worktree slug and any progress report. **Needs lead**
      marks a blocked dev. Hover over the state for the engine and account. Basic agents show the engine
      and mode, using the configured mode when the agent reports none. Full agents show session figures
      below. Click a live card to watch its terminal unless it already has its own pane.
      Below the live cards, each ticket in review whose dev has exited keeps a compact card while a linked
-     worktree has `claudex/<slug>` checked out. It shows the ticket ID, title, `in review` and branch.
+     worktree has `claudex/<slug>` checked out. It shows **Dev #N ·** when saved on the ticket, followed
+     by the ticket ID, title, `in review` and branch.
      Click it to open **Files** on that branch. With no cards, the list shows "No dev running." and a hint
      to ask the lead.
-   - **one dev**: its card with a **← Devs** button, then the bottom pane (named `Claudex · <task>`) shows that
-     dev's live terminal. With the list shown, that bottom pane is shrunk to its minimum, 12px above the
-     window's bottom edge, and holds a blank, silent shell.
+   - **one dev** — The card has a **← Devs** button. The bottom pane shows the dev's live terminal under
+     `Claudex · Dev #N · <task>` or `Claudex · <task>` when unnumbered. With the list shown, that pane
+     shrinks to its minimum, 12px above the window's bottom edge, and holds a blank, silent shell.
 4. **Files column** (optional, far right, full height under the bar, minimum + 320px, pane `Claudex files`). A
    32px header with two segments, **Files** and **Tickets** followed by a small pill showing the open ticket
    count, and a ⟳ refresh.
@@ -99,7 +101,9 @@ the current choice. Choose another default before disallowing it. The first save
 of allowed agents and copies the original default's settings to its entry in `dev.agents`.
 
 - **Full support** includes Model, Effort/Reasoning, Permissions/Approvals and Account. Account selectors
-  are at most 360px wide. When a saved account is restricted, a note names it and explains the fallback.
+  are at most 360px wide. Model and effort choices show the selected account's defaults, for example
+  **Default (Opus 5.5)** and **Default (high)**. They read **Default** while loading or when unknown.
+  When a saved account is restricted, a note names it and explains the fallback.
   Expand **Multiple account devs** below Account to read the warning. Tick **I have read and understood**
   before enabling the switch.
 - **Basic support** offers Mode and an optional Command. An empty field uses the configured or catalog
@@ -115,6 +119,9 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Agent states**, for the lead dot, dev cards and ticket rows: working = the dot in the engine color
   (`#D97757` Claude, `#4E8DEB` Codex) pulsing opacity 0.4 → 1 every 1.2 s; blocked = an `ansi3` dot
   with **Needs lead** on dev cards; idle and done = dim dot, `idle`. Headers refresh every 4 s from `claudex-status`.
+- **Model and effort** in the lead header and live dev cards preview the role's settings until the terminal
+  reports its own values. The **Start lead** tooltip also previews the selected model. Claudex looks up
+  defaults in the background with `claudex-status defaults` and reuses them for three minutes per engine and account.
 - **Opening**: palette → **Claudex**, or New tab → **Claudex**. One Claudex tab per space: opening it again
   selects the existing tab. In a remote space it shows "Claudex needs a local space. Remote spaces are not
   supported." The first open builds the layout (one pane action per 150 ms step) and focuses the lead.

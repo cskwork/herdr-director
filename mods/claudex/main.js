@@ -204,8 +204,41 @@ const cut = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + "…" : s || "");
 const oneLine = (s) => String(s).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ");
 const base = (f) => norm(f).split("/").pop() || f;
 const stateOf = (t) => (typeof t?.status === "string" ? t.status : t?.status?.state) || null;
-const devLabel = (t) => t?.labels?.[TASK] || t?.name || t?.address || "?";
 const devSlug = (d) => d.labels?.["claudex.slug"] || d.name?.replace(/^cx-/, "");
+const numberedTitle = (number, title) => number ? `Dev #${number} · ${title}` : title;
+const devLabel = (t, cards) => {
+  const label = t.labels?.["claudex.number"];
+  const number = (label && TicketsPart.devNumber(label)) || cards?.numbers?.[devSlug(t)];
+  return numberedTitle(number, t.labels?.[TASK] || t.name || t.address || "?");
+};
+
+const concrete = value => validText(value) && !/^default( model)?$/i.test(value.trim()) ? value : "";
+const defaultChoice = value => value ? `Default (${value})` : "Default";
+// Account defaults are shared by the dialog, bar and headers. Publish only a redraw, never account data.
+const defaultsCache = new Map();
+function accountDefaults(cx, engine, account) {
+  const dir = tilde(account) || "default", key = JSON.stringify([engine, dir]), now = Date.now();
+  const cached = defaultsCache.get(key);
+  if (cached?.expires > now) return cached;
+  if (!cx || !fullEngine(engine)) return {};
+  for (const [k, entry] of defaultsCache) if (entry.expires <= now) defaultsCache.delete(k);
+  const entry = { expires: now + 180000 };
+  defaultsCache.set(key, entry);
+  cx.spawn(async () => {
+    try {
+      // Match the launch fallback for a saved folder that has disappeared.
+      const missing = dir !== "default" && (await exec("test", ["-d", dir], { timeout: 1000 })).code !== 0;
+      const r = await tool("claudex-status", ["defaults", "--engine", engine, "--account", missing ? "default" : dir, "--json"], 5000);
+      if (r.code !== 0) throw new Error();
+      const result = JSON.parse(r.stdout);
+      entry.model = concrete(result.model_label) || concrete(result.model);
+      entry.effort = concrete(result.effort);
+    } catch { entry.expires = Date.now() + 30000; }
+    redraw();
+  }, { owner: null });
+  return entry;
+}
+
 const progressWidth = 46;
 const devCounts = (devs) => {
   const working = devs.filter((d) => stateOf(d) === "working").length;
@@ -662,6 +695,8 @@ export default class Claudex extends View {
     }
     // The banner and Swap consume the effective default. Keep the legacy fields on disk untouched.
     const agents = new Map([[dev.engine, null], [lead.engine, null]]);
+    // A live card may belong to another allowed engine, even when both roles use the same one.
+    if (this.part === "head") for (const key of FULL_ENGINES) agents.set(key, null);
     for (const row of this.engines || []) agents.set(row.key, row.settings);
     dev.agents = Object.fromEntries([...agents].map(([key, resolved]) => [key, this.agentSettings(key, dev, lead, resolved)]));
     Object.assign(dev, { model: "", effort: "", account: "" }, dev.agents[dev.engine]);
@@ -1293,6 +1328,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         }
         count = openCount(files.tickets);
         cards = await FilesPart.devCards(files, folder);
+        cards.numbers = Object.create(null);
+        // Older terminals have no number label. Reuse the board that already supplies progress.
+        if (!files.tickets?.error) for (const { dev, dev_number } of files.tickets?.open || []) {
+          if (typeof dev === "string" && dev) cards.numbers[dev] ??= TicketsPart.devNumber(dev_number);
+        }
       } catch {} // Clear stale ticket data and retry on the next poll.
       finally { this.readingCards = false; }
       if (this.reviewState() !== state) return;
@@ -1378,7 +1418,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       this.feedSize = reset ? "header-minimum" : "detail";
       return false;
     }
-    const name = pick ? `${FEED} · ${cut(devLabel(pick), 60)}` : FEED;
+    const name = pick ? `${FEED} · ${cut(devLabel(pick, this.live.review?.cards), 60)}` : FEED;
     if (feed.name !== name) run("pane.rename", { pane: feed.pane, name });
     return true;
   }
@@ -1493,9 +1533,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
-  leadSummary(lead) {
+  leadSummary(lead, cx) {
     const mode = this.modeChoices(lead.engine).find((m) => m.value === lead.mode);
-    return `${this.engineName(lead.engine)} · account ${this.leadLabel} · ${mode.label} · model ${lead.model || "default"}`;
+    const model = concrete(lead.model) || accountDefaults(cx, lead.engine, this.leadDir ?? lead.account).model || "Default";
+    return `${this.engineName(lead.engine)} · account ${this.leadLabel} · ${mode.label} · model ${model}`;
   }
   leadShell(pane) {
     if (pane?.program?.shell !== true) return false;
@@ -2169,7 +2210,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .when(Boolean(worktree), (el) => el.child(div().flex_none().text_size(10).px(4).rounded(4).bg(t.selected).child("worktree")));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     if (this.unavailable) return h_flex().size_full().px(12).items_center().bg(t.background)
       .text_color(t.ansi3).text_size(12).child(this.unavailable);
@@ -2177,7 +2218,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return h_flex().size_full().px(12).items_center().bg(t.background).text_color(t.dim).text_size(12)
         .child(this.lost ? "Claudex: open it from the palette or the New tab menu while a space is shown." : "Opening Claudex…");
     }
-    if (this.part === "head") return this.renderHead(t);
+    if (this.part === "head") return this.renderHead(t, cx);
     if (this.part === "board") return this.renderBoard(t);
     if (this.filesFolder && this.filesFolder !== this.panelFolder() && this.sub.tickets?.form) {
       return v_flex().size_full().child(div().p(8).text_size(12).text_color(t.ansi3)
@@ -2185,9 +2226,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(div().flex_1().min_h(0).child(this.sub.render(t)));
     }
     if (this.sub) return this.sub.render(t);
-    if (this.part === "settings") return this.renderSettings(t);
+    if (this.part === "settings") return this.renderSettings(t, cx);
     if (this.part === "loader") return div();
-    return this.renderBar(t);
+    return this.renderBar(t, cx);
   }
 
   updateButton(t) {
@@ -2232,7 +2273,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         canSwap ? cx => this.swapRoles(cx) : null, armed ? t.ansi3 : null)));
   }
 
-  renderBar(t) {
+  renderBar(t, cx) {
     if (this.building ? !this.building.expired : this.barAlone()) return this.renderLoader(t);
     const tab = this.inTab(), lead = this.leadOf(tab);
     // The pane list can still be incomplete while the window is hidden.
@@ -2268,7 +2309,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         })))
       .when(Boolean(this.building), (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Setting up…")))
       .when(Boolean(lead?.program?.shell), (el) => el.child(this.btn(t, "claudex-start", guarded ? "Start anyway" : "Start lead",
-        guarded ? `Start the lead in ${folder}` : roles ? this.leadSummary(roles.lead) : "Reload settings and try again",
+        guarded ? `Start the lead in ${folder}` : roles ? this.leadSummary(roles.lead, cx) : "Reload settings and try again",
         (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded ? t.ansi3 : null)))
       .when(Boolean(updates.latest || updates.busy), (el) => el.child(this.updateButton(t)))
       .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", () => this.openSettings()))
@@ -2282,7 +2323,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   leadHeight() { return Math.min(HEAD_H, shared(`claudex.headH.${this.space()?.id}`) || HEAD_H); }
   teamHeight() { return this.leadHeight() + 2; }
 
-  renderDevs(t, devs, status, team, defaultEngine) {
+  renderDevs(t, devs, status, team, roles, cx) {
     const root = v_flex().id("claudex-devs").size_full().min_h(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(12)
       .child(team);
@@ -2291,7 +2332,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const card = (dev, opened) => {
       const slug = devSlug(dev);
       const progress = !opened && slug && cards?.progress[slug];
-      return this.devBanner(t, dev, status?.[dev.address], defaultEngine, opened, progress);
+      return this.devBanner(t, dev, status?.[dev.address], roles, opened, progress, cx);
     };
     if (addr) {
       // Keep Back available until the feed detaches, even if the terminal just exited.
@@ -2307,16 +2348,17 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const list = v_flex().id("claudex-dev-list").flex_1().min_h(0).overflow_y_scrollbar();
     for (const d of devs) {
       const taken = attached.has(d.address), age = devAge(d);
-      const tip = [devLabel(d), age && `Time since start: ${age}`, taken ? "Already open in its own pane" : "Show terminal"];
+      const tip = [devLabel(d, cards), age && `Time since start: ${age}`, taken ? "Already open in its own pane" : "Show terminal"];
       list.child(card(d, false).border_b_1().border_color(t.border).tooltip(tip.filter(Boolean).join("\n"))
         .when(!taken, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.pickDev(d.address))));
     }
-    for (const { id, title, branch } of reviews) {
+    for (const { id, title, branch, dev_number } of reviews) {
+      const label = numberedTitle(TicketsPart.devNumber(dev_number), id);
       list.child(banner(t, `claudex-review-${id}`).w_full().flex_none().py(6).border_b_1().border_color(t.border)
-        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${id} · ${title}\nShow ${branch} in Files`)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${label} · ${title}\nShow ${branch} in Files`)
         .on_click(() => this.pickReview(branch))
         .child(bannerLine().max_w(CARD_W)
-          .child(div().flex_none().text_color(t.muted).child(id))
+          .child(div().flex_none().text_color(t.muted).child(label))
           .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
           .child(div().flex_none().text_color(t.ansi3).child("in review")))
         .child(div().min_w(0).max_w(CARD_W).truncate().text_color(t.dim).child(branch)));
@@ -2347,10 +2389,21 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(div().h_full().w(fill).rounded(2).bg(t.accent)));
   }
 
-  devBanner(t, dev, st, defaultEngine, opened, progress) {
+  // Live fields win. Before the first report, preview this role's settings for the terminal's engine.
+  sessionLabels(cx, engine, st, settings) {
+    const preview = st?.account ? null : settings;
+    const model = concrete(st?.model_label) || concrete(st?.model) || concrete(st?.model_default) || concrete(preview?.model);
+    const effort = concrete(st?.effort) || concrete(preview?.effort);
+    const account = st?.account?.default ? "" : st?.account?.dir ?? preview?.account;
+    const defaults = (!model || !effort) && account != null ? accountDefaults(cx, engine, account) : {};
+    return { ...(st ?? { limits: [] }), engine, model_label: model || defaults.model || "Default",
+      effort: effort || defaults.effort || "Default" };
+  }
+
+  devBanner(t, dev, st, roles, opened, progress, cx) {
     const width = Math.min(this.headW ?? CARD_W, CARD_W);
-    const engine = st?.engine || dev.labels?.[ENGINE] || defaultEngine;
-    const tint = this.engineTint(t, engine), title = devLabel(dev);
+    const engine = st?.engine || dev.labels?.[ENGINE] || roles?.dev.engine;
+    const tint = this.engineTint(t, engine), title = devLabel(dev, this.reviewState()?.cards);
     const state = stateOf(dev) || st?.state, waiting = state === "blocked";
     const slug = devSlug(dev);
     const root = banner(t, `claudex-dev-${dev.address}`).w_full().flex_none().py(5);
@@ -2377,12 +2430,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     }
     if (progress) info.child(this.devProgress(t, progress));
     body.child(row);
-    if (st && fullEngine(engine)) this.finishBanner(t, body, info, "dev", { ...st, engine, state }, width);
-    else body.child(info);
+    if (fullEngine(engine)) {
+      const agent = roles?.dev.agents?.[engine];
+      const settings = agent && this.devAccountBlocked(engine, agent.account, roles) ? { ...agent, account: "" } : agent;
+      this.finishBanner(t, body, info, "dev", this.sessionLabels(cx, engine, st, settings), width);
+    } else body.child(info);
     return root.child(body);
   }
 
-  renderHead(t) {
+  renderHead(t, cx) {
     const slot = props()?.slot === "feed" ? "feed" : "lead", team = slot === "feed";
     const pub = live.get(this.space()?.id)?.batch || {};
     const roles = this.ready && !this.settingsError ? this.roles() : null;
@@ -2420,8 +2476,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const place = this.project && st?.place?.repo !== this.project && live.get(this.spaceId)?.folder
       ? { cwd: this.project } : st?.place;
     if (!team && place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, place));
-    const head = this.finishBanner(t, root, row, slot, st && { ...st, engine });
-    return team ? this.renderDevs(t, devs, pub.status, head, engine) : head;
+    if (!team && fullEngine(engine)) st = this.sessionLabels(cx, engine, st, roles?.lead.engine === engine ? roles.lead : null);
+    const head = this.finishBanner(t, root, row, slot, st);
+    return team ? this.renderDevs(t, devs, pub.status, head, roles, cx) : head;
   }
 
   // On one line the identity can shrink, but the limits and controls must stay in view.
@@ -2451,7 +2508,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (team) {
       if (stacked) figures.min_h(18); // Reserve the second line even when no pills fit.
     } else {
-      const model = st.model_label || st.model || (fullEngine(engine) ? "default model" : "");
+      const model = st.model_label || st.model;
       figures.when(slot !== "dev" && room >= limitWidth + 7, (el) => el.child(stateDot(t, this.engineTint(t, engine), st.state)))
         .when(Boolean(model) && w >= 80, (el) => el.child(div().min_w(0).truncate().tooltip(model).child(model)))
         .when(fullEngine(engine) && Boolean(st.effort) && w >= 360, (el) => el.child(codex
@@ -2479,16 +2536,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return root.child(line).when(stacked, (el) => el.child(figures));
   }
 
+  devAccountBlocked(engine, account, { lead, dev }) {
+    if (dev.multi_account?.enabled || !account || account === "default") return false;
+    const permitted = engine === dev.engine
+      ? ((!this.draftBase || engine === this.draftBase.dev.engine) && this.stateFile.projects?.[this.stateKey]?.dev?.account)
+      : (engine === lead.engine && lead.account);
+    return account !== permitted;
+  }
   accountSelect(t, role, R, engine) {
     const choices = this.accountChoices(role, { engine, account: R.account }), menu = this.accountMenus[role];
-    const { lead, dev } = this.draft;
-    const gate = role === "dev" && !dev.multi_account?.enabled;
-    const permitted = engine === dev.engine
-      ? (engine === this.draftBase.dev.engine && this.stateFile.projects?.[this.stateKey]?.dev?.account)
-      : (engine === lead.engine && lead.account);
-    const blocked = a => gate && a.value !== "" && a.value !== permitted;
+    const blocked = a => role === "dev" && this.devAccountBlocked(engine, a.value, this.draft);
     const tip = "Turn on Allow multiple account devs in Settings > Devs to choose another account.";
-    const disabled = gate && !R.account && !choices.some(a => a.value && !blocked(a));
+    const disabled = role === "dev" && !this.draft.dev.multi_account?.enabled && !R.account
+      && !choices.some(a => a.value && !blocked(a));
     const id = `s-${role}-account`, open = !disabled && this.openAccount === role;
     const selected = choices.findIndex((a) => a.value === (R.account || ""));
     const current = choices[selected], active = choices[menu.index] ? menu.index : selected;
@@ -2715,7 +2775,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .when(Boolean(updates.latest || updates.busy), (el) => el.child(this.updateButton(t))));
     return root;
   }
-  renderSettings(t) {
+  renderSettings(t, cx) {
     const P = props() || {}, version = this.versionInfo();
     const root = v_flex().id("claudex-settings").size_full().min_h(0).overflow_hidden().bg(t.popover ?? t.background).text_color(t.foreground).text_size(12.5)
       .on_size_change((s, cx) => {
@@ -2759,10 +2819,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const note = text => div().text_size(11.5).text_color(t.dim).child(text);
     const fullSettings = (panel, role, R, engine) => {
       const terms = this.termsFor(engine), efforts = this.efforts(engine);
+      const account = role === "dev" && this.devAccountBlocked(engine, R.account, D) ? "" : R.account;
+      const defaults = accountDefaults(cx, engine, account);
       return panel
-        .child(line("Model", this.models(engine).map((m) => choice(`s-${role}-m-${m || "def"}`, m || "default", R.model === m, () => { R.model = m; }))))
+        .child(line("Model", this.models(engine).map((m) => choice(`s-${role}-m-${m || "def"}`,
+          concrete(m) || defaultChoice(defaults.model), R.model === m, () => { R.model = m; }))))
         .child(note('Add models under "models" in data/claudex/config.json.'))
-        .child(line(terms.effort, efforts.map((e) => choice(`s-${role}-f-${e || "def"}`, e || "default", R.effort === e, () => { R.effort = e; }))))
+        .child(line(terms.effort, efforts.map((e) => choice(`s-${role}-f-${e || "def"}`,
+          e || defaultChoice(defaults.effort), R.effort === e, () => { R.effort = e; }))))
         .child(modeLine(role, R, engine, terms.mode))
         .child(line("Account", [this.accountSelect(t, role, R, engine)]));
     };
