@@ -158,7 +158,7 @@ Claudex types your ticket actions into the lead terminal once the lead is idle, 
 
 Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.
 
-![Settings: on the left the lead block (engine Claude Code, model, effort, permissions and account); on the right the Devs block with Codex, Claude Code and Antigravity allowed, Codex as the default, and Codex's detail with model, reasoning, approvals and account](docs/settings.png)
+![Settings: on the left the lead block (engine Claude Code, model, effort, permissions and account); on the right the Devs block with Codex, Claude Code and Antigravity allowed, Codex as the default, and Antigravity's detail with its models from agy, effort, permissions, account and Google sign-in](docs/settings.png)
 
 - **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
 - **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
@@ -299,7 +299,7 @@ The window must be on screen, so keep your desktop unlocked. Run `scripts/ui-san
 
 To regenerate `preview.png` and `docs/*.png`, run `CLAUDEX_UI_SANDBOX=/tmp/acme scripts/ui-sandbox start --demo
 --up-to-date` and `shot` the tab, then the dialogs `open board --board`, `open board --list --form T-14` and
-`open settings --agent codex`, cropped and scaled to 1600 px wide (`sips -Z 1600`). Check every picture for
+`open settings --agent agy`, cropped and scaled to 1600 px wide (`sips -Z 1600`). Check every picture for
 personal data before you commit it.
 
 ## Versioning
