@@ -32,6 +32,8 @@ git clone https://github.com/leo-kling/herdr-claudex.git && cd herdr-claudex && 
 
 1. In your project’s Herdr space, choose **New tab → Claudex**.
    Keep the Claudex tab on screen while it sets up.
+   If the space opens outside Git, Claudex leaves the lead at a shell prompt. Open a space in the
+   project folder, or click **Start anyway** to run the lead in the displayed folder.
 2. Claude leads by default. Codex handles dev tasks. **Only have one?** Choose it for both roles in **Settings**
    and click **Save**.
    If Claude Code asks about the folder on first launch, choose **Yes, I trust this folder** only if you trust
@@ -47,6 +49,12 @@ git clone https://github.com/leo-kling/herdr-claudex.git && cd herdr-claudex && 
    > Merge the README change locally. Don’t push.
 
 ## How it works
+
+Claudex starts with the space folder. When the lead creates or updates a ticket or starts a dev in
+another Git repository, the bar, Tickets, Devs, Files and project settings follow the latest repository.
+Changing directories alone leaves the panel in place. Linked worktrees share their main checkout’s
+project. Switching projects leaves the running lead alone. Its next launch uses the selected project.
+If you’re editing a ticket, save or cancel it to let the Files column switch projects.
 
 The lead opens a **ticket** to track each project change. It can handle tiny edits itself.
 For larger requests, it gives each dev an independent task and a separate set of files to edit.

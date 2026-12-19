@@ -1,5 +1,6 @@
 """Exercise the installed-style CLI in isolated folders and real Git worktrees."""
 import json
+import os
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +11,11 @@ import pytest
 CLI = Path(__file__).resolve().parents[1] / "mods" / "claudex" / "bin" / "claudex-ticket"
 FILE = Path(".claudex/tickets.json")
 STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+
+
+@pytest.fixture(autouse=True)
+def isolate_terminal(monkeypatch):
+    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
 
 
 def ticket(cwd, *args, exit_code=0):
@@ -315,6 +321,31 @@ def test_linked_metadata_is_refused(tmp_path):
 def git(*args):
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
                    check=True, capture_output=True)
+
+
+def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypatch):
+    repo, work = tmp_path / "main checkout", tmp_path / "linked"
+    git("init", "-q", repo)
+    git("-C", repo, "commit", "-qm", "base", "--allow-empty")
+    git("-C", repo, "worktree", "add", "-q", "--detach", work)
+    hc = tmp_path / "hc"
+    hc.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\necho noise\nexit 1\n')
+    hc.chmod(0o700)
+    log = tmp_path / "labels"
+    monkeypatch.setenv("LOG", str(log))
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    ticket(repo, "add", "No terminal")
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7")
+    ticket(work, "list")
+    ticket(work, "board")
+    ticket(work, "add", "View", "--by", "user")
+    ticket(work, "done", "T-99", exit_code=3)
+    ticket(tmp_path, "add", "Outside Git")
+    assert not log.exists()
+    assert ticket(tmp_path, "add", "Lead", "--root", work) == "T-3\n"
+    ticket(work, "set", "T-3", "--status", "doing")
+    assert json.loads(ticket(repo, "done", "T-3", "--json"))["changed"]
+    assert log.read_text().splitlines() == ["label", "t7", f"claudex.project={repo.resolve()}"] * 3
 
 
 def test_separate_git_dir_and_submodule_use_their_own_checkout(tmp_path):

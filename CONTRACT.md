@@ -43,8 +43,10 @@ with Codex 0.178), hence off by default.
 - `accounts`: extra account folders per engine, see Accounts.
 
 `state.json` holds the settings for each project's main checkout. A subdirectory and a linked worktree share
-the main checkout's settings, command overrides and dev list. The lead still runs in the space's own folder.
-Outside Git, the folder is the project.
+the main checkout's settings, command overrides and dev list. Launch in the original folder while
+working in its repository. When following a different repository, launch in its main checkout.
+Outside Git, the folder is the project. Automatic launch and recovery there require an explicit
+**Start anyway** in the bar for this tab. The normal shell verification still applies.
 
 The mod accepts missing settings files. An unreadable file, invalid JSON or invalid role settings pause lead
 launches and restarts and show an error. Start lead retries the read after a repair. Settings merges edited
@@ -166,7 +168,7 @@ This applies equally to first start, resume and fallback. The mod merges its sta
 The mod splits base commands into shell words without evaluating shell code. It rejects `env --chdir` and
 `env --split-string` because they can change the working directory or the command after validation.
 
-All lead launches use Bash and stop if changing to the space folder fails. Start lead shows the engine,
+All lead launches use Bash and stop if changing to the selected folder fails. Start lead shows the engine,
 account label, mode and model. Start and restart send only a Bash invocation with a private, single-use script
 path to the interactive shell, keeping environment values out of the input and shell history.
 
@@ -284,6 +286,15 @@ or the tab gains another pane. While it is open, its pane is never a main copy's
 new main copy's init before it lists the new tab, when the launcher's pane is the space's only Claudex pane.
 A main copy also forgets a bar whose pane has gone and looks for its own again.
 
+The launcher passes the space folder as `props.folder` to the main copy. In a Git project,
+successful lead-side ticket writes (`add`, `set`, `done`) and dev launches or reuse (`start`, `run`)
+best-effort label `$HC_TERMINAL_ID` with `claudex.project=<main checkout>`. Reads, view actions,
+automatic review updates and dry runs do not select a project. A failed label never fails the command.
+Only the verified local lead's latest label selects the project for the bar, headers, devs, Files,
+Tickets, notifications and newly opened Settings. An open Settings dialog stays bound to its
+original project. Files waits for an open ticket edit to finish before changing boards.
+A queued restart cannot transfer to another project.
+
 Each lead and feed split gets a unique marker as Bash's `$0`. The main copy saves the marker and the
 tab, pane, terminal and creation time in its own `localStorage`. It checks them against the live terminal
 before acting. Once that identity is pinned and argv still shows the marker, Claudex also writes the
@@ -291,7 +302,8 @@ marker as the terminal's `claudex.marker` core label (`hc label`). A core restar
 crash) relaunches a kept terminal as a plain shell with the same address, creation time and labels, but
 its argv loses the marker. The label then stands in for the argv marker, but only for that saved pane,
 terminal and creation time. It never claims a new split. A pinned pane with neither marker stays
-unverified. When a restarted lead pane holds a bare shell, Claudex starts the lead there once per
+unverified. When a restarted lead pane holds a bare shell and the folder permits automatic launch,
+Claudex starts the lead there once per
 relaunched shell PID, recorded as `recovered`, with the same checks as Start lead. A failed start is not
 retried. The shell the lead's own launcher leaves when the agent quits still carries the marker and
 waits for Start lead. For a slot without a saved identity, it adopts a single matching local terminal in its
@@ -510,7 +522,8 @@ and adds `"done"` only after accepting the request for that terminal.
 While a restart runs, the newest further request remains queued for the same terminal. Requests never
 transfer to a replacement terminal.
 
-A request at an owned shell starts the lead with the saved settings and no interrupt. Returning to
+A request at an owned shell starts the lead with the saved settings and no interrupt, subject to
+the same **Start anyway** check outside Git. Returning to
 the shell while waiting cancels the request. Start lead supersedes any queued request.
 For a running lead, CLI and Settings restarts require 1.5 seconds of observed `idle` or `done`
 on the same live lead within 60 seconds of acceptance. A timeout cancels the restart with a notice.

@@ -520,6 +520,16 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+def label_project(root: str) -> None:
+    """Tell the panel about a lead action, without making tickets depend on hc."""
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    try:
+        if terminal and (Path(root) / ".git").exists():
+            subprocess.run(["hc", "label", terminal, f"claudex.project={root}"], capture_output=True, timeout=2)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.DEBUG if os.environ.get("CLAUDEX_DEBUG") else logging.WARNING,
                         format="claudex-ticket: %(message)s")
@@ -539,7 +549,12 @@ def main(argv: list[str]) -> int:
                 return 3
             # One lock for every writer (the lead's CLI and the view, which calls this CLI too).
             meta.lock()
-            return write_command(meta, root, args)
+            code = write_command(meta, root, args)
+            if code == 0 and getattr(args, "by", None) == "lead":
+                meta.close()  # Never wait for hc with the writer lock held.
+                meta = None
+                label_project(root)
+            return code
         if args.cmd == "next":
             if meta:
                 meta.lock(exclusive=False)

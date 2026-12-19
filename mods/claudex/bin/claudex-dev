@@ -850,6 +850,16 @@ def preview(args: list[str]) -> str:
     return shlex.join(["hc", *words])
 
 
+def label_project(root: str) -> None:
+    """Publish at dispatch, before waiting for startup or the dev's turn."""
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    try:
+        if terminal and (Path(root) / ".git").exists():
+            subprocess.run(["hc", "label", terminal, f"claudex.project={root}"], capture_output=True, timeout=2)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
 def start(name: str, cwd: str, task: str = "", effort: str = "", model: str = "",  # pylint: disable=too-many-arguments
           engine: str = "", mode: str = "", dry_run: bool = False, account: str | None = None) -> DevTerminal | str:
     """Return a verified terminal, or a redacted command preview for --dry-run."""
@@ -869,6 +879,7 @@ def start(name: str, cwd: str, task: str = "", effort: str = "", model: str = ""
                 or old.get("cwd") != cwd):
             raise RuntimeError(f"{term}: incompatible launch settings, refusing to reuse it")
         dev.launch = launch
+        label_project(root)
         log.info("%s already live: reused", term)
         return dev
     if old:
@@ -876,6 +887,7 @@ def start(name: str, cwd: str, task: str = "", effort: str = "", model: str = ""
     # A concurrent creator could acquire the name between lookup and run.
     dev = DevTerminal(name, root, launch=launch, instance=instance, fresh=True)
     hc(*args)
+    label_project(root)
     answered: set[str] = set()
     deadline = time.monotonic() + READY_S
     while time.monotonic() < deadline:
@@ -952,7 +964,9 @@ def review_tickets(dev: DevTerminal) -> None:
     """Hand a finished run back to the lead without changing the run's exit code."""
     def ticket(*args: str) -> str:
         cli = Path(__file__).resolve().with_name("claudex-ticket")
+        # A late review from an older run must not steal the panel back.
         return subprocess.run(["python3", str(cli), *args, "--root", dev.root],
+                              env={**os.environ, "HC_TERMINAL_ID": ""},
                               capture_output=True, text=True, check=True, timeout=5).stdout
 
     try:

@@ -702,6 +702,27 @@ def test_start_reuses_live_dev(started, settings, tmp_path):
     assert not hc.sent("run")
 
 
+def test_dispatch_labels_lead_on_launch_and_reuse_even_if_label_fails(fake, settings, tmp_path, monkeypatch):
+    _git("init", "-q", cwd=tmp_path)
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7")
+    hc = fake([None, ("idle", 0), ("idle", 0)])
+    dispatch = cd.subprocess.run
+
+    def run(argv, **kwargs):
+        result = dispatch(argv, **kwargs)
+        if argv[:2] == ["hc", "label"]:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return result
+
+    monkeypatch.setattr(cd.subprocess, "run", run)
+    assert cd.start("fix", str(tmp_path), dry_run=True)
+    assert not hc.calls
+    assert cd.start("fix", str(tmp_path)).fresh
+    assert not cd.start("fix", str(tmp_path)).fresh
+    assert hc.sent("label") == [["hc", "label", "t7", f"claudex.project={tmp_path.resolve()}"]] * 2
+    assert "claudex.lead=t7" in hc.sent("run")[0]
+
+
 def test_start_claude_answers_trust_and_bypass_dialogs(started, tmp_path, monkeypatch):
     """Claude in yolo: the trust dialog gets enter, the bypass warning down+enter, each once."""
     hc = started([None, "starting", "starting", "starting", ("idle", 0)])

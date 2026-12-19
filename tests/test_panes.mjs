@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import * as git from "../mods/claudex/gitstat.js";
 
 const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
@@ -56,7 +57,21 @@ function host() {
     spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
     async sleep(ms) { h.now += ms; },
   };
-  const { Claudex, FEED_ARGV } = vm.runInNewContext(source + "\n({ Claudex, FEED_ARGV })", {
+  const labels = h.labels = [], clicks = h.clicks = {};
+  function element() {
+    let id;
+    const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (method === "id") id = args[0];
+      if (method === "when" && args[0]) args[1](el);
+      if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
+      if (method === "on_click") clicks[id] = args[0];
+      return el;
+    } });
+    return el;
+  }
+  const imports = {
+    image: element, div: element, h_flex: element, v_flex: element,
+    openOverlay(options) { h.overlay = options; },
     View: class {}, checking: () => h.checking ?? false, props: () => h.props,
     spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => h.focus,
     window: () => ({ visible: true }), Date: { now: () => h.now },
@@ -65,8 +80,8 @@ function host() {
     localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
     run(name, args) { calls.push([name, args]); h.run?.(name, args); },
     async hc(args) { keys.push(args); return h.hc?.(args) ?? { code: 0 }; },
-    async exec(cmd, args) {
-      if (cmd === "env") return { code: 0, stdout: "/project/.git\n" };
+    async exec(cmd, args, opts) {
+      if (cmd === "env") return h.git?.(args, opts) ?? { code: 0, stdout: "/project/.git\n" };
       if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], "", []]) };
       if (cmd === "mktemp") return { code: 0, stdout: "/tmp/claudex." + String(writes.length).padStart(10, "0") };
       if (cmd === "hc" && args[0] === "get") {
@@ -82,7 +97,15 @@ function host() {
       if ((files[path] ?? null) !== expected || h.conflict) throw Error("changed");
       files[path] = text;
     },
-  });
+  };
+  const load = (name, exports, extra = {}) => {
+    const code = readFileSync(new URL("../mods/claudex/" + name + ".js", import.meta.url), "utf8")
+      .replace(/^import .*$/gm, "").replace(/^export /gm, "");
+    return vm.runInNewContext(code + "\n(" + exports + ")", { ...imports, ...extra });
+  };
+  const tickets = load("tickets", "{ TicketsPart, ticketCommand }");
+  const FilesPart = load("files", "FilesPart", { ...tickets, ...git });
+  const { Claudex, FEED_ARGV } = vm.runInNewContext(source + "\n({ Claudex, FEED_ARGV })", { ...imports, FilesPart });
   h.feedArgv = FEED_ARGV;
   h.init = (props) => {
     h.props = props;
@@ -733,4 +756,132 @@ test("Save and restart at the shell reloads settings and sends once without inte
   assert.equal(view.restartPending, null);
   assert.deepEqual(h.keys.map(([verb]) => verb), ["send"]);
   assert.match(h.writes.find(([name]) => name.endsWith("/lead"))[1], /new-wrapper/);
+});
+
+const noGit = { code: 128, stdout: "", stderr: "fatal: not a git repository" };
+
+test("outside Git the bar requires Start anyway, including after a core restart", async () => {
+  const h = host();
+  h.git = () => noGit;
+  const { view, pane, term } = await h.main();
+  assert.equal(view.leadArgv()[2], 'exec "${SHELL:-bash}" -i');
+  pane.program = shell;
+  term.argv = ["bash"];
+  term.labels = { "claudex.marker": "lead" };
+  term.status = null;
+  view.recoverLead(h.cx);
+  h.shared["claudex.restart"] = { space: "s", at: ++h.now };
+  h.tick(200);
+  await h.drain();
+  assert.deepEqual(h.keys, []);
+  assert.ok(!view.restartPending);
+  view.renderBar({});
+  assert.match(h.labels.join(" "), /not a Git repository/);
+  assert.ok(h.labels.includes("Start anyway"));
+  h.clicks["claudex-start"]({}, h.cx);
+  await h.drain();
+  view.recoverLead(h.cx); // Quitting again must leave the shell alone.
+  await h.drain();
+  assert.deepEqual(h.keys.map(([verb]) => verb), ["send"]);
+  assert.match(h.writes.find(([name]) => name.endsWith("/lead"))[1], /cd -- '\/project'/);
+});
+
+test("only the owned lead switches the bar, headers, devs, Files, board and settings to its latest repo", async () => {
+  const h = host(), home = "/home/max", one = home + "/Dev/babytrack", two = home + "/Dev/other";
+  const props = { space: "s", folder: home };
+  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  h.spaces[0].folder = home;
+  const { term, pane } = h.add("lead");
+  h.storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" } });
+  h.storage["claudex.files.tab.s"] = "tickets";
+  const boards = [];
+  h.git = (args, opts) => {
+    const folder = opts?.cwd || args[3];
+    if (folder === home) return noGit;
+    return { code: 0, stdout: args.includes("worktree")
+      ? "worktree " + folder + "\nbranch refs/heads/main\n\n" : folder + "/.git\n" };
+  };
+  h.exec = (_, args) => {
+    if (args[1] !== "board") return;
+    boards.push(args[args.indexOf("--root") + 1]);
+    return { code: 0, stdout: '{"tickets":[]}' };
+  };
+  h.files["/app/data/claudex/state.json"] = JSON.stringify({ projects: { [one]: { lead: { engine: "codex" } } } });
+  const main = h.init(props);
+  await h.drain();
+  const head = h.init({ ...props, part: "head", slot: "lead" });
+  const files = h.init({ ...props, part: "files" });
+  await h.drain();
+  const dev = (root) => ({ address: root.split("/").pop(), state: "live",
+    labels: { "claudex.role": "dev", "claudex.project": root, "claudex.lead": term.address } });
+  h.terms.push(dev(one), dev(two));
+  const refresh = async () => {
+    h.props = props;
+    h.tick(200);
+    await h.drain();
+    h.tick(500, 2); // header settings
+    h.tick(500, 3); // Files folder
+    await h.drain();
+  };
+  await refresh();
+  assert.equal(main.folder(), home);
+  assert.deepEqual(boards, [home]);
+  term.labels = { "claudex.project": one };
+  term.created_ms++;
+  await refresh();
+  assert.equal(main.folder(), home, "a reused address is not our lead");
+  term.created_ms--;
+  for (const root of [one, two, one]) {
+    term.labels["claudex.project"] = root;
+    await refresh();
+    assert.equal(main.folder(), root);
+    assert.equal(main.stateKey, root);
+    assert.equal(main.roles().lead.engine, root === one ? "codex" : "claude");
+    assert.equal(head.stateKey, root);
+    assert.equal(files.sub.mainPath, root);
+    assert.equal(files.sub.sel, root);
+    assert.equal(files.sub.tickets.root, root);
+    assert.equal(boards.at(-1), root);
+    for (const view of [main, head, files]) assert.deepEqual(view.devs(h.terms).map(d => d.address), [dev(root).address]);
+    main.openSettings();
+    assert.equal(h.overlay.props.folder, root);
+    assert.ok(main.leadArgv()[2].includes("cd -- '" + root + "'"));
+    assert.ok(main.prompts.claude.includes(root));
+    h.labels.length = 0;
+    main.renderBar({});
+    assert.ok(h.labels.includes(dev(root).address));
+    main.live.batch = { lead: pane.terminal, status: { [pane.terminal]: { place: { cwd: home } } } };
+    h.labels.length = 0;
+    head.renderHead({});
+    assert.ok(h.labels.includes(dev(root).address));
+  }
+  assert.deepEqual(boards, [home, one, two, one]);
+  assert.deepEqual(h.keys, []);
+  assert.equal(h.spaces[0].folder, home);
+  main.restartLead(h.cx, "test");
+  files.sub.tickets.form = {};
+  term.labels["claudex.project"] = two;
+  await refresh();
+  assert.equal(files.sub.tickets.root, one, "a draft stays with its original board");
+  files.sub.tickets.form = null;
+  await refresh();
+  assert.equal(files.sub.tickets.root, two);
+  assert.equal(main.restartPending, null);
+  assert.match(main.notice, /changed projects/);
+  h.shared["claudex.restart"] = { space: "s", folder: one, at: ++h.now };
+  await refresh();
+  assert.equal(main.restartPending, null);
+  assert.deepEqual(h.keys, []);
+});
+
+test("a project label for the opening worktree keeps the lead's original subdirectory", async () => {
+  const h = host(), original = "/linked/sub";
+  const { term } = h.add("lead");
+  h.storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" } });
+  term.labels = { "claudex.project": "/project" };
+  const main = h.init({ ...space, folder: original });
+  await h.drain();
+  assert.equal(main.folder(), original);
+  assert.equal(main.stateKey, "/project");
+  assert.ok(main.leadArgv()[2].includes("cd -- '" + original + "'"));
 });

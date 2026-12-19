@@ -81,6 +81,7 @@ const RESIZE_PX = 120, RESIZE_WAIT = 600;   // window change on either axis, the
 const POLL_MS = 4000;
 const RESTART_WAIT = 60000;
 const restartQueued = "Restart queued. Waiting for the lead to be idle.";
+const outsideGit = "This folder is not a Git repository. Open a project folder or choose Start anyway.";
 const CLAUDE_TINT = "#D97757", CODEX_TINT = "#4E8DEB", BADGE_INK = "#101722";
 const ENGINE_TINT = { claude: CLAUDE_TINT, codex: CODEX_TINT };
 const LOADER_MAX = 25000, LOADER_STALE = 6000;  // ms: the loader never covers the window longer / without a heartbeat
@@ -178,23 +179,46 @@ export default class Claudex extends View {
       this.spaceId = space.id;
       if (this.part === "main") {
         clearLegacy(cx);
-        this.live = {};
+        this.spaceFolder = norm(P.folder || space.folder || home());
+        this.live = { folder: this.spaceFolder };
         live.set(space.id, this.live);
         try { this.owned = JSON.parse(localStorage.getItem("claudex.panes")) || {}; } catch { this.owned = {}; }
         this.mine();
       }
     }
-    if (this.part === "files" || this.part === "editor") { this.sub = this.part === "files" ? new FilesPart(this) : new EditorPart(this); if (!checking()) this.sub.init(cx); return; }
+    if (this.part === "files" || this.part === "editor") {
+      this.sub = this.part === "files" ? new FilesPart(this) : new EditorPart(this);
+      if (!checking()) {
+        if (this.part === "files") {
+          this.filesFolder = this.panelFolder();
+          cx.timer.every(500, (cx) => this.syncFiles(cx));
+        }
+        this.sub.init(cx);
+      }
+      return;
+    }
     if (checking()) return;
-    cx.spawn(async (cx) => { await this.loadSettings(); if (this.part === "main") await this.loadPrompts(); this.ready = true; cx.notify(); });
+    cx.spawn(async (cx) => {
+      await this.loadSettings();
+      if (this.part === "main") {
+        this.spaceRoot = this.project;
+        await this.loadPrompts();
+      }
+      this.ready = true;
+      if (this.part === "main") this.followProject(cx);
+      cx.notify();
+    });
     if (this.part === "settings") { this.draft = null; this.loadAccounts(cx); return; }
     if (this.part === "head") {
       if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollReviewCards(cx));
       // The status batch from main refreshes the figures; saved settings (roles, multiple account devs) are re-read here.
       this.settingsRev = shared("claudex.settings.rev") || 0;
+      this.headFolder = this.folder();
       cx.timer.every(500, (cx) => {
         const rev = shared("claudex.settings.rev") || 0;
-        if (rev === this.settingsRev) return;
+        if (rev === this.settingsRev && this.headFolder === this.folder()) return;
+        this.headFolder = this.folder();
+        this.reviews = [];
         this.settingsRev = rev;
         cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
       });
@@ -211,10 +235,15 @@ export default class Claudex extends View {
     // Saved settings and "Save and restart lead" requests: two shared reads, checked often so Save acts at once.
     cx.timer.every(200, (cx) => {
       if (!this.ready || this.building || !this.onScreen()) return;
+      if (this.followProject(cx)) return;
       const rev = shared("claudex.settings.rev") || 0;
       const req = shared("claudex.restart");
       const restart = req?.space === (props() || {}).space && req.at > (this.restartAt || this.bornAt);
-      if (restart && this.restartLead(cx, "Settings applied")) {
+      if (restart && req.folder && req.folder !== this.folder()) {
+        this.restartAt = req.at;
+        this.notice = "Settings saved. Restart cancelled because the project changed.";
+        cx.notify();
+      } else if (restart && this.restartLead(cx, "Settings applied")) {
         this.restartAt = req.at;
         if (this.launching) this.settingsRev = rev; // Start lead already reloads the saved settings.
       }
@@ -285,13 +314,15 @@ export default class Claudex extends View {
   }
 
   // ── Settings: config.json (hand-written defaults) + state.json (this popup's choices, per project) ──
-  // Keep the space's working directory for launch, even in a subdirectory or a linked worktree.
+  // Keep the working directory for launch, even in a subdirectory or a linked worktree.
   async projectRoot() {
     const folder = this.folder();
     if (this.project && this.projectFolder === folder) return this.project;
     const git = await exec("env", ["LC_ALL=C", "git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
     const common = git.stdout.replace(/\n$/, "");
+    if (folder !== this.folder()) throw new Error("Project changed. Reopen Settings.");
     if (git.code !== 0 && !/not a git repository/i.test(git.stderr)) throw new Error("Cannot resolve the Git project");
+    this.nonGit = git.code !== 0;
     this.project = common && git.code === 0 ? common.replace(/\/\.git$/, "") || "/" : folder;
     this.projectFolder = folder;
     return this.project;
@@ -552,7 +583,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   // Both entry points run Bash. Only the first one needs to leave a shell behind.
   leadArgv(resume = null, first = true) {
     const shell = 'exec "${SHELL:-bash}" -i';
-    if (this.settingsError || this.loadingSettings || !this.leadBase) return ["bash", "-c", shell];
+    if (this.needsConsent() || this.settingsError || this.loadingSettings || !this.leadBase) return ["bash", "-c", shell];
     const cd = `cd -- ${quote(this.folder())} || exit 1`;
     const lines = ["shims="];
     if (!first) lines.push("printf '\\033[999B'");
@@ -694,7 +725,63 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       && r.tabs?.some((t) => panes().some((p) => p.tab === t.id && p.mod === MOD)))) return null;
     return s;
   }
-  folder() { return norm((props() || {}).folder || this.space()?.folder || home()); }
+  panelFolder() {
+    return live.get(this.spaceId)?.folder || norm((props() || {}).folder || this.space()?.folder || home());
+  }
+  folder() {
+    // Keep an open dialog, editor or in-flight Files refresh bound to its original target.
+    if (this.part === "settings" || this.part === "editor") return norm(props().folder);
+    return this.filesFolder || this.panelFolder();
+  }
+  needsConsent() { return this.nonGit && this.allowedFolder !== this.folder(); }
+  leadFolder(term) {
+    const label = term?.labels?.[PROJECT];
+    const root = typeof label === "string" && label.startsWith("/") && !label.includes("\0") ? norm(label) : "";
+    return root && root !== this.spaceRoot ? root : this.spaceFolder;
+  }
+  followProject(cx) {
+    const id = this.owned.lead;
+    if (!id || this.launching || this.restarting?.stopping) return false;
+    const address = id.terminal || this.leadOf(this.inTab())?.terminal;
+    const term = terminals().find((t) => t.address === address);
+    const folder = this.leadFolder(term);
+    // A project label can select a folder only after the pane passes normal ownership checks.
+    if (folder === this.live.folder || !this.leadOf(this.inTab())) return false;
+    if (this.restartPending || this.restarting) {
+      this.restartPending = null;
+      if (this.restarting) this.restarting.cancelled = true;
+      this.notice = "Restart cancelled. The lead changed projects.";
+    }
+    this.live.folder = folder;
+    this.live.batch = null;
+    this.live.review = {};
+    this.project = this.leadBase = this.prompts = null;
+    this.filesSeen = this.pick = this.ticketIdleSince = null;
+    this.ready = false;
+    redraw();
+    cx.spawn(async (cx) => {
+      await this.loadSettings();
+      await this.loadPrompts();
+      this.ready = true;
+      cx.notify();
+    });
+    return true;
+  }
+  syncFiles(cx) {
+    const folder = this.panelFolder(), files = this.sub;
+    if (folder === this.filesFolder || files.closed || files.loading) return;
+    // Finish any open ticket edit against the project where it began.
+    if (files.tickets?.form || files.tickets?.saving) return;
+    this.filesFolder = folder;
+    files.cancelWatch();
+    files.tickets = files.stats = files.mainPath = files.reviewBranch = null;
+    files.local = false;
+    files.error = null;
+    files.worktrees = [];
+    files.loadView();
+    files.refresh(cx);
+    cx.notify();
+  }
   barIn(s, except) {
     const tabs = new Set(s.tabs.map((t) => t.id));
     const bar = live.get(s.id)?.bar;
@@ -835,7 +922,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   // After a core restart the owned lead pane holds a plain shell. Start the lead there once per relaunched shell,
   // as on first open. A shell left by the lead's own launcher (the marker still in argv) waits for Start lead.
   recoverLead(cx) {
-    if (this.recovering || this.launching || this.restarting || this.restartPending || this.building || !this.onScreen()) return;
+    if (this.needsConsent() || this.recovering || this.launching || this.restarting || this.restartPending || this.building || !this.onScreen()) return;
     const id = this.owned.lead, pane = this.currentLead(id);
     const term = pane && id.marker && terminals().find((t) => t.address === pane.terminal);
     if (!term || !Array.isArray(term.argv) || term.argv.includes(id.marker) || !this.leadShell(pane)) return;
@@ -859,7 +946,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   // ── Devs of this project ──
   devs(all) {
-    const f = this.project || this.sub?.mainPath || this.folder();
+    const f = (this.projectFolder && this.projectFolder !== this.folder() ? null : this.project) || this.sub?.mainPath || this.folder();
     const ours = (t) => {
       const proj = norm(t.labels?.[PROJECT]);
       if (proj) return proj === f;
@@ -872,6 +959,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   // The feed header can be rebuilt while opening Files. Keep the click with the space until Files takes it.
   reviewState() {
+    if (this.filesFolder && this.filesFolder !== this.panelFolder()) return;
     const data = live.get(this.spaceId);
     return data && (data.review ??= {});
   }
@@ -885,6 +973,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       try { cards = await FilesPart.reviewCards(state.files, this.folder()); }
       catch {} // No verified ticket/worktree pairs. Retry on the next poll.
       finally { this.readingReviews = false; }
+      if (this.reviewState() !== state) return;
       if (JSON.stringify(cards) === JSON.stringify(this.reviews || [])) return;
       this.reviews = cards;
       cx.notify();
@@ -974,7 +1063,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   // One claudex-status call for the lead and all live project devs, including those in the overview.
   poll(cx, devs = this.devs(terminals())) {
     if (this.polling) return;
-    const lead = this.leadOf(this.inTab());
+    const lead = this.leadOf(this.inTab()), folder = this.folder();
     const addrs = [lead?.terminal, ...devs.map((d) => d.address)].filter(Boolean);
     const dev = this.ready && !this.settingsError ? this.roles().dev : null;
     this.polling = true;
@@ -991,7 +1080,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         const [got, profile] = await Promise.all([addrs.length ? ask(addrs) : {},
           dev ? ask(["--profile", dev.engine, ...(dir && dir !== "default" ? ["--account", dir] : [])]) : null]);
         if (got === null) throw new Error("claudex-status failed");
-        if (live.get(this.spaceId) !== this.live || this.leadOf(this.inTab())?.terminal !== lead?.terminal) return;
+        if (live.get(this.spaceId) !== this.live || this.folder() !== folder || this.leadOf(this.inTab())?.terminal !== lead?.terminal) return;
         this.live.batch = { lead: lead?.terminal, status: got, profile, account: dev?.account };
         redraw();
         this.statusMissing = false;
@@ -1025,6 +1114,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         this.ticketSent = null;
       // Observed idle (or done) only: blocked, working or unknown restarts the 1.5 s wait.
       if ((state !== "idle" && state !== "done") || !engineIn(lead) || this.ticketSent
+        || (this.spaceFolder && this.leadFolder(term) !== this.folder())
         || !this.ready || this.building || this.launching || this.restarting || this.restartPending || !this.onScreen()) {
         this.ticketIdleSince = null;
         return null;
@@ -1091,7 +1181,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const term = terminals().find((t) => t.address === pane.terminal);
     return localTerminal(term) && (!term.program || term.program.shell === true);
   }
-  async interactiveLeadShell(target) {
+  async interactiveLeadShell(target, launching = false) {
     if (!this.leadShell(this.currentLead(target))) return false;
     try {
       const r = await exec("hc", ["get", target.terminal, "--json"], { timeout: 500 });
@@ -1104,12 +1194,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       // On first launch bash -c execs the interactive shell in place. Even the PID can stay the same.
       // A core restart relaunches a lost terminal as its shell with no arguments: interactive on its terminal too.
       const argv = term.foreground.argv;
-      return Array.isArray(argv) && (argv.length === 1 || (argv.length === 2 && argv[1] === "-i")) && typeof argv[0] === "string"
+      const verified = Array.isArray(argv) && (argv.length === 1 || (argv.length === 2 && argv[1] === "-i")) && typeof argv[0] === "string"
         && ["bash", this.leadShellName].includes(base(argv[0]))
         && this.leadShell(this.currentLead(target));
+      // Start anyway can be the first launch after core recovery. Do not recover again on quit.
+      if (verified && launching && target.marker && target.recovered !== term.pid
+          && Array.isArray(term.argv) && !term.argv.includes(target.marker)) {
+        target.recovered = term.pid;
+        localStorage.setItem("claudex.panes", JSON.stringify(this.owned));
+      }
+      return verified;
     } catch { return false; }
   }
-  startLead(cx) {
+  startLead(cx, allowFolder = null) {
     this.restartPending = null;
     if (this.notice === restartQueued || this.notice?.startsWith("Restart cancelled.")) this.notice = null;
     if (this.restarting && !this.restarting.stopping) this.restarting.cancelled = true;
@@ -1117,6 +1214,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!l) { this.ensure(true, cx); return; }
     const shell = this.leadShell(l);
     if (shell && !this.restarting?.stopping && !this.launching) {
+      if (this.needsConsent()) {
+        if (allowFolder !== this.folder()) { cx.notify(); return; }
+        this.allowedFolder = allowFolder;
+      }
       const target = this.owned.lead;
       this.launching = true;
       cx.spawn(async (cx) => {
@@ -1132,7 +1233,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   async launchLead(target, resume, cx) {
     const prepared = this.leadBase;
-    if (this.settingsError || this.loadingSettings || !prepared || !this.leadShell(this.currentLead(target))) {
+    if (this.needsConsent() || this.settingsError || this.loadingSettings || !prepared || !this.leadShell(this.currentLead(target))) {
       this.notice = "Could not verify the lead shell and settings. Try Start lead.";
       return;
     }
@@ -1146,7 +1247,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const path = `${dir}/lead`;
       const script = `rm -f -- ${path} && rmdir -- ${dir} || exit 1\n${this.leadArgv(resume, false)[2]}\n`;
       await writeTextFile(path, script, null);
-      if (await this.interactiveLeadShell(target) && !this.settingsError && !this.loadingSettings && prepared === this.leadBase) {
+      if (await this.interactiveLeadShell(target, true) && !this.settingsError && !this.loadingSettings && prepared === this.leadBase) {
         const r = await hc(["send", terminal, `bash -c '[[ -O ${dir} && ! -L ${dir} ]] && source ${path}'`]);
         if (r.code === 0) {
           // hc confirms delivery to the terminal. The script removes its directory as its first action.
@@ -1183,6 +1284,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   restartLead(cx, why) {
     const target = this.owned.lead, pane = this.currentLead(target);
     if (!pane || (!engineIn(pane) && !this.leadShell(pane))) return false;
+    if (this.needsConsent()) {
+      this.notice = outsideGit;
+      cx.notify();
+      return true;
+    }
     if (this.leadShell(pane) && !this.restarting && !this.launching) {
       this.startLead(cx);
       return true;
@@ -1196,7 +1302,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   restartIdle(req) {
     const pane = this.currentLead(req.target), engine = engineIn(pane);
     const term = engine && terminals().find((t) => t.address === pane.terminal && localTerminal(t));
-    if (!term || term.program?.shell || !["idle", "done"].includes(stateOf(term))) {
+    if (!term || term.program?.shell || !["idle", "done"].includes(stateOf(term))
+        || (this.spaceFolder && this.leadFolder(term) !== this.folder())) {
       req.since = null;
       return false;
     }
@@ -1242,7 +1349,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     this.restartPending = null;
     this.restarting = req;
     const { target, engine, since } = req;
-    const valid = () => {
+    const valid = (cx) => {
       if (this.cancelIfStale(req, cx)) return false;
       if (req.since != null && req.since === since && this.restartIdle(req)) return true;
       if (!this.restartPending && attached()) this.restartPending = { target, why: req.why, deadline: req.deadline };
@@ -1250,10 +1357,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     };
     cx.spawn(async (cx) => {
       try {
-        if (req.cancelled || await this.loadSettings() === false || !valid()) return;
+        if (req.cancelled || await this.loadSettings() === false || !valid(cx)) return;
         const roles = this.roles(), prepared = this.leadBase;
         const resume = engine === roles.lead.engine ? await this.leadSession(target.terminal, roles) : null;
-        if (!valid() || this.settingsError || this.loadingSettings || !prepared || prepared !== this.leadBase) return;
+        if (!valid(cx) || this.settingsError || this.loadingSettings || !prepared || prepared !== this.leadBase) return;
         req.stopping = true;
         this.notice = `${req.why}. Restarting the lead…`;
         cx.notify();
@@ -1652,6 +1759,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(this.lost ? "Claudex: open it from the palette or the New tab menu while a space is shown." : "Opening Claudex…");
     }
     if (this.part === "head") return this.renderHead(t);
+    if (this.filesFolder && this.filesFolder !== this.panelFolder() && this.sub.tickets?.form) {
+      return v_flex().size_full().child(div().p(8).text_size(12).text_color(t.ansi3)
+        .child(`Save or cancel the ticket in ${this.filesFolder} to switch projects.`))
+        .child(div().flex_1().min_h(0).child(this.sub.render(t)));
+    }
     if (this.sub) return this.sub.render(t);
     if (this.part === "settings") return this.renderSettings(t);
     if (this.part === "loader") return div();
@@ -1681,19 +1793,21 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       title.child(div().text_size(10.5).text_color(t.dim).tooltip(tip.filter(Boolean).join(" · ")).child(text));
     }
     const issue = this.settingsError || this.toolError || (this.statusMissing && `Cannot run claudex-status. Check python3 and ${toolPath("claudex-status")}`);
-    const notice = issue || this.notice;
+    const guarded = this.needsConsent() && lead?.program?.shell;
+    const folder = this.folder(), notice = issue || (guarded ? outsideGit : this.notice);
     const roleText = roles ? `${ENGINE_NAME[roles.lead.engine]} leads · ${ENGINE_NAME[roles.dev.engine]} devs` : "";
     return root
       .child(title)
-      .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(base(this.folder())))
+      .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(folder).child(base(folder)))
       .when(Boolean(roleText), (el) => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`· ${roleText}`)))
       .child(div().flex_1())
       .when(Boolean(notice), (el) => el.child(div().id("claudex-notice").max_w(380).truncate().text_size(11.5).text_color(issue ? t.ansi1 : t.ansi3).tooltip(notice)
         .cursor_pointer().on_click((_e, cx) => { this.notice = null; cx.notify(); }).child(notice)))
       .when(Boolean(this.building), (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Setting up…")))
       .child(div().text_size(11.5).text_color(t.dim).child(devCounts(devs)))
-      .when(Boolean(lead?.program?.shell), (el) => el.child(this.btn(t, "claudex-start", "Start lead",
-        roles ? this.leadSummary(roles.lead) : "Reload settings and try again", (cx) => this.startLead(cx))))
+      .when(Boolean(lead?.program?.shell), (el) => el.child(this.btn(t, "claudex-start", guarded ? "Start anyway" : "Start lead",
+        guarded ? `Start the lead in ${folder}` : roles ? this.leadSummary(roles.lead) : "Reload settings and try again",
+        (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded)))
       .child(this.btn(t, "claudex-swap", this.swapArmed && Date.now() - this.swapArmed < 4000 ? "Click again: swap" : "⇄ Swap",
         "Swap roles: the dev engine becomes the lead and the other way round (the lead restarts).", (cx) => this.swapRoles(cx),
         Boolean(this.swapArmed && Date.now() - this.swapArmed < 4000)))
@@ -1820,7 +1934,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     row.child(div().flex_none().font_semibold().child(team ? "Devs" : "Lead"));
     if (team) row.child(div().flex_none().text_color(t.dim).child(devCounts(devs, true)));
     if (!team && !st && this.ready) row.child(div().text_color(t.dim).truncate().child("Waiting for the lead's first status…"));
-    if (st?.place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, st.place));
+    const place = this.project && st?.place?.repo !== this.project && live.get(this.spaceId)?.folder
+      ? { cwd: this.project } : st?.place;
+    if (place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, place));
     const head = this.finishBanner(t, root, row, slot, st && { ...st, engine });
     return team ? this.renderDevs(t, devs, pub.status, head, engine) : head;
   }
@@ -2011,7 +2127,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       cx.spawn(async (cx) => {
         try {
           await this.saveRoles(D);
-          if (restart) setShared("claudex.restart", { space: (props() || {}).space, at: Date.now() });
+          if (restart) setShared("claudex.restart", { space: (props() || {}).space, folder: this.folder(), at: Date.now() });
           closeOverlay((props() || {}).overlay);
         } catch (e) { this.error = String(e?.message ?? e); cx.notify(); }
       });
