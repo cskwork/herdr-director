@@ -154,7 +154,9 @@ and brings decisions to you. If a ticket says **dev stopped**, ask the lead to c
 
 **How much usage do I have left?**
 
-The bars in the headers show remaining usage. Hover to see the percentage used and the reset time when available.
+The bars in the Lead and Devs headers and on each dev card show remaining usage. In narrow panes,
+`5h 13%` and `wk 54%` show the percentage **used** over five hours and one week. Hover over a bar or
+percentage to see the exact usage and reset time when available.
 If a Claude lead started outside Claudex shows `limits: n/a`, restart it from Claudex.
 
 **How do I uninstall Claudex?**

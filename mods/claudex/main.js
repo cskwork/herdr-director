@@ -1719,14 +1719,16 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const m = this.modeChoices("claude").find((c) => c.value === st.mode);
     return m ? { label: m.label, tip: m.tip, danger: st.mode === "yolo" } : null;
   }
-  limitChip(t, l) {
+  limitChip(t, l, compact) {
     const reset = fmtReset(l.resets_at), used = Math.max(0, Math.min(1, l.percent / 100));
     const color = limitColor(t.background, used);
+    const chip = h_flex().flex_none().items_center()
+      .tooltip(`${limitTip(l.label)} · ${l.percent}% used${reset ? ` · resets ${reset}` : ""}`);
+    if (compact) return chip.whitespace_nowrap().text_color(color)
+      .child(`${l.label === "week" ? "wk" : l.label} ${Math.round(l.percent)}%`);
     const track = div().flex_none().w(38).h(7).rounded(3).bg(color + "32");
     if (used < 1) track.child(div().h_full().rounded(3).w(Math.max(2, 38 * (1 - used))).bg(color));
-    return h_flex().flex_none().items_center().gap(4).text_color(t.dim)
-      .tooltip(`${limitTip(l.label)} · ${l.percent}% used${reset ? ` · resets ${reset}` : ""}`)
-      .child(l.label).child(track);
+    return chip.gap(4).text_color(t.dim).child(l.label).child(track);
   }
   skillPill(t, skill, working) {
     // Highlighted: the skill in use is what tells you how the session is working right now; a gear turns while it does.
@@ -1863,7 +1865,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   addEngine(t, row, engine, acc) {
     row.child(engine ? this.engineBadge(t, engine).tooltip(badgeTip(engine, acc)) : this.pill(t, "—"));
-    if (acc) row.child(this.accountPill(t, acc));
+    // On a short, narrow header the badge tooltip still carries the account.
+    if (acc && (this.stacked !== false || this.headW >= 360)) row.child(this.accountPill(t, acc));
   }
 
   addMultiAccount(t, row) {
@@ -1898,7 +1901,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (dev.name && dev.name !== title) row.child(div().min_w(0).truncate().text_color(t.dim).tooltip(dev.name).child(dev.name));
     if (place.cwd && width >= 360) row.child(this.placeLabel(t, place));
     if (width >= 540) this.addEngine(t, row, engine, st?.account);
-    return this.finishBanner(t, root, row, "dev", st && { ...st, engine, state });
+    return this.finishBanner(t, root, row, "dev", st && { ...st, engine, state }, opened);
   }
 
   renderHead(t) {
@@ -1932,7 +1935,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (multi) this.addMultiAccount(t, row);
     else this.addEngine(t, row, engine, st?.account);
     row.child(div().flex_none().font_semibold().child(team ? "Devs" : "Lead"));
-    if (team) row.child(div().flex_none().text_color(t.dim).child(devCounts(devs, true)));
+    if (team) {
+      const counts = devCounts(devs, true);
+      row.child(div().min_w(0).truncate().text_color(t.dim).tooltip(counts).child(counts));
+    }
     if (!team && !st && this.ready) row.child(div().text_color(t.dim).truncate().child("Waiting for the lead's first status…"));
     const place = this.project && st?.place?.repo !== this.project && live.get(this.spaceId)?.folder
       ? { cwd: this.project } : st?.place;
@@ -1941,26 +1947,36 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return team ? this.renderDevs(t, devs, pub.status, head, engine) : head;
   }
 
-  // Short banners share one line. Narrow ones drop skill/tokens, then the 2nd limit, then cost/limits, then effort.
-  finishBanner(t, root, row, slot, st) {
+  // On one line the identity can shrink, but the limits and controls must stay in view.
+  finishBanner(t, root, row, slot, st, opened = false) {
     if (!st) return root.child(row);
     const width = this.headW ?? Infinity, stacked = this.stacked ?? true;
-    const w = stacked ? width : width - (slot === "lead" ? 230 : 270);
-    const figures = stacked ? bannerLine() : row;
+    const line = stacked ? row : bannerLine().child(row.overflow_hidden());
+    const figures = stacked ? bannerLine() : line;
     const engine = st.engine, team = slot === "feed";
     const codex = engine === "codex";
     const ctx = st.context || {};
     const pct = ctx.percent ?? (ctx.used && ctx.window ? (100 * ctx.used) / ctx.window : null);
     const access = this.accessOf(st);
+    // Reserve only padding and fixed controls (Settings or Back) before fitting
+    // compact limits. Each needs up to 48px for "wk 100%" plus the row gap.
+    const gap = 6, compactWidth = 48 + gap;
+    const controls = slot !== "dev" ? 36 : opened ? 72 : 6;
+    const room = width - 16 - (stacked ? 0 : controls);
     const limits = (codex || team ? ["week"] : ["5h", "week"])
       .map((label) => st.limits?.find((l) => l.label === label && Number.isFinite(l.percent)))
-      .filter(Boolean).slice(0, w < 440 ? 0 : w < 540 ? 1 : 2);
+      .filter(Boolean).slice(0, Math.max(0, Math.floor((room + gap) / compactWidth)));
+    // Leave room for a readable identity before adding optional details.
+    const budget = stacked ? width : width - (slot === "lead" ? 230 : 270);
+    const compact = budget < 540;
+    const limitWidth = limits.length * (compact ? compactWidth : 70 + gap);
+    const w = budget - limitWidth;
     const tk = st.tokens;
     if (team) {
       if (stacked) figures.min_h(18); // Reserve the second line even when no pills fit.
     } else {
       const model = st.model_label || st.model || "default model";
-      figures.child(stateDot(t, engine, st.state))
+      figures.when(room >= limitWidth + 7, (el) => el.child(stateDot(t, engine, st.state)))
         .when(w >= 80, (el) => el.child(div().min_w(0).truncate().tooltip(model).child(model)))
         .when(Boolean(st.effort) && w >= 360, (el) => el.child(codex
           ? this.pill(t, `reasoning: ${st.effort}`, null, "Reasoning effort (model_reasoning_effort)")
@@ -1969,22 +1985,22 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     figures.when(Boolean(access) && w >= 240, (el) => el.child(this.pill(t, cut(access.label, 34), access.danger ? t.ansi1 : null, access.tip)))
       .when(pct != null && w >= 150, (el) => el.child(h_flex().flex_none().gap(4).items_center().tooltip(`Context: ${tok(ctx.used)} / ${tok(ctx.window)} tokens`)
         .child(this.meter(t, pct)).child(div().text_color(t.dim).child(`${Math.round(pct)}%`))))
-      .when(!codex && st.cost_usd != null && w >= 440, (el) => el.child(div().flex_none().text_color(t.dim)
+      .when(!codex && st.cost_usd != null && budget >= 440, (el) => el.child(div().flex_none().text_color(t.dim)
         .tooltip("Session cost, as Claude Code reports it").child(money(st.cost_usd))))
-      .children(limits.map((l) => this.limitChip(t, l)))
+      .children(limits.map((l) => this.limitChip(t, l, compact)))
       .when(st.limits == null && w >= 440 && (engine === "claude" || team), (el) => el.child(div().flex_none().text_color(t.dim)
         .tooltip(team ? "No usage recorded yet for this account: it shows after its first session"
           : slot === "dev" ? "No usage limits reported for this dev yet"
           : "Restart the lead from Claudex to see its usage limits").child("limits: n/a")))
-      .when(codex && Boolean(tk?.total) && w >= 640, (el) => el.child(div().flex_none().text_color(t.dim)
+      .when(codex && Boolean(tk?.total) && budget >= 640, (el) => el.child(div().flex_none().text_color(t.dim)
         .tooltip(`Session tokens: input ${tok(tk.input)} (cached ${tok(tk.cached)}), output ${tok(tk.output)}`).child(`${tok(tk.total)} tok`)))
-      .when(!codex && Boolean(st.skill) && w >= 640, (el) => el.child(this.skillPill(t, st.skill, st.state === "working")));
-    if (slot !== "dev") row.child(div().flex_1())
+      .when(!codex && Boolean(st.skill) && budget >= 640, (el) => el.child(this.skillPill(t, st.skill, st.state === "working")));
+    if (slot !== "dev") line.when(stacked, (el) => el.child(div().flex_1()))
       .child(h_flex().id(`claudex-gear-${slot}`).flex_none().px(6).h(20).items_center().rounded(5).cursor_pointer().text_color(t.dim)
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Settings")
         .on_click(() => this.openSettings())
         .child("⚙"));
-    return root.child(row).when(stacked, (el) => el.child(figures));
+    return root.child(line).when(stacked, (el) => el.child(figures));
   }
 
   accountSelect(t, role, R) {
