@@ -510,7 +510,10 @@ and adds `"done"` only after accepting the request for that terminal.
 While a restart runs, the newest further request remains queued for the same terminal. Requests never
 transfer to a replacement terminal.
 
-CLI and Settings restarts require 1.5 seconds of observed `idle` or `done` on the same live lead.
+A request at an owned shell starts the lead with the saved settings and no interrupt. Returning to
+the shell while waiting cancels the request. Start lead supersedes any queued request.
+For a running lead, CLI and Settings restarts require 1.5 seconds of observed `idle` or `done`
+on the same live lead within 60 seconds of acceptance. A timeout cancels the restart with a notice.
 A new turn, `working`, `blocked`, missing or unknown status resets the wait. The mod reloads saved
 settings and checks readiness again after session lookup before sending the interrupt. After one
 interrupt it polls every 75 ms for up to ten seconds for two consecutive observations of the

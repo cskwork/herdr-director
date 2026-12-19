@@ -103,3 +103,18 @@ test("a bar whose pane has gone is forgotten, and the tab's own pane is found ag
   await h.drain();
   assert.equal(main.onScreen(), true);
 });
+
+test("+ passes the space folder to the main copy, which keeps it when the space folder changes", async () => {
+  const h = host();
+  h.spaces[0].folder = "/home/max/";
+  const launcher = h.init({});
+  h.tick(250);
+  const props = h.calls.find(([cmd]) => cmd === "tab.new")[1].props;
+  assert.equal(props.folder, "/home/max");
+  h.publish();
+  await h.closeLauncher(launcher);
+  h.spaces[0].folder = "/home/max/Dev/babytrack";
+  const main = h.init(props);
+  await h.drain();
+  assert.equal(main.folder(), "/home/max");
+});

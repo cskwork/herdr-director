@@ -112,6 +112,8 @@ Claudex saves these choices per project.
   The lead handles dev approval prompts.
 - **Save** leaves the current lead running. **Save and restart lead** waits for it to be idle, then tries to resume
   the conversation. Changing the engine or account starts a new conversation. Devs use new settings at their next start.
+  At a shell prompt, the same button starts the lead immediately. If the lead quits or stays busy for a minute,
+  Claudex cancels the queued restart. To apply the saved settings then, quit the lead if needed and click **Start lead**.
 - Click **⇄ Swap** twice within four seconds to exchange the role settings and restart the lead.
 
 <details>

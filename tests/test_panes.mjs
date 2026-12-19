@@ -658,3 +658,79 @@ test("the end of a layout build does not take focus back from a clicked terminal
   assert.equal(h.focus.pane, clicked);
   assert.ok(h.storage["claudex.layout"]);
 });
+
+test("a lead at a prompt cannot keep a restart queued or interrupt a later idle lead", async () => {
+  for (const status of [null, "unknown", "blocked", "working"]) {
+    const h = host(), { view, term } = await h.main();
+    term.status = status;
+    h.shared["claudex.restart"] = { space: "s", at: ++h.now };
+    h.tick(200);
+    await h.drain();
+    assert.match(view.notice, /Restart queued/);
+    h.sample(120);
+    assert.equal(view.restartPending, null);
+    assert.match(view.notice, /Restart cancelled.*idle.*Start lead/);
+    term.status = "idle";
+    h.sample(5);
+    h.tick(500, 1);
+    await h.drain();
+    assert.equal(view.ticketIdleSince, h.now);
+    assert.deepEqual(h.keys, []);
+  }
+});
+
+test("requeue after session lookup keeps the original deadline", async () => {
+  const h = host(), { view, term } = await h.main();
+  view.restartLead(h.cx, "test");
+  view.leadSession = async () => { term.status = "working"; };
+  h.now += 57000;
+  h.sample(4);
+  await h.drain();
+  assert.ok(view.restartPending);
+  h.sample(2);
+  assert.equal(view.restartPending, null);
+  assert.match(view.notice, /Restart cancelled/);
+  assert.deepEqual(h.keys, []);
+});
+
+test("quitting to the shell or clicking Start lead first supersedes a queued restart", async () => {
+  for (const first of ["quit", "start", "during lookup"]) {
+    const h = host(), { view, pane, term } = await h.main();
+    view.restartLead(h.cx, "test");
+    if (first === "during lookup") {
+      view.leadSession = async () => { pane.program = shell; view.startLead(h.cx); };
+      h.sample(4);
+    } else {
+      pane.program = shell;
+      if (first === "quit") {
+        h.sample();
+        assert.equal(view.restartPending, null);
+        assert.match(view.notice, /Restart cancelled/);
+        assert.deepEqual(h.keys, []);
+      }
+      view.startLead(h.cx);
+    }
+    await h.drain();
+    assert.equal(view.restartPending, null);
+    pane.program = engine;
+    term.status = "idle";
+    h.sample(5);
+    await h.drain();
+    assert.deepEqual(h.keys.map(([verb]) => verb), ["send"]);
+  }
+});
+
+test("Save and restart at the shell reloads settings and sends once without interrupting", async () => {
+  const h = host(), { pane, view } = await h.main();
+  pane.program = shell;
+  h.files["/app/data/claudex/config.json"] = '{"claude":"new-wrapper"}';
+  h.shared["claudex.settings.rev"] = ++h.now;
+  h.shared["claudex.restart"] = { space: "s", at: h.now };
+  h.tick(200);
+  await h.drain();
+  h.tick(200);
+  await h.drain();
+  assert.equal(view.restartPending, null);
+  assert.deepEqual(h.keys.map(([verb]) => verb), ["send"]);
+  assert.match(h.writes.find(([name]) => name.endsWith("/lead"))[1], /new-wrapper/);
+});

@@ -79,6 +79,8 @@ const FILES_W = 320;                        // px added to the Files column's mi
 const FEED_LIFT = 12;                       // px the idle feed's title bar sits above the window's bottom edge
 const RESIZE_PX = 120, RESIZE_WAIT = 600;   // window change on either axis, then ms without another change
 const POLL_MS = 4000;
+const RESTART_WAIT = 60000;
+const restartQueued = "Restart queued. Waiting for the lead to be idle.";
 const CLAUDE_TINT = "#D97757", CODEX_TINT = "#4E8DEB", BADGE_INK = "#101722";
 const ENGINE_TINT = { claude: CLAUDE_TINT, codex: CODEX_TINT };
 const LOADER_MAX = 25000, LOADER_STALE = 6000;  // ms: the loader never covers the window longer / without a heartbeat
@@ -212,7 +214,10 @@ export default class Claudex extends View {
       const rev = shared("claudex.settings.rev") || 0;
       const req = shared("claudex.restart");
       const restart = req?.space === (props() || {}).space && req.at > (this.restartAt || this.bornAt);
-      if (restart && this.restartLead(cx, "Settings applied")) this.restartAt = req.at;
+      if (restart && this.restartLead(cx, "Settings applied")) {
+        this.restartAt = req.at;
+        if (this.launching) this.settingsRev = rev; // Start lead already reloads the saved settings.
+      }
       this.checkResize(cx);
       if (rev === this.settingsRev) return;
       this.settingsRev = rev;
@@ -1105,10 +1110,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     } catch { return false; }
   }
   startLead(cx) {
+    this.restartPending = null;
+    if (this.notice === restartQueued || this.notice?.startsWith("Restart cancelled.")) this.notice = null;
+    if (this.restarting && !this.restarting.stopping) this.restarting.cancelled = true;
     const l = this.leadOf(this.inTab());
     if (!l) { this.ensure(true, cx); return; }
     const shell = this.leadShell(l);
-    if (shell && !this.restarting && !this.launching) {
+    if (shell && !this.restarting?.stopping && !this.launching) {
       const target = this.owned.lead;
       this.launching = true;
       cx.spawn(async (cx) => {
@@ -1174,10 +1182,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   restartLead(cx, why) {
     const target = this.owned.lead, pane = this.currentLead(target);
-    if (!pane || (!engineIn(pane) && !((this.restarting?.stopping || this.launching) && this.leadShell(pane)))) return false;
+    if (!pane || (!engineIn(pane) && !this.leadShell(pane))) return false;
+    if (this.leadShell(pane) && !this.restarting && !this.launching) {
+      this.startLead(cx);
+      return true;
+    }
     // One owned terminal per main copy. Keep its newest request separate from the one in progress.
-    this.restartPending = { target, why };
-    this.notice = "Restart queued. Waiting for the lead to be idle.";
+    this.restartPending = { target, why, deadline: Date.now() + RESTART_WAIT };
+    this.notice = restartQueued;
     cx.notify();
     return true;
   }
@@ -1194,10 +1206,22 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     Object.assign(req, { engine, turn, pid, last: now });
     return now - req.since >= 1500;
   }
+  cancelIfStale(req, cx) {
+    if (req.cancelled) return true;
+    const shell = this.leadShell(this.leadOf(this.inTab()));
+    if (!shell && Date.now() < req.deadline) return false;
+    req.cancelled = true;
+    if (req === this.restartPending) this.restartPending = null;
+    if (!this.restartPending) this.notice = shell
+      ? "Restart cancelled. The lead quit. Use Start lead."
+      : "Restart cancelled. The lead did not become idle. Quit it, then use Start lead.";
+    cx.notify();
+    return true;
+  }
   checkRestart(cx) {
     // Keep sampling through async settings and session lookup. A blocked interval invalidates the sample.
     if (this.restarting) {
-      if (!this.restarting.stopping) this.restartIdle(this.restarting);
+      if (!this.restarting.stopping && !this.cancelIfStale(this.restarting, cx)) this.restartIdle(this.restarting);
       return;
     }
     const req = this.restartPending;
@@ -1214,18 +1238,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       cx.notify();
       return;
     }
-    if (!this.restartIdle(req)) return;
+    if (this.cancelIfStale(req, cx) || !this.restartIdle(req)) return;
     this.restartPending = null;
     this.restarting = req;
     const { target, engine, since } = req;
     const valid = () => {
+      if (this.cancelIfStale(req, cx)) return false;
       if (req.since != null && req.since === since && this.restartIdle(req)) return true;
-      if (!this.restartPending && attached()) this.restartPending = { target, why: req.why };
+      if (!this.restartPending && attached()) this.restartPending = { target, why: req.why, deadline: req.deadline };
       return false;
     };
     cx.spawn(async (cx) => {
       try {
-        if (await this.loadSettings() === false || !valid()) return;
+        if (req.cancelled || await this.loadSettings() === false || !valid()) return;
         const roles = this.roles(), prepared = this.leadBase;
         const resume = engine === roles.lead.engine ? await this.leadSession(target.terminal, roles) : null;
         if (!valid() || this.settingsError || this.loadingSettings || !prepared || prepared !== this.leadBase) return;
