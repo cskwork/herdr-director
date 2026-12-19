@@ -1,7 +1,7 @@
 // Claudex — two AIs at full speed, one in charge. A Herdr mod.
 //
 // One cockpit per space, plus an optional Board tab:
-//   [ bar: Claudex · version · Check for updates or Update · project · status · Start lead · Swap · Board · Files · ⋯ (Settings, Layout) ]
+//   [ bar: Claudex · version · Check for updates or Update · project · status · Start lead · Swap · Board · Side panel · ⋯ (Settings, Layout) ]
 //   [ lead header  | Dev Team header               ]
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
@@ -21,8 +21,9 @@
 //   {space, folder}                      main: the bar (also shows layout progress), the layout, the status poller
 //   {space, folder, part: "head", slot}  header of the lead ("lead") or of the feed ("feed")
 //   {space, folder, part: "settings"}    settings popup
-//   {space, folder, part: "files"}       the Files column (pane "Claudex files", right): changed files and +/− lines of
-//                                        the main checkout or a dev's worktree (files.js, git parsers in gitstat.js)
+//   {space, folder, part: "files"}       the side panel (pane "Claudex files", right): changed files and +/− lines of
+//                                        the main checkout or a dev's worktree, tickets, and a Plan usage card
+//                                        (files.js, git parsers in gitstat.js)
 //   {space, folder, part: "board"}       full-tab ticket board (tickets.js)
 //   {space, folder, part: "editor", file, root}  the editor window, one for all tabs (editor.js)
 // A tab mod has no props().pane: the space in the props is how a copy finds its tab (one Claudex tab per space).
@@ -33,7 +34,7 @@
 // missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Switch } from "gpui-base";
-import { ago, claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok } from "./terms.js";
+import { ago, claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok, usageLimits, usageLine, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { FilesPart } from "./files.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
@@ -242,6 +243,12 @@ const devLabel = (t, cards) => {
   const label = t.labels?.["claudex.number"];
   const number = (label && TicketsPart.devNumber(label)) || cards?.numbers?.[devSlug(t)];
   return numberedTitle(number, t.labels?.[TASK] || t.name || t.address || "?");
+};
+// "Dev #3", or the dev's task or name before it has a number.
+const devShort = (t, cards) => {
+  const label = t.labels?.["claudex.number"];
+  const number = (label && TicketsPart.devNumber(label)) || cards?.numbers?.[devSlug(t)];
+  return number ? `Dev #${number}` : cut(t.labels?.[TASK] || t.name || t.address || "?", 24);
 };
 
 const concrete = value => validText(value) && !/^default( model)?$/i.test(value.trim()) ? value : "";
@@ -1489,6 +1496,26 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       cx.notify();
     });
   }
+  // Plan usage for the side panel's card, from the last poll: the accounts the Dev Team header reads, then the
+  // lead's own when it runs on another one. Only rows with usage data: [{engine, name, account, limits, roles}].
+  planUsage() {
+    const batch = live.get(this.space()?.id)?.batch;
+    if (!batch) return null;
+    const rows = new Map();
+    const add = (engine, account, limits, role) => {
+      if (!engine || !usageLimits(limits).length) return;
+      const key = `${engine}\0${account?.dir ?? ""}`;
+      const row = rows.get(key);
+      if (row) { if (!row.roles.includes(role)) row.roles.push(role); return; }
+      rows.set(key, { engine, name: this.engineName(engine), roles: [role], limits: usageLimits(limits),
+        account: account?.label ? { label: account.label, default: account.default === true } : null });
+    };
+    for (const [engine, entry] of Object.entries(batch.profiles || {}))
+      if (entry?.profile?.engine === engine) add(engine, entry.profile.account, entry.profile.limits, "devs");
+    const lead = batch.status?.[batch.lead];
+    add(lead?.engine, lead?.account, lead?.limits, "lead");
+    return [...rows.values()];
+  }
   statusOf(addr) {
     const s = live.get(this.space()?.id)?.batch;
     return addr ? s?.status?.[addr] || null : null;
@@ -2373,7 +2400,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded ? t.ansi3 : null)))
       .child(this.swapButton(t, roles))
       .child(this.boardButton(t))
-      .child(this.btn(t, "claudex-files", "Files", "Show or hide the Files column", cx => this.toggleFiles(cx))
+      .child(this.btn(t, "claudex-files", "Side panel", "Show or hide the side panel (files, tickets, usage)", cx => this.toggleFiles(cx))
         .when(this.filesWanted(), el => el.bg(t.selected).border_color(t.accent)))
       .child(this.barMenu(t));
   }
@@ -2445,14 +2472,16 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const rank = (key) => (programs.get(key)?.installed === false ? 1e4 : 0) + (catalog.indexOf(key) + 1 || 1e3);
     const others = [...new Set(keys)].filter((key) => key !== dev.engine && validKey(key) && known(key))
       .sort((a, b) => rank(a) - rank(b));
-    const counts = new Map();
+    const counts = new Map(), members = new Map();
     for (const d of devs) {
       const key = status?.[d.address]?.engine || d.labels?.[ENGINE] || dev.engine;
       counts.set(key, (counts.get(key) || 0) + 1);
+      members.set(key, [...(members.get(key) || []), d]);
     }
     const rows = [dev.engine, ...others].map((key) => ({ key, allowed: true, default: key === dev.engine }));
     for (const key of counts.keys()) if (!rows.some((r) => r.key === key)) rows.push({ key, allowed: false, default: false });
-    return rows.map((r) => ({ ...r, count: counts.get(r.key) || 0, installed: programs.get(r.key)?.installed !== false }));
+    return rows.map((r) => ({ ...r, count: counts.get(r.key) || 0, members: members.get(r.key) || [],
+      installed: programs.get(r.key)?.installed !== false }));
   }
   // The account a new dev on this engine uses. A disallowed saved account falls back to the default, as in claudex-dev.
   teamAccount(key, roles) {
@@ -2461,15 +2490,29 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const account = roles.dev.agents?.[key]?.account ?? (object(saved?.agents?.[key]) ? saved.agents[key].account : "") ?? "";
     return this.devAccountBlocked(key, account, roles) ? "" : account;
   }
+  // "Model: Default (gpt-x) · Reasoning: high": the settings a new dev on this engine starts with.
+  teamModel(key, roles, account, cx) {
+    const agent = roles.dev.agents?.[key] || {};
+    const model = concrete(agent.model), effort = concrete(agent.effort);
+    const defaults = !model || !effort ? accountDefaults(cx, key, account) : {};
+    return `Model: ${model || defaultChoice(defaults.model)} · ${this.termsFor(key).effort}: ${effort || defaultChoice(defaults.effort)}`;
+  }
+  // Everything about one agent on hover, from what the header already polls: no process is started for it.
   teamTip(a) {
     const name = this.engineName(a.key);
     const lines = [`${name} · ${a.default ? "Default for new devs" : a.allowed ? "Allowed for new devs" : "No longer allowed for new devs"}`];
     if (!a.installed) lines.push("Not installed");
-    if (a.count) lines.push(`${a.count} dev${a.count === 1 ? "" : "s"} running on it`);
+    const cards = this.reviewState()?.cards;
+    lines.push(a.count ? `Running now: ${a.count} dev${a.count === 1 ? "" : "s"} (${(a.members || []).map((d) => devShort(d, cards)).join(", ")})`
+      : "No dev running on it");
+    if (a.account) lines.push(`Account: ${a.account.label}${a.account.default ? " (default account)" : ` (${a.account.dir})`}`);
+    else if (a.allowed && !a.multi && (fullEngine(a.key) || a.accountSetting)) lines.push(`Account: ${a.accountSetting ? a.accountSetting : "default account"}`);
+    if (a.model) lines.push(a.model);
     if (a.access) lines.push(a.access);
-    if (a.account) lines.push(`Account ${a.account.label} (${a.account.dir})`);
-    for (const l of a.limits) lines.push(this.limitText(l));
-    if (a.unknown) lines.push("No usage recorded yet for this account: it shows after its first session");
+    const limits = usageLimits(a.allLimits);
+    lines.push("", "Plan usage");
+    if (limits.length) lines.push(...limits.map((l) => usageLine(l)), usageVerdict(limits));
+    else lines.push(a.why || "No usage report yet");
     return lines.join("\n");
   }
   teamBadge(t, a) {
@@ -2482,7 +2525,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   // Devs and the counts never shrink. Each agent keeps its usage beside its badge while it fits; narrower,
   // account pills go first, then bars become percentages, then 5h limits, then all limits (left in tooltips).
-  teamHead(t, root, roles, devs, pub) {
+  teamHead(t, root, roles, devs, pub, cx) {
     const counts = devCounts(devs);
     const row = bannerLine()
       .child(div().flex_none().font_semibold().child("Devs"))
@@ -2491,15 +2534,24 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const multi = this.teamMulti(roles);
     if (multi) this.addMultiAccount(t, row);
     const agents = this.teamEngines(roles, devs, pub.status).map((a) => {
-      const entry = !multi && a.allowed && fullEngine(a.key) ? pub.profiles?.[a.key] : null;
-      const prof = entry && entry.account === this.teamAccount(a.key, roles) && entry.profile?.engine === a.key ? entry.profile : null;
+      // Any engine the poll reports a profile for, so a new engine with usage data shows without changes here.
+      const setting = a.allowed ? this.teamAccount(a.key, roles) : "";
+      const entry = !multi && a.allowed ? pub.profiles?.[a.key] : null;
+      const prof = entry && entry.account === setting && entry.profile?.engine === a.key ? entry.profile : null;
       const limits = (a.key === "codex" ? ["week"] : ["5h", "week"])
         .map((label) => prof?.limits?.find((l) => l.label === label && Number.isFinite(l.percent))).filter(Boolean);
       // Basic agents outside roles() read their saved mode, as the dev cards do.
       const saved = this.stateFile?.projects?.[this.stateKey]?.dev;
       const mode = roles.dev.agents?.[a.key]?.mode ?? saved?.agents?.[a.key]?.mode ?? saved?.mode ?? "yolo";
       const access = fullEngine(a.key) ? this.accessOf({ engine: a.key, mode })?.label : mode;
-      return { ...a, account: prof?.account, limits, unknown: Boolean(prof) && prof.limits == null,
+      const why = multi ? "Multiple account devs: each dev's header shows its own usage"
+        : !fullEngine(a.key) && !prof?.limits ? "Basic agent: no usage data"
+        : !a.allowed ? "No usage report: not allowed for new devs"
+        : prof ? "No usage report yet for this account: it shows after its first session" : "No usage report yet";
+      return { ...a, account: prof?.account, limits, allLimits: prof?.limits || [], why, multi,
+        unknown: Boolean(prof) && prof.limits == null && fullEngine(a.key),
+        accountSetting: setting && setting !== "default" ? setting : "",
+        model: fullEngine(a.key) ? this.teamModel(a.key, roles, setting, cx) : "",
         access: access && `${fullEngine(a.key) ? "Mode" : "Configured mode"}: ${access}` };
     });
     const width = this.headW ?? Infinity, stacked = this.stacked !== false, gap = 6;
@@ -2613,7 +2665,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           this.headW = size.width; this.stacked = two; cx.notify();
         }
       });
-    if (team) return this.renderDevs(t, devs, pub.status, this.teamHead(t, root, roles, devs, pub), roles, cx);
+    if (team) return this.renderDevs(t, devs, pub.status, this.teamHead(t, root, roles, devs, pub, cx), roles, cx);
     const row = bannerLine();
     const engine = st?.engine || roles?.lead.engine;
     this.addEngine(t, row, engine, st?.account, st?.engine_name);

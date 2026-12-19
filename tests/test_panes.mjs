@@ -1183,7 +1183,7 @@ test("the bar keeps Swap, Board and Files visible and groups Settings and Layout
     view.renderBar({ accent: "blue", selected: "filled", ansi3: "yellow", border: "gray", hover: "highlight" });
     return h.labels;
   };
-  const bar = ["Claudex", "v1.2.3", "Check for updates", "project", "⇄ Swap", "Board", "12", "Files", "⋯"];
+  const bar = ["Claudex", "v1.2.3", "Check for updates", "project", "⇄ Swap", "Board", "12", "Side panel", "⋯"];
   assert.deepEqual(render(), bar);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
   assert.match(h.tips["claudex-swap"], /Claude leads · Codex devs/);
@@ -1236,7 +1236,7 @@ test("a long bar notice can shrink to zero and keeps its full tooltip beside Sta
   pane.program = shell;
   const notice = view.notice = "Long notice ".repeat(100);
   view.renderBar({}, h.cx);
-  assert.deepEqual(h.labels.slice(-7), [notice, "Start lead", "⇄ Swap", "Board", "…", "Files", "⋯"]);
+  assert.deepEqual(h.labels.slice(-7), [notice, "Start lead", "⇄ Swap", "Board", "…", "Side panel", "⋯"]);
   assert.equal(h.controls["claudex-notice"].min_w, 0);
   assert.equal(h.controls["claudex-notice"].truncate, true);
   assert.equal(h.tips["claudex-notice"], notice);

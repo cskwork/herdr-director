@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as git from "../mods/claudex/gitstat.js";
+import * as terms from "../mods/claudex/terms.js";
 
 // Inject Herdr's bare imports without installing packages or touching the live mod.
 function load(name, part, imports) {
@@ -338,11 +339,12 @@ test("Ticket notification and pause rules take precedence over a missing dev", (
     assert.deepEqual(badges(changes), []);
 });
 
-function files(exec) {
+function files(exec, store = new Map()) {
   const view = ui(), opened = [];
+  const localStorage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)) };
   const FilesPart = load("files", "FilesPart", {
     TicketsPart: load("tickets", "TicketsPart", view.imports),
-    ...git, fileState: git.stateOf, ...view.imports, exec, openEditor: path => opened.push(path),
+    ...git, ...terms, fileState: git.stateOf, ...view.imports, exec, localStorage, openEditor: path => opened.push(path),
   });
   const part = new FilesPart({ folder: () => "/repo" });
   Object.assign(part, { sel: "/repo", mainPath: "/repo", worktrees: [{ path: "/repo" }], tickets: {}, ready: true });
@@ -530,4 +532,40 @@ test("All reuses flattened paths across redraws and refreshes on folder toggles 
   part.render();
   assert.equal(lists[3].count, 4003);
   assert.equal(lists[3].key(2), "fd1/new");
+});
+
+test("the Plan usage card shows each account's 5h and week bars, and hides to a Usage chip remembered per project", () => {
+  const store = new Map();
+  const { part, labels, tooltips, clicks } = files(undefined, store);
+  const draw = () => { labels.length = 0; tooltips.length = 0; clicks.clear(); part.render(); };
+  draw();
+  assert.ok(labels.includes("Plan usage") && labels.includes("Waiting for the first usage report…"));
+  part.view.planUsage = () => [];
+  draw();
+  assert.ok(labels.includes("No usage reported yet: it shows after each agent's first session"));
+  const five = { label: "5h", percent: 31.4, resets_at: null }, week = { label: "week", percent: 92, resets_at: null };
+  part.view.planUsage = () => [
+    { engine: "codex", name: "Codex", roles: ["devs"], account: { label: "c@example.org", default: false }, limits: [five, week] },
+    { engine: "claude", name: "Claude Code", roles: ["devs", "lead"], account: null, limits: [{ ...five, percent: 10 }] }];
+  draw();
+  for (const label of ["Codex", "c@example.org", "Nearly out", "5h", "31%", "wk", "92%", "Claude Code", "default", "Plenty left", "10%"])
+    assert.ok(labels.includes(label), label);
+  assert.ok(tooltips.includes("5h ▓▓▓░░░░░░░ 31% used"));
+  assert.ok(tooltips.includes("Codex · Devs\nAccount: c@example.org\n5h ▓▓▓░░░░░░░ 31% used\nWeek ▓▓▓▓▓▓▓▓▓░ 92% used\nNearly out"));
+  assert.ok(tooltips.some(tip => tip.startsWith("Claude Code · Lead and devs\nAccount: Default account\n")));
+  clicks.get("cxf-usage-hide")({}, { notify() {} });
+  assert.deepEqual(JSON.parse(store.get("claudex.files.view"))["/repo"], { sel: "/repo", filter: "changed", base: "branch", usage: false });
+  draw();
+  assert.ok(!labels.includes("Plan usage") && labels.includes("Usage ▴"));
+  const again = files(undefined, store).part;
+  again.loadView();
+  assert.equal(again.usageHidden, true);
+  clicks.get("cxf-usage-show")({}, { notify() {} });
+  assert.equal(JSON.parse(store.get("claudex.files.view"))["/repo"].usage, undefined);
+  draw();
+  assert.ok(labels.includes("Plan usage"));
+  // A ticket being edited in the panel takes the whole height.
+  Object.assign(part, { showTickets: true, tickets: { form: {}, render: () => ui().imports.div() } });
+  draw();
+  assert.ok(!labels.includes("Plan usage") && !labels.includes("Usage ▴"));
 });

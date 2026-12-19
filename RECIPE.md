@@ -4,7 +4,8 @@ A Herdr tab where one coding agent leads and others work for it. The lead (Claud
 half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code, Codex or
 another agent Herdr knows, each in its own Git worktree), answers their questions, reviews and integrates on your
 go. The right half lists the project's devs live, with their state and usage, and shows a dev's own terminal when
-you click it. A Files column on the far right shows what changed in each worktree and the project's tickets. A thin
+you click it. A side panel on the far right shows what changed in each worktree, the project's tickets and each
+account's plan usage. A thin
 bar on top shows the project, notices and controls.
 
 ![Claudex](preview.png)
@@ -22,7 +23,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    The project and any notice follow. The notice shortens first and shows its full text on hover. A bare shell
    offers **Start lead** or **Start anyway**. On the right, hover over **⇄ Swap** to see the roles and click twice
    within four seconds to swap them and restart the lead. Next come **Board** with its open ticket count,
-   **Files** filled while open, and the **⋯** button for **Settings** and **Layout**.
+   **Side panel** filled while open, and the **⋯** button for **Settings** and **Layout**.
    During setup the bar shows a loader with
    `claudex.svg` 40px, "Setting up Claudex…" 15px, a dim 12px phase and a 240×5px progress bar in the theme
    accent. Below 140px high it switches to a row with a 16px icon, "Claudex" 13px, the same phase and a
@@ -47,7 +48,13 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    both counts. Each full engine (Claude Code, Codex) shows its account's last known usage beside its
    badge (`5h` and `week` for Claude, `week` for Codex) and its account pill from 320px. As the header
    narrows, account pills go first, then bars become percentages, then `5h` limits, then the other
-   engines' limits, then all of them: each badge's tooltip keeps the mode, account and limits. On two
+   engines' limits, then all of them. Hovering a badge shows its stats, from data already polled (no process
+   per hover): name and default or allowed status, the devs running on it (`Running now: 2 devs (Dev #3,
+   Dev #5)`), the account (`default account` when none is set), model and effort defaults, the mode, then
+   **Plan usage** with one text bar per window (`5h ▓▓▓░░░░░░░ 31% used · resets 15:40`, then `Week …`) and a
+   verdict from the most used window: **Plenty left**, **Getting high** from 75%, **Nearly out** from 90%.
+   Without figures it says why: `No usage report yet`, `… for this account: it shows after its first
+   session`, `Basic agent: no usage data`, or multiple account devs. On two
    lines the badges sit on the second line. Multiple accounts add a red `⚠ MULTI` badge and a `multi user`
    pill after the count and hide account usage.
    - **list** — Live devs appear newest first, with an engine tint and content up to 640px wide. The title
@@ -59,14 +66,15 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      Below the live cards, each ticket in review whose dev has exited keeps a compact card while a linked
      worktree has `claudex/<slug>` checked out. It shows **Dev #N ·** when saved on the ticket, followed
      by the ticket ID, title, `in review` and branch.
-     Click it to open **Files** on that branch. With no cards, the list shows "No dev running." and a hint
+     Click it to open the side panel's **Files** tab on that branch. With no cards, the list shows "No dev running." and a hint
      to ask the lead.
    - **one dev** — The card has a **← Devs** button. The bottom pane shows the dev's live terminal under
      `Claudex · Dev #N · <task>` or `Claudex · <task>` when unnumbered. With the list shown, that pane
      shrinks to its minimum, 12px above the window's bottom edge, and holds a blank, silent shell.
-4. **Files column** (optional, far right, full height under the bar, minimum + 320px, pane `Claudex files`). A
+4. **Side panel** (optional, far right, full height under the bar, minimum + 320px, pane `Claudex files`). A
    32px header with two segments, **Files** and **Tickets** followed by a small pill showing the open ticket
-   count, and a ⟳ refresh.
+   count, and a ⟳ refresh. Under either tab, the **Plan usage** card (see below) keeps a fixed compact height
+   at the bottom; the list above takes the rest and scrolls.
    - **Files**: a 26px line `Git <repo> · <branch>` (`Git` in the accent; a `worktree` tag off the main
      checkout), one chip per worktree (main branch first, then each linked branch without its `claudex/`
      prefix). Each dev has a 6px state dot before the branch name, green `#4ade80` while working. Hover over
@@ -79,6 +87,16 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      fits on one line with its `NOW` badge when applicable, ID, title, status pill, owner dot and progress
      or estimate when available. `NOW` comes first, then `blocked`, `review`, `doing`, `todo` and `backlog`,
      newest first in each group. Hover over the title for details, time and comment count.
+   - **Plan usage** card, at the bottom (top border, 11px text, at most 4 rows and 190px). One row per account
+     with usage data, from the main copy's 4 s poll (the accounts the Dev Team header reads, then the lead's
+     own when it is another one), generic over engines: the engine name in its tint, the account label dim
+     (`default` when unknown) and the verdict on the right (dim while **Plenty left**, `ansi3` from 75%,
+     `ansi1` from 90%); below, `5h` and `wk` with a 56×4px bar and the percentage, colored `ansi2`, `ansi3` or
+     `ansi1` by level. Hover over a bar for its window, share used and reset time, over a row for the engine,
+     who uses the account (Lead, Devs or both), the account and every window. Before the first poll it reads
+     "Waiting for the first usage report…"; with no data, "No usage reported yet: it shows after each agent's
+     first session". **▾** in its header hides it to a small **Usage ▴** chip, which brings it back; the choice
+     is remembered per project. The card steps aside while a ticket is edited in the panel.
 
 The separate **Claudex Board** tab shows **Claudex Board**, the open count, a **Board | List** switch,
 **Filters · N**, **+ New** and **Show done**. Each project remembers its last view.
@@ -104,7 +122,7 @@ Both ticket views use `ansi1` for `blocked`, `ansi5` for `review` and the accent
 number takes precedence over the number saved on the ticket. Hover over the dot for the assignee,
 dev slug, activity and current task, even without a number. A canceled dependency appears in red with
 instructions on hover. **Show done** includes done and canceled tickets with struck-through titles.
-Board filters also let you select these two statuses separately. Files and Claudex Board remember their
+Board filters also let you select these two statuses separately. The side panel and Claudex Board remember their
 settings independently for each project.
 
 **Settings** opens a dialog covering 90% of the window width up to 1100px and 86% of its height. The
@@ -156,19 +174,19 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
   1.5 s, resuming its conversation (`claude --resume` / `codex resume`) when the engine and account folder are
   unchanged, else starting a new one. Devs take new settings at their next start.
-- **Files** toggles the column (remembered per project). Closing the Files pane by hand also hides it.
+- **Side panel** toggles the right column (remembered per project). Closing its pane by hand also hides it.
   **⋯ → Layout** recreates missing panes and resets the sizes. A large change in window width or height resets
   the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
 - **Board** opens the Kanban in its own Herdr tab in the same space. Click again to select that tab.
-  It follows the same project as Files, waiting for you to save or cancel any open edit before switching.
+  It follows the same project as the side panel, waiting for you to save or cancel any open edit before switching.
   Closing Board leaves the Claudex layout intact.
-- **Files column**: click a worktree chip to show that worktree. Files remembers the selection per folder
+- **Side panel → Files**: click a worktree chip to show that worktree. Files remembers the selection per folder
   and checks it against the next successful Git worktree listing. Click a file to open it in the editor.
   Git is polled every 10 s and on folder changes, the ticket count every 2 s.
 - **Editor**: Ctrl+S saves, Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, `Aa` = match case), Ctrl+G goes
   to `42` or `42:7`, Esc closes the bar. A file changed on disk reloads silently, or shows **Reload (discard my
   changes)** / **Overwrite with my version** when you have edits. Files over 1 MB and binary files are refused.
-- **Tickets**. Click a row or card to edit it, or **+ New** to create a ticket. In Files, the editor
+- **Tickets**. Click a row or card to edit it, or **+ New** to create a ticket. In the side panel, the editor
   replaces the list. In Board, it opens in a drawer about 420 px wide to the right of the cards.
   Save or cancel before opening another ticket. Both forms have a title, detail, estimate in minutes,
   dependencies, a status menu and **Lead / Dev / You** assignment. Each known dependency shows its title
@@ -197,9 +215,9 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - **Mod copies**, told apart by `props`: `{}` launcher (palette / New tab, opens or selects the real tab then
   closes itself); `{space, folder}` main (the bar, the layout, the 4 s status poll, ticket delivery);
   `{…, part: "head", slot: "lead" | "feed"}` the two headers; `{…, part: "settings"}` the dialog;
-  `{…, part: "files"}` the Files column (`files.js`, `tickets.js`, Git parsers in `gitstat.js`);
+  `{…, part: "files"}` the side panel (`files.js`, `tickets.js`, Git parsers in `gitstat.js`);
   `{…, part: "board"}` the Board tab (`tickets.js`);
-  `{…, part: "editor", file, root}` the editor window (`editor.js`). `terms.js` holds each engine's words.
+  `{…, part: "editor", file, root}` the editor window (`editor.js`). `terms.js` holds each engine's words and the plan usage wording.
 - **`mod.json`**: `place: "none"`, one palette entry → `tab.new {mod: "claudex", name: "Claudex"}`.
 - **herdr functions**: `exec`, `hc`, `run`, `panes`, `spaces`, `terminals`, `focused`, `props`, `theme`,
   `readTextFile`, `writeTextFile` (expected-text guarded), `watchFolder`, `shared` / `setShared`,
@@ -243,7 +261,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - **The name `claudex` is hard-coded** (`mods/claudex/` paths, `tab.new {mod: "claudex"}`, tool paths,
   `programs.json` icon). If the name is taken, renaming the folder means renaming every one of those.
 - **Layout rules learnt the hard way**. One pane action per timer turn. `pane.resize` moves the *nearest* border,
-  so sizing moves the bar's bottom edge, the lead and feed terminals' top edges, the Files column's left edge
+  so sizing moves the bar's bottom edge, the lead and feed terminals' top edges, the side panel's left edge
   and the lead's right edge. Setup splits missing panes off a neighbour and swaps them into place as needed.
   It waits for the active tab and a visible window (`window()?.visible` must not be `false`). Automatic sizing
   also waits for a complete, unzoomed layout and any build to finish. It checks GPUI's window viewport against
@@ -264,7 +282,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 
 - `herdr-app check mods/claudex` passes and `./install.sh` finishes with `data/claudex/install.json` written.
 - Palette → **Claudex** opens one tab per space; opening it again selects the same tab.
-- The bar, both headers, the lead terminal, the Devs list and the Files column appear; the lead pane starts the
+- The bar, both headers, the lead terminal, the Devs list and the side panel appear; the lead pane starts the
   chosen engine and its header fills (model, access, context) within a few seconds.
 - `claudex-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
   pulsing dot; clicking it shows the dev's terminal; **← Devs** returns to the list.

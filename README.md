@@ -76,7 +76,7 @@ Type a request in the lead terminal on the left, for example:
 
 The lead opens a ticket, creates a worktree and starts a dev. A **Dev #1** card appears on the right.
 Click it to watch the dev work and **← Devs** to return to the list. When the dev finishes, its card shows
-**in review**. Click it to see the branch's changes in **Files**.
+**in review**. Click it to see the branch's changes in the side panel's **Files** tab.
 
 ### 4. Approve the merge
 
@@ -92,25 +92,28 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 
 - **Bar**, across the top: the Claudex logo and version, with a quiet **Check for updates** beside it that
   becomes **Update to v…** when a new version is out, then the project name and notices, and **Start lead** when the lead is not running. On the right:
-  **⇄ Swap** to exchange the lead and dev roles, **Board** with the open ticket count, **Files**, and **⋯**
+  **⇄ Swap** to exchange the lead and dev roles, **Board** with the open ticket count, **Side panel**, and **⋯**
   for **Settings** and **Layout** (rebuild the panes).
 - **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
   above the lead's own terminal. This is where you type.
 - **Devs**, in the middle: a header listing every agent allowed for new devs (the default ringed, missing ones
-  dimmed) with live counts and each Claude Code or Codex account's usage, then one live card per dev,
+  dimmed) with live counts and each Claude Code or Codex account's usage. Hover a badge for its stats: devs
+  running on it, account, model and effort, 5h and weekly usage with reset times, and a plain verdict
+  (**Plenty left**, **Getting high**, **Nearly out**). Then one live card per dev,
   newest first, with its number, task, state and usage.
   **Needs lead** means the dev is waiting for an answer. Finished devs stay as **in review** cards until
   their branch is merged.
-- **Files**, on the right (toggle it with **Files**): one chip per worktree, the files each branch changed
-  with `+`/`−` counts, and a compact **Tickets** list. Click a file to open it in the built-in editor
-  (**Ctrl+S** saves, **Ctrl+F** finds, **Ctrl+G** goes to a line).
+- **Side panel**, on the right (toggle it with **Side panel**): a **Files** tab with one chip per worktree and
+  the files each branch changed with `+`/`−` counts, and a compact **Tickets** tab. Click a file to open it in
+  the built-in editor (**Ctrl+S** saves, **Ctrl+F** finds, **Ctrl+G** goes to a line). A small **Plan usage**
+  card at the bottom shows each account's 5h and weekly usage (hide it with **▾**, bring it back with **Usage**).
 
 Claudex follows the project the lead works on. When the lead creates a ticket or starts a dev in another
-Git repository, the bar, devs, Files and Settings switch to that repository.
+Git repository, the bar, devs, the side panel and Settings switch to that repository.
 
 ### Tickets and the Board
 
-The lead opens a ticket for each change. You can add your own with **+ New** in **Files → Tickets** or on the Board.
+The lead opens a ticket for each change. You can add your own with **+ New** in the side panel's **Tickets** tab or on the Board.
 New tickets go to a **Dev** by default. You can also assign them to the **Lead** or to **You**.
 
 **Board** opens **Claudex Board** in its own Herdr tab. Switch between **Board** (Kanban, one column per status)

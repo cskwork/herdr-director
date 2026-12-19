@@ -79,3 +79,46 @@ export function limitTip(label) {
   if (m) return `Weekly ${m[1].charAt(0).toUpperCase()}${m[1].slice(1)} usage limit`;
   return `${label} usage limit`;
 }
+
+// ── Plan usage words, shared by the Dev Team badge tooltips and the side panel's Plan usage card ──
+export const USAGE_HIGH = 75, USAGE_OUT = 90; // % used: "Getting high", then "Nearly out"
+
+// "ok", "high" or "out" for a percentage used.
+export function usageLevel(percent) {
+  const p = Number(percent);
+  return p >= USAGE_OUT ? "out" : p >= USAGE_HIGH ? "high" : "ok";
+}
+
+// Plain verdict over the windows that report a percentage, from the most used one; null when none does.
+export function usageVerdict(limits) {
+  const used = usageLimits(limits).map((l) => l.percent);
+  if (!used.length) return null;
+  return { out: "Nearly out", high: "Getting high", ok: "Plenty left" }[usageLevel(Math.max(...used))];
+}
+
+// Text bar of the share used: "▓▓▓░░░░░░░" for 31 % on 10 cells.
+export function usageBar(percent, cells = 10) {
+  const p = Math.max(0, Math.min(100, Number(percent) || 0));
+  const full = Math.round((p / 100) * cells);
+  return "▓".repeat(full) + "░".repeat(cells - full);
+}
+
+// Short window name: "5h", "Week", "Day", "Week opus"…
+export function limitName(label) {
+  const text = String(label ?? "?");
+  return /^\d/.test(text) ? text : text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// The windows that report a percentage, 5h first, then week, then the others in their order.
+export function usageLimits(limits) {
+  const rank = (l) => (l.label === "5h" ? 0 : l.label === "week" ? 1 : 2);
+  return (Array.isArray(limits) ? limits : []).filter((l) => Number.isFinite(l?.percent))
+    .map((l, i) => [l, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([l]) => l);
+}
+
+// "5h ▓▓▓░░░░░░░ 31% used · resets 15:40".
+export function usageLine(limit, now = Date.now()) {
+  const reset = fmtReset(limit.resets_at, now);
+  return `${limitName(limit.label)} ${usageBar(limit.percent)} ${Math.round(Number(limit.percent))}% used`
+    + (reset ? ` · resets ${reset}` : "");
+}

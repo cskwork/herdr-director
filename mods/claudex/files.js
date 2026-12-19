@@ -1,6 +1,8 @@
-// The Files column of a Claudex tab (copy {space, folder, part: "files"}, pane "Claudex files"): the changed files
-// and their +/− lines of the main checkout or of a dev's worktree. Dots on each worktree chip show which dev works
-// where (a dev's terminal cwd under a `git worktree list` path). Click a file to edit it in Claudex's editor.
+// The side panel of a Claudex tab (copy {space, folder, part: "files"}, pane "Claudex files"): its Files tab shows the
+// changed files and their +/− lines of the main checkout or of a dev's worktree, its Tickets tab the project's tickets,
+// and a Plan usage card at the bottom each polled account's 5h and weekly usage (view.planUsage(): no poll of its own).
+// Dots on each worktree chip show which dev works where (a dev's terminal cwd under a `git worktree list` path).
+// Click a file to edit it in Claudex's editor.
 // Stats: the main checkout is measured against HEAD (the empty tree before the first commit); a dev worktree from
 // merge-base(HEAD, <main checkout branch>) by default (its commits plus its uncommitted work), or against HEAD.
 // Untracked files count all their lines as added. Every git call is read-only (READ, see gitstat.js).
@@ -12,13 +14,17 @@ import { exec, props, settings, terminals, theme, watchFolder } from "herdr";
 import { READ, EMPTY_TREE, RANK, parseWorktrees, parseNumstatZ, parseNameStatusZ, parseStatusZ, parseCounts, totals, devWorktree, stateOf as fileState } from "./gitstat.js";
 import { openEditor } from "./editor.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
+import { USAGE_HIGH, limitName, usageLevel, usageLine, usageVerdict } from "./terms.js";
 
-const VIEW_KEY = "claudex.files.view";      // localStorage: { "<abs folder>": { sel, filter, base } }
+const VIEW_KEY = "claudex.files.view";      // localStorage: { "<abs folder>": { sel, filter, base, usage } }
 const PER_FOLDER = 500, TOTAL = 5000;       // "All" tree limits
 const MAX_UNTRACKED = 400;                  // untracked files whose lines are counted
 const MAX_ROWS = 2000;                      // rows of the "Changed" list
 const POLL_MS = 10000, DEBOUNCE_MS = 300;
 const FEW_WORKTREES = 6;                    // more than this: the selector shows the useful ones and "+N"
+const USAGE_ROWS = 4, USAGE_MAX_H = 190, USAGE_TRACK = 56; // Plan usage card: rows, height cap, bar width (px)
+// Usage colours by level (terms.js thresholds): green, then yellow from 75 %, red from 90 %.
+const USAGE_COLOR = { ok: (t) => t.ansi2, high: (t) => t.ansi3, out: (t) => t.ansi1 };
 const MARK = { M: "M", T: "M", A: "A", C: "A", "?": "A", D: "D", R: "R", U: "U" };
 
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
@@ -95,6 +101,8 @@ export class FilesPart {
       const on = this.view.onScreen(), back = on && this.wasOff;
       this.wasOff = !on;
       if (!on) { this.cancelWatch(); return; }
+      const usage = JSON.stringify(this.view.planUsage?.() ?? null); // the main copy's poll, every 4 s
+      if (usage !== this.usageSig) { this.usageSig = usage; cx.notify(); }
       if (this.followReview(cx)) return;
       this.tickets?.poll(cx);
       const now = Date.now();
@@ -147,11 +155,12 @@ export class FilesPart {
     this.sel = typeof v.sel === "string" ? v.sel : null;
     this.filter = v.filter === "all" ? "all" : "changed";
     this.baseMode = v.base === "head" ? "head" : "branch";
+    this.usageHidden = v.usage === false;
   }
   saveView() {
     const all = Object.create(null);
     try { Object.assign(all, JSON.parse(localStorage.getItem(VIEW_KEY) || "{}")); } catch {}
-    all[this.view.folder()] = { sel: this.sel, filter: this.filter, base: this.baseMode };
+    all[this.view.folder()] = { sel: this.sel, filter: this.filter, base: this.baseMode, ...(this.usageHidden ? { usage: false } : {}) };
     localStorage.setItem(VIEW_KEY, JSON.stringify(all));
   }
   select(path, cx) {
@@ -164,6 +173,11 @@ export class FilesPart {
   }
   setFilter(f, cx) {
     if (f !== this.filter) { this.filter = f; this.saveView(); if (f === "all") this.refresh(cx); }
+    cx.notify();
+  }
+  showUsage(on, cx) {
+    if (this.usageHidden === !on) return;
+    this.usageHidden = !on; this.saveView();
     cx.notify();
   }
   setBase(m, cx) {
@@ -513,8 +527,57 @@ export class FilesPart {
         .border_1().border_color(t.border).child("worktree")));
   }
 
+  // The Plan usage card sits under either tab at a fixed height, so the list above keeps the room left and scrolls.
   render(t) {
     t = t || theme();
+    const root = this.renderTab(t);
+    // A ticket being edited here needs the whole height.
+    const editing = this.showTickets && (this.tickets?.form || this.tickets?.saving);
+    return this.ready && !editing ? root.child(this.usageCard(t)) : root;
+  }
+
+  usageBar(t, l) {
+    const used = Math.max(0, Math.min(100, Number(l.percent))), color = USAGE_COLOR[usageLevel(used)](t);
+    return h_flex().id(`cxf-usage-bar-${l.label}`).flex_none().gap(4).items_center().tooltip(usageLine(l))
+      .child(div().flex_none().text_color(t.dim).child(l.label === "week" ? "wk" : limitName(l.label)))
+      .child(div().flex_none().w(USAGE_TRACK).h(4).rounded(2).bg(t.selected || t.border)
+        .child(div().h_full().rounded(2).w(Math.max(used > 0 ? 2 : 0, Math.round(USAGE_TRACK * used / 100))).bg(color)))
+      .child(div().flex_none().w(30).text_color(used >= USAGE_HIGH ? color : t.dim).child(`${Math.round(used)}%`));
+  }
+
+  usageRow(t, row) {
+    const verdict = usageVerdict(row.limits), level = usageLevel(Math.max(...row.limits.map((l) => Number(l.percent))));
+    const account = row.account ? `${row.account.label}${row.account.default ? " (default account)" : ""}` : "Default account";
+    const who = row.roles.length > 1 ? "Lead and devs" : row.roles[0] === "lead" ? "Lead" : "Devs";
+    const tip = [`${row.name} · ${who}`, `Account: ${account}`, ...row.limits.map((l) => usageLine(l)), verdict].join("\n");
+    const two = row.limits.slice(0, 2);
+    return v_flex().id(`cxf-usage-${row.engine}-${row.account?.label ?? ""}`).gap(2).py(3).tooltip(tip)
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_none().font_semibold().text_color(this.view.engineTint?.(t, row.engine) || t.foreground).child(row.name))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(cut(row.account?.label ?? "default", 28)))
+        .child(div().flex_none().text_color(level === "ok" ? t.dim : USAGE_COLOR[level](t)).child(verdict)))
+      .child(h_flex().gap(10).items_center().children(two.map((l) => this.usageBar(t, l))));
+  }
+
+  usageCard(t) {
+    if (this.usageHidden) return h_flex().flex_none().h(22).px(8).items_center().border_t_1().border_color(t.border)
+      .child(div().flex_1())
+      .child(this.seg(t, "cxf-usage-show", "Usage ▴", false, "Show the Plan usage card", (cx) => this.showUsage(true, cx)));
+    const rows = this.view.planUsage?.();
+    const note = (text) => div().text_color(t.dim).child(text);
+    const card = v_flex().id("cxf-usage").flex_none().max_h(USAGE_MAX_H).overflow_hidden().px(10).pt(2).pb(6)
+      .border_t_1().border_color(t.border).text_size(11)
+      .child(h_flex().h(22).items_center().gap(6)
+        .child(div().flex_1().font_semibold().text_color(t.dim).child("Plan usage"))
+        .child(h_flex().id("cxf-usage-hide").flex_none().px(5).h(18).items_center().rounded(4).cursor_pointer().text_color(t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Hide the Plan usage card")
+          .on_click((_e, cx) => this.showUsage(false, cx)).child("▾")));
+    if (rows == null) return card.child(note("Waiting for the first usage report…"));
+    if (!rows.length) return card.child(note("No usage reported yet: it shows after each agent's first session"));
+    return card.children(rows.slice(0, USAGE_ROWS).map((row) => this.usageRow(t, row)));
+  }
+
+  renderTab(t) {
     const root = v_flex().id("cxf").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5);
     const S = this.stats && this.stats.root === this.sel ? this.stats : null;
     const w = this.worktrees.find((x) => x.path === this.sel);

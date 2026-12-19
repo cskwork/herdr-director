@@ -34,12 +34,12 @@ function tree(el) {
 }
 
 function render(slot, width, stacked, { opened = false, status = lead, multi = false, session = dev, state = "working", progress,
-  engines = ["codex"], agents = null, profiles = { codex: { profile: dev, account: "default" } }, devRole = {} } = {}) {
-  const h = { ...terms, View: class {}, div: element, h_flex: element, v_flex: element, svg: element,
+  engines = ["codex"], agents = null, profiles = { codex: { profile: dev, account: "default" } }, devRole = {}, devLabels = {} } = {}) {
+  const h = { ...terms, View: class {}, TicketsPart: { devNumber: (n) => /^[1-9]\d*$/.test(String(n ?? "")) ? Number(n) : null }, div: element, h_flex: element, v_flex: element, svg: element,
     props: () => ({ slot, space: "s", folder: "/repo" }), spaces: () => [{ id: "s" }], panes: () => [],
     shared: () => stacked ? 64 : 32, setShared() {},
     terminals: () => [{ address: "t2", state: "live", cwd: "/repo", name: "cx-task", status: state,
-      labels: { "claudex.role": "dev", "claudex.task": "A long task title ".repeat(10) } }] };
+      labels: { "claudex.role": "dev", "claudex.task": "A long task title ".repeat(10), ...devLabels } }] };
   const { Claudex, live, setPrograms } = vm.runInNewContext(source + "\n({ Claudex, live, setPrograms: (m) => { programs = m; } })", h);
   if (agents) setPrograms(new Map(agents.map(a => [a.key, a])));
   live.set("s", { batch: { lead: "t1", status: { t1: status, t2: session }, profiles }, review: { cards: { progress: { task: progress } } } });
@@ -49,7 +49,7 @@ function render(slot, width, stacked, { opened = false, status = lead, multi = f
   const header = tree(view.renderHead(theme)).find(el => el.attrs.id === "claudex-head-" + slot);
   header.attrs.on_size_change({ width, height: stacked ? 64 : 32 }, { notify() {} });
   const nodes = tree(view.renderHead(theme));
-  return id => tree(nodes.find(el => el.attrs.id === id));
+  return Object.assign(id => tree(nodes.find(el => el.attrs.id === id)), { view });
 }
 
 const labels = nodes => nodes.flatMap(el => el.kids.filter(child => typeof child === "string"));
@@ -155,10 +155,11 @@ test("the team header shows every allowed agent, the default first, then the Set
   const names = header.filter(el => el.attrs.font_semibold && el.attrs.border_1).map(el => labels(tree(el))[0]);
   assert.deepEqual(names, ["Codex", "Claude", "Pi", "Antigravity"]);
   const codex = badge(header, "Codex");
-  assert.match(codex.attrs.tooltip, /^Codex · Default for new devs\n1 dev running on it\nMode: Full access\n/);
+  assert.match(codex.attrs.tooltip, /^Codex · Default for new devs\nRunning now: 1 dev \(A long task title A lon…\)\nAccount: c@example\.org \(\/codex-c\)\nModel: Default · Reasoning: Default\nMode: Full access\n\nPlan usage\nWeek ▓▓▓░{7} 30% used · resets .+\nPlenty left$/);
   assert.deepEqual(labels(tree(codex)), ["Codex", "1"]);
   assert.notEqual(codex.attrs.border_color, badge(header, "Claude").attrs.border_color);
-  assert.match(badge(header, "Claude").attrs.tooltip, /^Claude · Allowed for new devs\nMode: Default permissions\nAccount b@example.org/);
+  assert.match(badge(header, "Claude").attrs.tooltip,
+    /^Claude · Allowed for new devs\nNo dev running on it\nAccount: b@example\.org \(\/claude-b\)\nModel: Default · Effort: Default\nMode: Default permissions\n/);
   const agy = badge(header, "Antigravity");
   assert.equal(agy.attrs.opacity, 0.45);
   assert.match(agy.attrs.tooltip, /Not installed/);
@@ -170,7 +171,7 @@ test("legacy settings allow the lead engine, and a dev on a removed agent still 
   const legacy = team(1200, true, { engines: null, session: { engine: "pi" } });
   assert.deepEqual(legacy.filter(el => el.attrs.font_semibold && el.attrs.border_1).map(el => labels(tree(el))[0]),
     ["Codex", "Claude", "Pi"]);
-  assert.match(badge(legacy, "Pi").attrs.tooltip, /^Pi · No longer allowed for new devs\n1 dev running on it/);
+  assert.match(badge(legacy, "Pi").attrs.tooltip, /^Pi · No longer allowed for new devs\nRunning now: 1 dev \(/);
   const off = team(1200, true, { engines: null, devRole: { lead_as_dev: false } });
   assert.deepEqual(off.filter(el => el.attrs.font_semibold && el.attrs.border_1).map(el => labels(tree(el))[0]), ["Codex"]);
 });
@@ -195,9 +196,9 @@ test("each full engine shows its own limits and account, collapsing to badges wh
     const shown = labels(narrow);
     assert.ok(shown.includes("Devs") && shown.includes("1 · 1 working") && shown.includes("⚙"));
     assert.ok(!shown.some(l => /%$/.test(l)));
-    assert.match(badge(narrow, "Claude").attrs.tooltip, /Account b@example.org \(\/claude-b\)\n5-hour usage limit · 13.2% used/);
-    assert.match(badge(narrow, "Codex").attrs.tooltip, /Weekly usage limit · 30% used/);
-    assert.ok(!badge(narrow, "Pi").attrs.tooltip.includes("usage"));
+    assert.match(badge(narrow, "Claude").attrs.tooltip, /\nPlan usage\n5h ▓░{9} 13% used · resets .+\nWeek ▓{5}░{5} 54% used · resets .+\nPlenty left$/);
+    assert.match(badge(narrow, "Codex").attrs.tooltip, /\nWeek ▓▓▓░{7} 30% used/);
+    assert.match(badge(narrow, "Pi").attrs.tooltip, /\nPlan usage\nBasic agent: no usage data$/);
   }
   const devs = narrow => narrow.find(el => el.kids.includes("Devs"));
   assert.equal(devs(team(120, false)).attrs.flex_none, true);
@@ -211,4 +212,50 @@ test("a profile for another account is ignored, multiple accounts keep the warni
   assert.ok(text.includes("⚠ MULTI") && text.includes("multi user"));
   assert.ok(badge(multi, "Codex") && badge(multi, "Claude"));
   assert.ok(!text.some(l => /%$|^week$|@/.test(l)));
+});
+
+test("usage words: levels at 75 and 90 %, ten-cell bars, 5h before week, rounded percentages", () => {
+  assert.deepEqual([0, 74.9, 75, 89.9, 90, 100].map(terms.usageLevel), ["ok", "ok", "high", "high", "out", "out"]);
+  assert.equal(terms.usageVerdict([{ label: "5h", percent: 20 }, { label: "week", percent: 76 }]), "Getting high");
+  assert.equal(terms.usageVerdict([{ label: "week", percent: 91 }]), "Nearly out");
+  assert.equal(terms.usageVerdict([{ label: "5h", percent: null }]), null);
+  assert.equal(terms.usageBar(31), "▓▓▓░░░░░░░");
+  assert.equal(terms.usageBar(0), "░".repeat(10));
+  assert.equal(terms.usageBar(140), "▓".repeat(10));
+  assert.deepEqual(terms.usageLimits([{ label: "week opus", percent: 3 }, week, { label: "day", percent: null }, five])
+    .map(l => l.label), ["5h", "week", "week opus"]);
+  assert.equal(terms.usageLine({ ...five, percent: 31.4 }), `5h ▓▓▓░░░░░░░ 31% used · resets ${terms.fmtReset(five.resets_at)}`);
+  assert.equal(terms.usageLine({ label: "week", percent: 54, resets_at: null }), "Week ▓▓▓▓▓░░░░░ 54% used");
+});
+
+test("a badge tooltip names its devs, warns as usage climbs and says why usage is missing", () => {
+  const high = { ...codexProfile, limits: [{ ...five, percent: 80 }, { ...week, percent: 40 }] };
+  const tip = (options, name = "Codex") => badge(team(1200, true, options), name).attrs.tooltip;
+  const codex = tip({ devLabels: { "claudex.number": "3" }, profiles: { codex: { profile: high, account: "default" } } });
+  assert.match(codex, /\nRunning now: 1 dev \(Dev #3\)\n/);
+  assert.match(codex, /\n5h ▓{8}░░ 80% used · resets .+\nWeek ▓{4}░{6} 40% used · resets .+\nGetting high$/);
+  const out = { ...codexProfile, limits: [{ ...week, percent: 95 }] };
+  assert.match(tip({ profiles: { codex: { profile: out, account: "default" } } }), /\nNearly out$/);
+  assert.match(tip({ profiles: {} }), /\nAccount: default account\n[\s\S]*\nPlan usage\nNo usage report yet$/);
+  assert.match(tip({ profiles: { codex: { profile: { ...codexProfile, limits: null }, account: "default" } } }),
+    /\nPlan usage\nNo usage report yet for this account: it shows after its first session$/);
+  assert.match(tip({ multi: true }), /\nPlan usage\nMultiple account devs: each dev's header shows its own usage$/);
+  assert.ok(!tip({ multi: true }).includes("Account:"));
+  assert.match(tip({}, "Claude"), /\nNo dev running on it\n/);
+});
+
+test("planUsage lists each polled account with usage once, then the lead's own account", () => {
+  const usage = options => render("feed", 1200, true, options).view.planUsage();
+  const leadAccount = { label: "lead@example.org", dir: "/claude-lead", default: true };
+  const rows = usage({ status: { ...lead, account: leadAccount },
+    profiles: { codex: { profile: codexProfile, account: "default" }, claude: { profile: claudeProfile, account: "" },
+      pi: { profile: { engine: "pi", account: null, limits: null }, account: "" } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(rows)).map(r => [r.engine, r.account?.label, r.roles.join("+"), r.limits.map(l => l.label).join(",")]), [
+    ["codex", "c@example.org", "devs", "week"], ["claude", "b@example.org", "devs", "5h,week"],
+    ["claude", "lead@example.org", "lead", "5h,week"]]);
+  assert.equal(rows[2].account.default, true);
+  const shared = usage({ status: { ...lead, account: claudeProfile.account },
+    profiles: { claude: { profile: claudeProfile, account: "" } } });
+  assert.equal(JSON.stringify(shared.map(r => r.roles)), '[["devs","lead"]]');
+  assert.equal(usage({ status: { ...lead, limits: null }, profiles: {} }).length, 0);
 });
