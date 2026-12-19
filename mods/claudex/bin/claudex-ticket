@@ -550,6 +550,8 @@ def stats(tickets: list[dict], as_json: bool) -> None:
         if ticket.get("status") != "done" or type(estimate) is not int or estimate < 1:
             continue
         spent = spent_min(ticket, stamp)
+        if spent == 0:
+            continue
         rows.append({"id": ticket["id"], "title": ticket["title"], "estimate_min": estimate,
                      "spent_min": spent, "ratio": spent / estimate})
     typical = median(row["ratio"] for row in rows) if rows else None

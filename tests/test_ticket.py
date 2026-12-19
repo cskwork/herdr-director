@@ -373,6 +373,22 @@ def test_spent_sums_doing_before_rounding_and_is_never_saved(tmp_path):
                                     "from": 20, "to": None}
 
 
+def test_stats_ignores_missing_and_subminute_doing_intervals(tmp_path):
+    ticket(tmp_path, "add", "Lead", "--estimate", "10")
+    ticket(tmp_path, "done", "T-1")
+    assert ticket(tmp_path, "stats") == "Count 0 · median ratio n/a · suggested multiplier 1.00\n"
+    ticket(tmp_path, "add", "Quick", "--estimate", "5", "--status", "doing")
+    ticket(tmp_path, "done", "T-2")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    quick = data["tickets"][1]
+    quick["created_at"] = "2020-01-01T10:00:00Z"
+    quick["history"][-1]["at"] = "2020-01-01T10:00:59Z"
+    path.write_text(json.dumps(data))
+    assert json.loads(ticket(tmp_path, "stats", "--json")) == {
+        "tickets": [], "summary": {"count": 0, "median_ratio": None, "multiplier": 1}}
+
+
 def test_stats_uses_only_completed_estimates(tmp_path):
     assert json.loads(ticket(tmp_path, "stats", "--json")) == {
         "tickets": [], "summary": {"count": 0, "median_ratio": None, "multiplier": 1}}
@@ -383,6 +399,7 @@ def test_stats_uses_only_completed_estimates(tmp_path):
     ticket(tmp_path, "add", "Open", "--estimate", "1")
     ticket(tmp_path, "add", "Dropped", "--estimate", "1", "--status", "canceled", "--comment", "Duplicate")
     ticket(tmp_path, "add", "No estimate", "--status", "done")
+    ticket(tmp_path, "add", "No time", "--status", "done", "--estimate", "1")
     ticket(tmp_path, "done", "T-1")
     ticket(tmp_path, "done", "T-2")
     path = tmp_path / FILE

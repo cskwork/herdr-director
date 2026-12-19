@@ -37,25 +37,27 @@ $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
     engine  state dev.engine > config roles.dev > codex. The default is always allowed. dev.engines lists
             other permitted keys. Without it, "Lead can also be dev" (dev.lead_as_dev,
             on by default) also permits the lead engine (state lead.engine > config roles.lead
-            > claude). When different, it uses lead.account and the engine's default model and effort
-            unless --model or --effort is given.
-    model   --model  > state dev.model  (only when state dev.engine is the engine picked) > the engine's default
-    effort  --effort > state dev.effort (same rule) > the engine's default
-    mode    --mode   > state dev.mode > yolo
-    account state dev.account (same engine only) > default ("default" = the engine's own folder; a folder
-            that does not exist is ignored with a warning). --account must match the selected role's account.
+            > claude). Each engine has its own settings in dev.agents[<key>].
+    model   --model  > agent.model  > the engine's default
+    effort  --effort > agent.effort > the engine's default
+    mode    --mode   > agent.mode > dev.mode > yolo
+    account --account > agent.account > default ("default" = the engine's own folder).
+            Without an agent object, use legacy dev model, effort and account for the default engine,
+            or the lead account for a distinct lead engine allowed through lead_as_dev.
+            An agent may select the engine default or the permitted role account. A missing folder or
+            disallowed saved account falls back to default with a warning. A different --account is refused.
             With dev.multi_account enabled and ack_at set, any account is allowed on permitted
             full engines. Without dev.engines this also permits both full engines.
-            Switching engines then uses the engine's default account unless --account is given.
-    base    $CLAUDEX_CODEX / $CLAUDEX_CLAUDE > config projects[<root>].<engine> > longest rules[].prefix .<engine>
+    base    $CLAUDEX_CODEX / $CLAUDEX_CLAUDE > agent.command (basic only)
+            > config projects[<root>].<engine> > longest rules[].prefix .<engine>
             > config .<engine> > bare CLI (full) or config engines.<key>.command > agents.json run (basic)
 <root> is the repository's main checkout (also from a worktree).
 `hc run` has no shell: leading `VAR=value` words of a base command become `env VAR=value` ($VAR and ~ expanded).
 An account is applied as CLAUDE_CONFIG_DIR (claude) or CODEX_HOME (codex) in front of the base command, and wins
 over the same variable set or unset there. The default unsets it even when inherited.
 
-Basic engines run the base command unchanged in both modes. Put approval flags in config engines.<key>.command
-(e.g. gemini --yolo). --account, --model and --effort require a full engine. Without a Herdr status the dev stays
+Basic engines get known auto-approval flags in yolo mode (see engines --json). Safe adds nothing.
+--account, --model and --effort require a full engine. Without a Herdr status the dev stays
 starting until readiness or wait times out. An idle report can finish a turn after 60s without a counter change.
 
 Full engines run the base command plus Claudex's flags:
@@ -118,6 +120,7 @@ ENV_OVERRIDE = {"codex": "CLAUDEX_CODEX", "claude": "CLAUDEX_CLAUDE"}
 CODEX_YOLO = "--dangerously-bypass-approvals-and-sandbox"
 CODEX_ALT_SCREEN = 'tui.alternate_screen="never"'
 CLAUDE_YOLO = "--dangerously-skip-permissions"
+YOLO_FLAGS = {"codex": [CODEX_YOLO], "claude": [CLAUDE_YOLO], "gemini": ["--yolo"]}
 ACCOUNT_ENV = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 CLAUDE_ACCEPT = re.compile(r"^\s*(?:2\.\s*)?yes, i accept\s*$", re.I | re.M)
@@ -229,10 +232,12 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
     return engines
 
 
-def _command_override(engine: str, root: str, cfg: dict) -> str:
+def _command_override(engine: str, root: str, cfg: dict, agent_command: str) -> str:
     env = ENV_OVERRIDE.get(engine)
     if env and os.environ.get(env):
         return os.environ[env]
+    if engine not in FULL_ENGINES and agent_command:
+        return agent_command
     proj = _for_root(cfg.get("projects"), root)
     if _text(proj.get(engine)):
         return proj[engine]
@@ -251,10 +256,11 @@ def _command_override(engine: str, root: str, cfg: dict) -> str:
     return _text(item.get("command")) if isinstance(item, dict) else ""
 
 
-def base_command(engine: str, root: str, cfg: dict | None = None, entry: Engine | None = None) -> list[str]:
+def base_command(engine: str, root: str, cfg: dict | None = None, entry: Engine | None = None,
+                 agent_command: str = "") -> list[str]:
     """Resolve the base argv without evaluating shell code."""
     cfg = _read_json(CONFIG) if cfg is None else cfg
-    command = _command_override(engine, root, cfg)
+    command = _command_override(engine, root, cfg, agent_command)
     if command:
         return _envify(shlex.split(command))
     entry = entry or engine_catalog(cfg).get(engine)
@@ -328,9 +334,9 @@ class DevSettings:
         raise EngineMismatch(f"claudex-dev: --engine {picked} is not allowed: devs run on {self.default}{extra}. "
                              "See Settings (Lead: Lead can also be dev; Devs).")
 
-    def command(self, key: str, cwd: str = "") -> tuple[list[str], bool]:
+    def command(self, key: str, cwd: str, agent_command: str) -> tuple[list[str], bool]:
         entry = self.engines[key]
-        argv = base_command(key, self.root, self.cfg, entry)
+        argv = base_command(key, self.root, self.cfg, entry, agent_command)
         index = _program_index(argv)
         if index >= len(argv) or not argv[index]:
             raise ValueError(f"missing executable for engine {key}")
@@ -345,6 +351,56 @@ class DevSettings:
             path = os.pathsep.join(os.path.join(cwd or self.root, d) for d in path.split(os.pathsep))
         return argv, shutil.which(program, path=path) is not None
 
+    def spec(self, key: str, cwd: str, *, model: str | None = None, effort: str | None = None,
+             mode: str = "", account: str | None = None, listing: bool = False) -> DevSpec:
+        """Resolve the same settings for discovery and launch, including unselected engines in listings."""
+        dev = self.dev
+        agents = dev.get("agents")
+        entry = agents.get(key) if isinstance(agents, dict) else None
+        agent = entry if isinstance(entry, dict) else None
+        if not listing:
+            self.check_engine(key)
+        if key not in FULL_ENGINES and any(v is not None for v in (model, effort, account)):
+            raise EngineMismatch(f"claudex-dev: basic engine {key} does not support --model, --effort or --account")
+        mode = next((m for m in (mode, (agent or {}).get("mode"), dev.get("mode")) if m in MODES), "yolo")
+        try:
+            base, installed = self.command(key, cwd, _text((agent or {}).get("command")))
+        except ValueError as exc:
+            if not listing:
+                raise
+            log.warning("invalid base command for %s: %s", key, exc)
+            base, installed = [], False
+        spec = DevSpec(engine=key, mode=mode, base=base, installed=installed)
+        if key not in FULL_ENGINES:
+            return spec
+
+        legacy = dev if key == self.default and dev.get("engine") in ("", None, key) else {}
+        defaults = agent if agent is not None else legacy
+        spec.model = model if model is not None else _text(defaults.get("model"))
+        spec.effort = effort if effort is not None else _text(defaults.get("effort"))
+
+        # The role still limits which accounts may be saved, even when its defaults no longer apply.
+        lead = key != self.default and key == self.lead_engine
+        permitted = _text((self.lead if lead else legacy).get("account"))
+        saved = _text(defaults.get("account"))
+        if agent is None:
+            if lead and not self.multi and "engines" not in dev and dev.get("lead_as_dev") is not False:
+                saved = permitted
+        elif not self.multi and saved and saved != "default":
+            try:
+                saved = _resolve_account(key, permitted, saved, False)
+            except AccountMismatch:
+                if not listing:
+                    log.warning("Ignoring dev.agents.%s.account: multiple account devs are off (Settings > Devs). "
+                                "Using the default account.", key)
+                saved = ""
+        spec.account = _resolve_account(key, saved, account, self.multi)
+        if spec.account and not os.path.isdir(spec.account):
+            if not listing:
+                log.warning("account %s is not a folder: the default account is used", spec.account)
+            spec.account = ""
+        return spec
+
 
 def resolve_spec(root: str, engine: str = "", model: str | None = None, effort: str | None = None,
                  mode: str = "", account: str | None = None, *, cwd: str = "") -> DevSpec:
@@ -352,39 +408,7 @@ def resolve_spec(root: str, engine: str = "", model: str | None = None, effort: 
     if mode and mode not in MODES:
         raise ValueError(f"unknown mode {mode!r} (yolo or safe)")
     settings = DevSettings(root)
-    dev = settings.dev
-    picked = engine or settings.default
-    settings.check_engine(picked)
-    mode = mode or (dev.get("mode") if dev.get("mode") in MODES else "yolo")
-    if picked not in FULL_ENGINES and any(v is not None for v in (model, effort, account)):
-        raise EngineMismatch(f"claudex-dev: basic engine {picked} does not support --model, --effort or --account")
-    base, installed = settings.command(picked, cwd)
-    if picked not in FULL_ENGINES:
-        return DevSpec(engine=picked, mode=mode, base=base, installed=installed)
-
-    # Legacy multi-account settings can carry dev defaults without a saved engine.
-    if picked == settings.default or (settings.multi and "engines" not in dev):
-        role = dev
-    elif not settings.multi and picked == settings.lead_engine:
-        role = settings.lead
-    else:
-        role = {}
-    same_engine = role.get("engine") in ("", None, picked)
-    saved = str(role.get("account") or "") if same_engine else ""
-    account = _resolve_account(picked, saved, account, settings.multi)
-    if account and not os.path.isdir(account):
-        log.warning("account %s is not a folder: the default account is used", account)
-        account = ""
-    defaults = dev if same_engine and role is dev else {}
-    return DevSpec(
-        engine=picked,
-        model=model or str(defaults.get("model") or ""),
-        effort=effort or str(defaults.get("effort") or ""),
-        mode=mode,
-        account=account,
-        base=base,
-        installed=installed,
-    )
+    return settings.spec(engine or settings.default, cwd, model=model, effort=effort, mode=mode, account=account)
 
 
 def _program_index(argv: list[str], i: int = 0) -> int:
@@ -548,6 +572,8 @@ def build_argv(spec: DevSpec) -> list[str]:
     """The dev's full argv: the base command plus Claudex's flags (rules in the module docstring)."""
     argv = list(spec.base)
     if spec.engine not in FULL_ENGINES:
+        if spec.mode == "yolo":
+            argv.extend(flag for flag in YOLO_FLAGS.get(spec.engine, ()) if flag not in argv)
         return argv
     plain = _program(argv) == spec.engine
     yolo = spec.mode == "yolo"
@@ -1023,14 +1049,14 @@ def list_engines(root: str, cwd: str = "") -> list[dict]:
     settings = DevSettings(root)
     rows = []
     for key, entry in settings.engines.items():
-        try:
-            argv, installed = settings.command(key, cwd)
-        except ValueError as exc:
-            log.warning("invalid base command for %s: %s", key, exc)
-            argv, installed = [], False
-        rows.append({"key": key, "name": entry.name, "installed": installed,
+        spec = settings.spec(key, cwd, listing=True)
+        command = redacted(spec.base)
+        rows.append({"key": key, "name": entry.name, "installed": spec.installed,
                      "allowed": key in settings.allowed, "default": key == settings.default,
-                     "support": "full" if key in FULL_ENGINES else "basic", "command": redacted(argv)})
+                     "support": "full" if key in FULL_ENGINES else "basic", "command": command,
+                     "yolo_flags": YOLO_FLAGS.get(key, []),
+                     "settings": {"model": spec.model, "effort": spec.effort, "mode": spec.mode,
+                                  "account": spec.account, "command": shlex.join(command)}})
     return rows
 
 

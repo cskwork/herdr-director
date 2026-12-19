@@ -142,10 +142,8 @@ fresh), `<log>` = `.claudex/runs/<slug>/log.txt`. Run `claudex-dev --help` once 
 any engine marked installed and allowed by `claudex-dev engines`. Prefer the engine that fits the repo's
 rules, hooks and tools. Choose another for a second opinion or when it has more usage left.
 
-Basic engines use their configured command for approvals and have no model, effort, account or usage
-controls. On full engines, pass `--account` only when multiple account devs are enabled and the task
-needs that account's setup. With multiple accounts off, selecting your engine when it differs from
-the default uses your account.
+Each engine has its own settings. In yolo mode, basic engines get their known auto-approval flags.
+On full engines, pass `--account` only when multiple account devs are enabled and the task needs that account's setup.
 
 **Several devs in parallel**: start each dispatch in the background, then wait for each.
 - Claude Code lead: run each `claudex-dev run|ask` as a background shell command and act on each completion.

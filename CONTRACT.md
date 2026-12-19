@@ -34,7 +34,7 @@ the bare `claude` or `codex` command.
 Skip other catalog keys that launch Claude or Codex directly or through `env`, leading `VAR=value`
 words, `mise`, `mise exec|x … --`, `npx` or `bunx`. Use Accounts for alternate profiles. This filter
 applies only to Herdr's catalog. An explicit custom key in `config.json` under `engines` can still
-launch Claude or Codex, but it gets basic support and no Claudex flags.
+launch Claude or Codex. It gets basic support and only the flags listed for its key.
 
 `config.json` (hand-written, optional): defaults.
 
@@ -61,7 +61,7 @@ with Codex 0.178), hence off by default.
 - `roles` sets the defaults until Settings saves them. The lead must use `claude` or `codex`.
   The dev can use any known key.
 - `engines.<key>` adds a basic dev engine or overrides a display name or basic engine command.
-  Supply a command for a new key. Basic engines use `projects[<root>].<key>`, then the longest
+  Supply a command for a new key. Within config, basic engines use `projects[<root>].<key>`, then the longest
   matching `rules[].prefix` with that key, the top-level `<key>`, `engines.<key>.command`, then
   Herdr's `run`. Command strings use
   shell word splitting (`shlex`) and the same leading environment assignment expansion as Claude and Codex.
@@ -86,8 +86,13 @@ fields into the current project and reports conflicting edits. A final expected-
   "projects": {
     "/abs/root": {
       "lead": { "engine": "claude", "model": "", "effort": "", "mode": "yolo", "account": "" },
-      "dev":  { "engine": "codex",  "model": "", "effort": "", "mode": "yolo", "account": "/home/me/.codex-work",
+      "dev":  { "engine": "codex",
                 "engines": ["codex", "gemini"],
+                "agents": {
+                  "codex": { "model": "", "effort": "high", "mode": "yolo", "account": "/home/me/.codex-work" },
+                  "claude": { "model": "sonnet", "effort": "", "mode": "safe", "account": "" },
+                  "gemini": { "mode": "yolo", "command": "" }
+                },
                 "lead_as_dev": true,
                 "multi_account": { "enabled": true, "ack_at": "2026-12-17T13:20:00Z" } }
     }
@@ -103,28 +108,35 @@ fields into the current project and reports conflicting edits. A final expected-
   are allowed, regardless of `lead_as_dev` or `multi_account`. A refusal exits 2 and lists the allowed
   keys with a pointer to Settings > Devs. Without a list the legacy engine selection and refusal
   rules in **Dev engines and accounts** below apply. Multiple accounts then allow both full engines.
-- Account rules still apply to full engines. With multiple accounts off, use the dev account on the
-  default engine, the lead account on a distinct lead engine, and the engine's default account otherwise.
-  With multiple accounts on, switching engines uses the engine's default account unless explicitly selected.
-- The following model, effort, mode and account controls apply to full engines.
+- `dev.agents` stores each engine's settings independently of permission to launch it. Settings writes
+  engine fields only under `dev.agents[<key>]`, preserving unknown fields. On first save, seed a missing
+  default entry from legacy `dev.model`, `dev.effort`, `dev.mode` and `dev.account` where supported.
+- Full engines accept model, effort, mode and account. They ignore an agent's `command`. Basic engines
+  accept mode and an optional base command string. They ignore saved model, effort and account.
+  An environment override, where supported, wins over the agent command. A nonempty basic command
+  uses the same shell word splitting and assignment expansion as config and overrides all config
+  commands. An empty command falls back to config, then Herdr's `run`.
 - `model`: empty = the engine's default. `effort`: `""|low|medium|high|xhigh`, plus `max` for Claude (Codex
   `model_reasoning_effort`; Claude: Claude Code's own `--effort`).
-- `mode`: `yolo` (no approvals, no sandbox) or `safe` (the engine's default approvals). Devs always need `yolo` to
-  run unattended; `safe` on a dev means the lead must answer every approval (exit 3 of `ask`).
+- `mode` for devs resolves in order from `--mode`, the agent's mode, `dev.mode`, then `yolo`.
+  Full engines use `yolo` for unattended operation or `safe` for the engine's default approvals.
+  The lead answers approval prompts (exit 3 of `ask`). See the flags below for basic engines.
 - `account`: `""` = the engine's default folder (unset the account variable), otherwise the absolute path of
-  a Claude config folder (`CLAUDE_CONFIG_DIR`) or a Codex home (`CODEX_HOME`). An account belongs to its engine:
-  when a role's engine changes, `account` goes back to `""` (Swap moves whole roles, accounts included). A path
-  that is not a folder is ignored (default used, `claudex-dev` warns).
+  a Claude config folder (`CLAUDE_CONFIG_DIR`) or a Codex home (`CODEX_HOME`). Changing the lead engine resets
+  its account to `""` except during Swap. Changing the dev engine selects that engine's settings.
+  A path that is not a folder is ignored (default used, `claudex-dev` warns).
 - `dev.lead_as_dev` is the **Lead can also be dev** checkbox in the Lead block of Settings (stored with the dev
   role, which `claudex-dev` reads). This boolean defaults to `true` when absent. Without `dev.engines`,
-  it lets the lead start a dev on its own engine and account when the engines differ.
+  it lets the lead start a dev on its own engine. Without a saved agent or multiple accounts,
+  a distinct lead engine then uses the lead account.
   With the same engine, devs use the dev account by default.
 - `dev.multi_account` is off by default. It requires both `enabled: true` and a nonempty `ack_at` timestamp.
   Settings > Devs records `ack_at` when the user ticks “I have read and understood”. Unticking it clears
   `ack_at` and turns the option off. Swap keeps both permissions on the dev role.
-- Precedence for a dev: permitted flags > `state.json` role > `config.json`
-  roles/commands > defaults. `model`, `effort` and `account` from the state apply only when its `engine` is the one
-  picked.
+- For model, effort and account, permitted flags override the selected agent's fields. Even an empty
+  agent object disables legacy fallback for these three fields. Missing values use engine defaults.
+  Without an agent object, use matching legacy dev settings on the default engine. Only without
+  `dev.engines` can a distinct lead engine inherit the lead account through `lead_as_dev`.
 
 ## Install: `install.sh` and its manifest `data/claudex/install.json`
 
@@ -211,15 +223,33 @@ need one reinstall to record the path. Commands print one JSON object on success
 ## Commands built from an engine + settings
 
 `claudex-dev engines` lists all known engines for the calling project. With `--json` it returns an array
-of objects like `{"key":"gemini","name":"Gemini","installed":true,"allowed":true,"default":false,"support":"basic","command":["gemini","--yolo"]}`.
-`command` is the resolved base argv with the same redaction as a dry run. `allowed` describes project
+of objects like this one.
+
+```json
+{
+  "key": "gemini", "name": "Gemini", "installed": true, "allowed": true, "default": false,
+  "support": "basic", "command": ["gemini"], "yolo_flags": ["--yolo"],
+  "settings": { "model": "", "effort": "", "mode": "yolo", "account": "", "command": "gemini" }
+}
+```
+
+`settings` gives the resolved defaults for each engine, with empty strings for unsupported fields.
+`command` is the resolved base argv, shell-quoted as a string in `settings.command`. Both redact
+environment values and sensitive options as in a dry run. `yolo_flags` lists the engine's known
+auto-approval flags independently of the selected mode. `allowed` describes project
 permission independently of installation. Use Herdr's installation result for catalog commands and
 the bare full engines when available. Check other commands locally. An unavailable basic engine can
 still be previewed, but starting a new session on it exits 2.
 
 Use `--engine <key>` with `start` or `run`. A `start --dry-run` without `--cwd` previews the current directory.
-Basic engines get the base command unchanged. Both `--mode yolo` and `--mode safe` leave its flags alone.
-For unattended approval, configure the engine's own option, e.g. `"command": "gemini --yolo"`.
+Basic engines keep all base arguments. In `yolo` mode append the known auto-approval flags once.
+In `safe` mode append nothing, even when the base command already requests auto-approval.
+
+| Basic engine key | yolo flags |
+|---|---|
+| `gemini` | `--yolo` (verified with `gemini --help`) |
+| Any other basic engine | none |
+
 Basic engines ignore saved model, effort and account fields and refuse explicit `--model`, `--effort`
 or `--account` with exit 2. The table covers full engines.
 
@@ -291,17 +321,19 @@ keeps the pick (`account`), the mod and `claudex-dev` apply it.
 - **Dev engines and accounts**. `claudex-dev start` and `run` apply the same rules on `--dry-run`.
   Without `--engine` or with the dev engine (`dev.engine` > `config.roles.dev` > `codex`), use the dev settings,
   even if both roles use the same engine.
-  With multiple account devs off, `--engine` can select a different engine only when `dev.lead_as_dev` is on
-  and the engine matches the lead (`lead.engine` > `config.roles.lead` > `claude`). Use `lead.account` with the
-  same folder checks, the dev's mode and the engine's default model and effort unless overridden by flags.
-  A disallowed engine exits 2 with
+  With multiple accounts off, an agent can use the engine default or the permitted role account
+  (`dev.account` on the default dev engine, `lead.account` on a distinct lead engine).
+  Ignore other saved agent accounts, warn on launch and use the engine default. Settings disables
+  disallowed choices with a tooltip pointing to the multiple account switch.
+  Without `dev.engines` and with multiple accounts off, `--engine` can select a different engine only when
+  `dev.lead_as_dev` is on and the engine matches the lead (`lead.engine` > `config.roles.lead` > `claude`).
+  In this case a disallowed engine exits 2 with
   `claudex-dev: --engine <X> is not allowed: devs run on <dev engine>[ or <lead engine> (Lead can also be dev)]. See Settings (Lead: Lead can also be dev; Devs).`
   Include the bracketed part only when the lead engine is distinct and allowed. A different
   `--account X` exits 2 with `claudex-dev: --account <X> differs from the dev account in Settings. Multiple account devs are off (Settings > Devs).`
   Compare real paths before checking for missing folders. Both `""` and `default` mean the engine's default folder.
-  With multiple account devs on, `--engine claude|codex --account DIR|default` can select any account of either engine
-  regardless of `lead_as_dev`. Switching away from a saved dev engine then uses the new engine's default account
-  unless `--account` is given.
+  With multiple account devs on, a saved agent account or `--account DIR|default` can select any
+  account of a permitted full engine regardless of `lead_as_dev`.
 
 ## Dev terminal (written by `claudex-dev`, read by the mod)
 
@@ -441,10 +473,10 @@ current folder). Outside Git, that folder is the root.
   history, starting at creation if created in `doing`, ending an open interval at read time. Round down
   to whole minutes after summing. Text `list` and `show` include time and progress when available
   (`est 20m · spent 14m · progress 40%`). `show` also prints all comments.
-- `stats [--json]` covers only `done` tickets with estimates. JSON returns
+- `stats [--json]` covers only `done` tickets with estimates and at least one minute in `doing`. JSON returns
   `{tickets: [{id, title, estimate_min, spent_min, ratio}], summary: {count, median_ratio, multiplier}}`.
   The suggested multiplier is the median spent/estimate ratio. With no samples the median is null and
-  the multiplier is 1.
+  the multiplier is 1 (text shows `median ratio n/a · suggested multiplier 1.00`).
 - Both the lead and the user can park tickets with `add TITLE --status backlog` or `set ID --status backlog`.
   The lead ignores parked tickets until the user moves them to `todo`. Parking clears `now` priority and any
   pause, recording both changes in history. A user's Force now on a parked ticket moves it to `todo` first.

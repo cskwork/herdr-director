@@ -238,14 +238,86 @@ def test_engines_json_and_text(settings, started, capsys):
     rows = {r["key"]: r for r in json.loads(capsys.readouterr().out)}
     assert set(rows) == {"codex", "claude", "gemini", "cursor"}
     assert rows["gemini"] == {"key": "gemini", "name": "Gemini", "installed": True, "allowed": True,
-                              "default": False, "support": "basic", "command": ["gemini"]}
+                              "default": False, "support": "basic", "command": ["gemini"], "yolo_flags": ["--yolo"],
+                              "settings": {"model": "", "effort": "", "mode": "yolo", "account": "", "command": "gemini"}}
     assert rows["codex"]["default"] and rows["codex"]["allowed"]
+    assert rows["codex"]["yolo_flags"] == [cd.CODEX_YOLO]
+    assert rows["claude"]["yolo_flags"] == [cd.CLAUDE_YOLO]
+    assert rows["cursor"]["yolo_flags"] == []
     assert not rows["claude"]["allowed"] and not rows["cursor"]["installed"]
     assert rows["cursor"]["command"] == ["agent", "a b", "$HOME"]
     assert cd.main(["engines"]) == 0
     out = capsys.readouterr().out
     assert "gemini\tGemini\tyes\tyes\tno\tbasic\tgemini" in out
     assert cd.AGENTS.read_bytes() == before
+
+
+def test_agent_settings_per_engine(settings):
+    root = settings.root
+    dev = {"engine": "codex", "engines": ["claude"], "model": "legacy", "effort": "low", "mode": "safe",
+           "account": str(settings.tmp), "agents": {
+               "codex": {"model": "gpt-x", "effort": "high", "mode": "yolo", "command": "ignored", "future": 42},
+               "claude": {"model": "sonnet", "effort": "max"}}}
+    settings.write(config={"codex": "codex --cfg"}, state={"projects": {root: {"dev": dev}}})
+    before = cd.STATE.read_bytes()
+    rows = {r["key"]: r["settings"] for r in cd.list_engines(root)}
+    assert rows["codex"] == {"model": "gpt-x", "effort": "high", "mode": "yolo", "account": "", "command": "codex --cfg"}
+    assert rows["claude"] == {"model": "sonnet", "effort": "max", "mode": "safe", "account": "", "command": "claude"}
+    assert cd.resolve_spec(root) == cd.resolve_spec(root, "codex")
+    spec = cd.resolve_spec(root, "claude", model="opus", effort="medium", mode="yolo")
+    assert (spec.model, spec.effort, spec.mode) == ("opus", "medium", "yolo")
+    assert cd.resolve_spec(root, model="").model == ""
+    assert cd.STATE.read_bytes() == before
+    dev["agents"]["codex"] = {}
+    settings.write(state={"projects": {root: {"dev": dev}}})
+    spec = cd.resolve_spec(root)
+    assert (spec.model, spec.effort, spec.account, spec.mode) == ("", "", "", "safe")
+
+
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+def test_agent_account_gate(settings, caplog, engine):
+    root, allowed, other = settings.root, str(settings.tmp), str(settings.tmp.parent)
+    agent = {"account": other}
+    dev = {"engine": "codex", "engines": ["claude"], "account": allowed, "agents": {engine: agent},
+           "multi_account": {"enabled": True, "ack_at": " "}}
+    project = {"dev": dev, "lead": {"engine": "claude", "account": allowed}}
+    settings.write(state={"projects": {root: project}})
+    assert next(r for r in cd.list_engines(root) if r["key"] == engine)["settings"]["account"] == ""
+    assert not caplog.messages
+    assert cd.resolve_spec(root, engine).account == ""
+    assert f"dev.agents.{engine}.account" in caplog.text
+    with pytest.raises(cd.AccountMismatch):
+        cd.resolve_spec(root, engine, account=other)
+    for selected in ("", allowed):
+        agent["account"] = selected
+        settings.write(state={"projects": {root: project}})
+        assert cd.resolve_spec(root, engine).account == selected
+    dev["multi_account"]["ack_at"] = "2026-12-17T13:20:00Z"
+    agent["account"] = other
+    settings.write(state={"projects": {root: project}})
+    assert cd.resolve_spec(root, engine).account == other
+    assert cd.resolve_spec(root, engine, account=allowed).account == allowed
+
+
+def test_agent_basic_command(settings, monkeypatch):
+    root = settings.root
+    monkeypatch.setenv("MY_DIR", "/a b")
+    agent = {"command": 'X="$MY_DIR" gemini "two words" --token private', "mode": "safe",
+             "model": "ignored", "effort": "low", "account": str(settings.tmp)}
+    dev = {"engine": "gemini", "agents": {"gemini": agent}}
+    settings.write(config={"projects": {root: {"gemini": "gemini --project"}}}, agents=[GEMINI],
+                   state={"projects": {root: {"dev": dev}}})
+    spec = cd.resolve_spec(root)
+    assert cd.build_argv(spec) == ["env", "X=/a b", "gemini", "two words", "--token", "private"]
+    assert cd.build_argv(cd.resolve_spec(root, mode="yolo")) == [*spec.base, "--yolo"]
+    row = next(r for r in cd.list_engines(root) if r["key"] == "gemini")
+    assert "private" not in json.dumps(row) and "/a b" not in json.dumps(row)
+    assert shlex.split(row["settings"]["command"]) == row["command"]
+    assert (spec.model, spec.effort, spec.account, row["settings"]["mode"]) == ("", "", "", "safe")
+    agent.update(command="", mode="yolo")
+    settings.write(state={"projects": {root: {"dev": dev}}})
+    assert cd.build_argv(cd.resolve_spec(root)) == ["gemini", "--project", "--yolo"]
+    assert cd.build_argv(cd.resolve_spec(root, mode="safe")) == ["gemini", "--project"]
 
 
 def test_basic_config_commands(settings, monkeypatch):
@@ -292,7 +364,7 @@ def test_explicit_engines_control_even_multi_account(settings, multi):
     settings.write(agents=[GEMINI], state={"projects": {root: project}})
     spec = cd.resolve_spec(root)
     assert spec.engine == "gemini" and not (spec.account or spec.model or spec.effort)
-    assert cd.resolve_spec(root, engine="claude").account == ("" if multi else acc)
+    assert cd.resolve_spec(root, engine="claude").account == ""  # explicit list disables lead_as_dev fallback
     assert cd.resolve_spec(root, engine="codex").account == ""
     if multi:
         assert cd.resolve_spec(root, engine="codex", account=acc).account == acc
@@ -437,7 +509,7 @@ def test_feed_exec_starts_at_bottom_and_keeps_argv(settings, monkeypatch, engine
     monkeypatch.setattr(cd.os, "execvp", lambda cmd, args: calls.append((cmd, args)))
     cd.feed_exec(mode, argv)
     if engine not in cd.FULL_ENGINES:
-        assert argv == spec.base
+        assert argv == spec.base + (["--yolo"] if engine == "gemini" else [])
         assert calls == [(1, b"\033[999B"), ("mise", argv)]
         return
     assert argv[:6] == ["env", f"{cd.ACCOUNT_ENV[engine]}=/home/a b", "mise", engine, "a b", "$HOME"]
@@ -894,7 +966,7 @@ def test_uninstalled_basic_engine(started, settings, tmp_path, capsys):
     settings.write(agents=[dict(GEMINI, installed=False)], config={"roles": {"dev": "gemini"}})
     hc = started([None])
     assert cd.main(["start", "x", "--dry-run"]) == 0
-    assert _dev_argv(shlex.split(capsys.readouterr().out), "gemini") == ["gemini"]
+    assert _dev_argv(shlex.split(capsys.readouterr().out), "gemini") == ["gemini", "--yolo"]
     assert cd.main(["start", "x", "--cwd", str(tmp_path)]) == 2
     assert not hc.sent("run")
 
