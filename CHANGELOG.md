@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.7] - 2026-12-19
+
+- Send lead commands and ticket notes as no terminal (de1e558)
+
 ## [0.1.6] - 2026-12-19
 
 - ci: use actions/checkout@v5 in the release workflow (a96cfbe)
