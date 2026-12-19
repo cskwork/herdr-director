@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Fill the UI sandbox project's .claudex/tickets.json through claudex-ticket (scripts/ui-sandbox).
+
+    seed-tickets TOOL ROOT QUEUE
+
+TOOL is the installed claudex-ticket, ROOT the fake project, QUEUE the sandbox's ticket-queue.json.
+Every change goes through claudex-ticket's own main() (locks, validation, history). Only its clock is moved
+back, so tickets get realistic ages and time spent ("est 20m · spent 1h 35m") without waiting.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import sys
+from datetime import datetime, timedelta, timezone
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+tool, root, queue = sys.argv[1:4]
+loader = SourceFileLoader("claudex_ticket", tool)
+spec = spec_from_loader("claudex_ticket", loader)
+ct = module_from_spec(spec)
+loader.exec_module(ct)
+
+NOW = datetime.now(timezone.utc)
+MIN, HOUR, DAY = 1, 60, 24 * 60
+
+
+def at(minutes_ago: float):
+    stamp = (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ct.now = lambda: stamp
+
+
+def run(minutes_ago: float, *args: str) -> str:
+    at(minutes_ago)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = ct.main(["--root", root, *args])
+    if code not in (0, None):
+        sys.exit(f"seed-tickets: claudex-ticket {' '.join(args)} exited {code}")
+    return out.getvalue().strip()
+
+
+def add(minutes_ago: float, title: str, *args: str) -> str:
+    return run(minutes_ago, "add", title, *args).splitlines()[-1].split()[0]
+
+
+def life(tid: str, start: float, *steps: tuple[float, list[str]]) -> None:
+    """Status changes of one ticket, each (minutes ago, set arguments)."""
+    for minutes_ago, args in steps:
+        run(minutes_ago, "set", tid, *args)
+
+
+LONG = ("Finance came back with two quotes. Stripe charges 1.5% + 0.25 EUR per European card and has the "
+        "invoicing API we want; Adyen is cheaper above 50k EUR a month but needs a 12-month contract and a "
+        "separate onboarding for each country. I need you to pick one (or tell me to prototype both behind "
+        "a provider interface) before the email receipts ticket can start, because receipts depend on the provider's webhook format.")
+
+# Done work, a few days back.
+t = add(9 * DAY, "Set up CI pipeline with lint, type-check and unit tests", "--estimate", "30", "--assignee", "dev")
+life(t, 0, (9 * DAY - 5, ["--status", "doing", "--dev", "ci-setup"]), (9 * DAY - 31, ["--status", "review"]))
+run(9 * DAY - 40, "done", t)
+t = add(8 * DAY, "Add the login page", "--estimate", "20", "--assignee", "dev")
+life(t, 0, (8 * DAY - 2, ["--status", "doing", "--dev", "login-page"]), (8 * DAY - 20, ["--status", "review"]))
+run(8 * DAY - 30, "done", t)
+t = add(6 * DAY, "Migrate the user table to UUID primary keys", "--estimate", "25", "--assignee", "dev")
+life(t, 0, (6 * DAY - 3, ["--status", "doing", "--dev", "uuid-keys"]), (6 * DAY - 73, ["--status", "review"]))
+run(6 * DAY - 80, "comment", t, "Took longer: two tables had foreign keys without indexes, migrated in batches.")
+run(6 * DAY - 90, "done", t)
+t = add(4 * DAY, "Fix the flaky checkout test", "--assignee", "lead", "--estimate", "10")
+life(t, 0, (4 * DAY - 1, ["--status", "doing"]), (4 * DAY - 8, ["--status", "review"]))
+run(4 * DAY - 9, "done", t)
+t = add(3 * DAY, "Write the README overview", "--assignee", "dev", "--estimate", "15")
+life(t, 0, (3 * DAY - 1, ["--status", "doing", "--dev", "readme"]), (3 * DAY - 12, ["--status", "review"]))
+run(3 * DAY - 14, "done", t)
+
+# Work in progress.
+auth = add(2 * HOUR, "Refactor session handling into an auth service with refresh-token rotation, a revocation "
+           "list and audit log entries for every sign-in", "--assignee", "dev", "--estimate", "45",
+           "--detail", "Move the cookie/session code out of the routes into src/auth/. Keep the public API.")
+life(auth, 0, (32 * MIN, ["--status", "doing", "--dev", "auth-refactor"]), (31 * MIN, ["--priority", "now"]))
+run(4 * MIN, "progress", "60", "--ticket", auth)
+search = add(3 * HOUR, "Build the product search index", "--assignee", "dev", "--estimate", "20")
+life(search, 0, (95 * MIN, ["--status", "doing", "--dev", "search-index"]))
+run(6 * MIN, "progress", "85", "--ticket", search)
+docs = add(70 * MIN, "Sweep the docs for outdated API examples", "--assignee", "dev", "--estimate", "15")
+life(docs, 0, (12 * MIN, ["--status", "doing", "--dev", "docs-sweep"]))
+run(3 * MIN, "progress", "30", "--ticket", docs)
+perf = add(5 * HOUR, "Lazy-load product images", "--assignee", "dev", "--estimate", "25")
+life(perf, 0, (4 * HOUR, ["--status", "doing", "--dev", "perf-images"]), (3 * HOUR, ["--paused", "yes", "--by", "user"]))
+run(3 * HOUR, "comment", perf, "Paused until the CDN contract is signed.", "--by", "user")
+lead = add(50 * MIN, "Wire alerting for checkout errors", "--assignee", "lead", "--estimate", "10")
+life(lead, 0, (20 * MIN, ["--status", "doing"]))
+run(5 * MIN, "progress", "20", "--ticket", lead)
+
+# Waiting for review.
+bill = add(5 * HOUR, "Export invoices as CSV", "--assignee", "dev", "--estimate", "30")
+life(bill, 0, (4 * HOUR, ["--status", "doing", "--dev", "billing-export"]), (3 * HOUR + 35, ["--status", "review"]))
+run(3 * HOUR + 36, "progress", "100", "--ticket", bill)
+dark = add(26 * HOUR, "Dark mode toggle in the account menu", "--assignee", "dev", "--estimate", "20")
+life(dark, 0, (25 * HOUR, ["--status", "doing", "--dev", "dark-mode"]), (24 * HOUR, ["--status", "review"]))
+rate = add(7 * HOUR, "Rate-limit the public API", "--assignee", "lead")
+life(rate, 0, (6 * HOUR, ["--status", "doing"]), (5 * HOUR, ["--status", "review"]))
+
+# Blocked on the user or outside.
+pay = add(2 * DAY, "Choose a payment provider (Stripe or Adyen)", "--assignee", "user")
+run(2 * DAY - 10, "set", pay, "--status", "blocked", "--comment", LONG)
+run(2 * DAY - 30, "comment", pay, "Leaning Stripe, asking finance about volume pricing.", "--by", "user")
+run(DAY, "comment", pay, "Reminder: the email receipts ticket is waiting on this.")
+node = add(30 * HOUR, "Upgrade to Node 24", "--assignee", "dev", "--estimate", "20")
+run(29 * HOUR, "set", node, "--status", "blocked", "--comment", "Needs the CI image update first.")
+
+# Dropped.
+loyal = add(5 * DAY, "Loyalty points program", "--assignee", "dev", "--estimate", "90")
+run(4 * DAY, "set", loyal, "--status", "canceled", "--comment", "Dropped: marketing changed plans.")
+old = add(7 * DAY, "Keep the old admin dashboard working on IE11", "--assignee", "dev")
+run(7 * DAY - 60, "set", old, "--status", "canceled", "--comment", "Nobody uses IE11 any more.")
+
+# Ready to start, some waiting on others.
+add(90 * MIN, "Add product reviews with star ratings and moderation", "--assignee", "dev", "--estimate", "40",
+    "--depends-on", search)
+add(80 * MIN, "Email receipts after checkout", "--assignee", "dev", "--estimate", "25", "--depends-on", f"{bill},{pay}")
+add(75 * MIN, "Gift cards", "--assignee", "dev", "--estimate", "60", "--depends-on", loyal)
+add(60 * MIN, "Write the onboarding guide for new contributors", "--assignee", "user")
+add(40 * MIN, "Translate checkout into French and German", "--assignee", "dev", "--by", "user",
+    "--detail", "Strings live in src/i18n/. Keep prices formatted per locale.")  # pending, not queued: "not sent"
+add(2 * MIN, "Paginate the orders page", "--assignee", "dev", "--by", "user", "--queue", queue)  # delivered to the lead
+
+# Parked.
+add(3 * DAY, "Investigate a memory leak in the image resizer worker under sustained heavy load (only in production)",
+    "--status", "backlog", "--assignee", "dev")
+add(2 * DAY, "Accessibility audit", "--status", "backlog", "--estimate", "60")
+add(DAY, "Try Bun for the test runner", "--status", "backlog", "--by", "user")
+
+print(run(0, "list", "--all"))

@@ -191,6 +191,17 @@ node --test tests/*.mjs
 
 See [RECIPE.md](RECIPE.md) for the tab layout and behavior, and [CONTRACT.md](CONTRACT.md) for the command-line tools and file formats.
 
+### UI sandbox
+
+`scripts/ui-sandbox start` opens a separate Herdr window to review the tab without touching your own.
+It installs this checkout with `--link --no-bin` into a private `HERDR_APP_HOME` under `/tmp/claudex-ui-sandbox`
+and runs its own herdr-core (`HC_SESSION=cxui-sandbox`). It creates a Git project with worktrees and about
+25 tickets in every state, and starts a stand-in lead and three stand-in devs. They don't call any model.
+Use `scripts/ui-sandbox shot FILE.png` to capture the window and `view list|board` to switch the Tickets view.
+Use `open settings|form|tickets` for views that need a click and `size narrow|wide` to change the size.
+`scripts/ui-sandbox stop` closes the window, ends its core and deletes the sandbox.
+The window must be on screen, so the Mac or desktop must be unlocked. Run `scripts/ui-sandbox --help` for details.
+
 ## Versioning
 
 Use `git push` as usual. On each push to `main`, including a merged pull request, the
