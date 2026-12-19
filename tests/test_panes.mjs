@@ -60,7 +60,7 @@ function host() {
         const timer = register(ms, (cx) => { timer.cancel(); fn(cx); });
         return timer;
       },
-    }, notify() {}, focus_handle() { return { is_focused: () => false }; },
+    }, notify() {}, stop_propagation() {}, focus_handle() { return { is_focused: () => false, focus() {} }; },
     spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
     async sleep(ms) { h.now += ms; },
   };
@@ -68,7 +68,7 @@ function host() {
   const labels = h.labels = [], clicks = h.clicks = {}, tips = h.tips = {};
   function element(id) {
     const el = new Proxy({}, { get: (_, method) => (...args) => {
-      if (["checked", "disabled", "on_change"].includes(method)) (controls[id] ??= {})[method] = args[0];
+      if (["checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h"].includes(method)) (controls[id] ??= {})[method] = args[0];
       if (method === "id") id = args[0];
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
@@ -81,7 +81,12 @@ function host() {
   const imports = {
     ...terms,
     svg: element, image: element, div: element, h_flex: element, v_flex: element,
-    ...Object.fromEntries(["Checkbox", "Radio", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
+    ...Object.fromEntries(["Checkbox", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
+    InputState: { new: ({ placeholder, value }) => ({
+      placeholder, value: () => value, on(event, handler) { this[event] = handler; },
+      type(text) { value = text; this.change({}, cx); }, release() { this.released = true; },
+    }) },
+    Input: { new(input) { h.input = input; return element(); } },
     closeOverlay() { h.closed = true; },
     knownAgents() { return h.agents?.() ?? Promise.reject(Error("offline")); },
     openOverlay(options) { h.overlay = options; },
@@ -1137,14 +1142,22 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   assert.ok(h.labels.includes("not installed") && h.labels.includes("basic") && h.labels.includes("full"));
   assert.equal(h.controls["s-dev-allow-claude"].checked, false);
   assert.equal(h.controls["s-dev-allow-codex"].disabled, true);
-  assert.equal(h.controls["s-dev-default-opencode"].disabled, true);
   assert.equal(h.clicks["s-lead-e-gemini"], undefined);
   assert.ok(!h.labels.includes("Lead can also be dev"));
-  h.controls["s-dev-default-gemini"].on_change(true, h.cx);
+  h.clicks["s-dev-agent-opencode"]({}, h.cx);
+  render();
+  assert.equal(h.clicks["s-dev-default-opencode"], undefined);
+  assert.ok(h.controls["s-dev-allowed"].disabled);
+  h.clicks["s-dev-agent-gemini"]({}, h.cx);
+  render();
+  assert.equal(popup.draft.dev.engine, "codex");
+  assert.ok(h.labels.includes("no known auto-approve flag: set one in Command"));
+  h.clicks["s-dev-default-gemini"]({}, h.cx);
   render();
   assert.equal(h.controls["s-dev-allow-gemini"].checked, true);
   assert.equal(h.controls["s-dev-allow-gemini"].disabled, true);
-  assert.equal(h.controls["s-dev-default-codex"].checked, false);
+  assert.equal(h.controls["s-dev-allowed"].disabled, true);
+  h.controls["s-dev-allowed"].on_change(false, h.cx);
   assert.equal(h.labels.filter(x => x === "Model").length, 1);
   assert.equal(h.labels.filter(x => x === "Account").length, 1);
   assert.ok(!h.labels.includes("Reasoning") && !h.labels.includes("Approvals"));
@@ -1158,8 +1171,12 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   assert.equal(project.lead.engine, "codex");
   assert.equal(project.dev.engine, "gemini");
   assert.deepEqual(project.dev.engines, ["gemini", "claude"]);
-  assert.equal(project.dev.account, "");
-  assert.equal(project.dev.model, "");
+  assert.equal(project.dev.account, "/old");
+  assert.equal(project.dev.model, "custom");
+  assert.deepEqual(project.dev.agents, {
+    codex: { account: "/old", model: "custom", effort: "", mode: "yolo" },
+    gemini: { mode: "yolo", command: "" },
+  });
   const { view } = await h.main();
   view.renderBar({});
   assert.ok(h.labels.includes("· Codex leads · Gemini devs"));
@@ -1172,6 +1189,143 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   files.sub.devTag({}, { address: "t5", labels: { "claudex.engine": "gemini" } }, "/project");
   assert.match(h.tips["cxf-dev-t5"], /Gemini/);
   await h.drain();
+});
+
+test("full agents retain separate choices and enforce the account gate in both the picker and its callbacks", async () => {
+  const h = host();
+  const dev = { engine: "codex", engines: ["codex"], model: "custom", effort: "medium", mode: "safe", account: "/dev" };
+  h.files[state] = JSON.stringify({ projects: { "/project": { lead: { account: "/lead" }, dev } } });
+  h.files[config] = JSON.stringify({ models: { codex: ["custom", "small"] } });
+  h.engines = [
+    { key: "codex", name: "Codex", support: "full", installed: true, allowed: true, default: true },
+    { key: "claude", name: "Claude", support: "full", installed: true, allowed: false,
+      settings: { model: "haiku", mode: "yolo", effort: "low", account: "" } },
+  ];
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  const accounts = ["default", "lead", "other"].map(label => ({ label, dir: "/" + label, default: label === "default" }));
+  popup.accounts = { claude: accounts };
+  const render = () => popup.renderSettings({});
+  const click = id => h.clicks[id]({}, h.cx);
+  popup.sw = 1120;
+  render();
+  assert.equal(h.controls["s-dev-list"].max_h, 268);
+  click("s-dev-m-small");
+  click("s-dev-f-xhigh");
+  click("s-dev-agent-claude");
+  popup.sw = 540;
+  render();
+  assert.equal(h.controls["s-dev-list"].max_h, 112);
+  assert.equal(popup.draft.dev.agents.claude.model, "haiku");
+  h.controls["s-dev-allowed"].on_change(true, h.cx);
+  click("s-dev-m-sonnet");
+  click("s-dev-f-max");
+  click("s-dev-o-safe");
+  click("s-dev-account-trigger");
+  render();
+  h.controls["s-dev-account-list"].on_key_down({ key: "up" }, h.cx);
+  assert.equal(popup.accountMenus.dev.index, 1, "skip the forbidden account when wrapping");
+  popup.accountMenus.dev.index = 2;
+  render();
+  assert.ok(h.controls["s-dev-account-2"].disabled);
+  assert.match(h.tips["s-dev-account-2"], /Allow multiple account devs/);
+  h.controls["s-dev-account"].on_confirm({}, h.cx);
+  assert.equal(popup.draft.dev.agents.claude.account, "");
+  click("s-dev-account-1");
+  assert.equal(popup.draft.dev.agents.claude.account, "/lead");
+  assert.equal(h.controls["s-dev-multi-allow"].disabled, true);
+  h.controls["s-dev-multi-ack"].on_change(true, h.cx);
+  render();
+  h.controls["s-dev-multi-allow"].on_change(true, h.cx);
+  render();
+  click("s-dev-account-trigger");
+  render();
+  click("s-dev-account-2");
+  click("s-dev-agent-codex");
+  render();
+  click("s-save");
+  await h.drain();
+  assert.ok(h.closed, popup.error);
+  const project = JSON.parse(h.files[state]).projects[space.folder];
+  assert.deepEqual(project.dev.agents, {
+    codex: { model: "small", effort: "xhigh", mode: "safe", account: "/dev" },
+    claude: { model: "sonnet", effort: "max", mode: "safe", account: "/other" },
+  });
+  assert.equal(project.dev.engine, "codex");
+  assert.deepEqual(project.dev.engines, ["codex", "claude"]);
+  assert.equal(project.dev.multi_account.enabled, true);
+  assert.equal(project.lead.account, "/lead");
+  assert.equal(project.dev.model, "custom");
+});
+
+test("basic command overrides survive selection, clear to the redacted placeholder and stay local to the dialog", async () => {
+  const h = host();
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: {
+    agents: { custom: { command: "old command", mode: "safe", extra: 7 } },
+  } } } });
+  h.engines = [
+    { key: "codex", name: "Codex", support: "full", installed: true, allowed: true, default: true },
+    { ...gemini, support: "basic", yolo_flags: ["--yolo"], settings: { mode: "safe", command: gemini.run } },
+    { key: "custom", name: "Custom", installed: true, support: "basic", command: ["run", "--token", "<redacted>"] },
+  ];
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  const render = () => { h.labels.length = 0; popup.renderSettings({}); };
+  const click = id => h.clicks[id]({}, h.cx);
+  render();
+  assert.equal(h.controls["s-dev-account"].disabled, true);
+  assert.match(h.tips["s-dev-account-trigger"], /Allow multiple account devs/);
+  click("s-dev-agent-gemini");
+  render();
+  assert.ok(h.labels.includes("yolo adds --yolo"));
+  const first = h.input;
+  assert.equal(first.placeholder, "gemini --profile 'two words'");
+  assert.equal(first.value(), "");
+  assert.equal(popup.draft.dev.agents.gemini.mode, "safe");
+  first.type("  A=value gemini --profile 'project one'  ");
+  click("s-dev-o-yolo");
+  click("s-dev-agent-custom");
+  render();
+  const second = h.input;
+  assert.equal(second.value(), "old command");
+  assert.match(second.placeholder, /redacted/);
+  second.type("  ");
+  click("s-dev-agent-gemini");
+  render();
+  assert.equal(h.input, first);
+  click("s-apply");
+  await h.drain();
+  const project = JSON.parse(h.files[state]).projects[space.folder];
+  assert.deepEqual(project.dev.agents.gemini, { mode: "yolo", command: "A=value gemini --profile 'project one'" });
+  assert.deepEqual(project.dev.agents.custom, { mode: "safe", command: "", extra: 7 });
+  assert.ok(!h.files[state].includes("redacted"));
+  assert.ok(!JSON.stringify(h.published).includes("A=value"));
+  assert.equal(h.shared["claudex.restart"].folder, space.folder);
+  await popup.close(h.cx);
+  assert.ok(first.released && second.released);
+});
+
+test("agent edits merge by field, preserve unknowns and reject competing edits", async () => {
+  const h = host();
+  const save = codex => { h.files[state] = JSON.stringify({ projects: { "/project": { dev: {
+    engine: "codex", engines: ["codex"], model: "legacy", account: "/old", mode: "safe",
+    agents: { codex, future: { extra: 17 } },
+  } } } }); };
+  save({ effort: "low" });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.renderSettings({});
+  const agent = popup.draft.dev.agents.codex;
+  assert.equal(agent.model, "");
+  assert.equal(agent.account, "");
+  assert.equal(agent.mode, "safe");
+  h.clicks["s-dev-f-high"]({}, h.cx);
+  save({ effort: "medium" });
+  await assert.rejects(popup.saveRoles(popup.draft), /dev.agents.codex.effort changed elsewhere/);
+  save({ effort: "low", model: "external", flag: true });
+  await popup.saveRoles(popup.draft);
+  assert.deepEqual(JSON.parse(h.files[state]).projects[space.folder].dev.agents,
+    { codex: { effort: "high", model: "external", flag: true }, future: { extra: 17 } });
 });
 
 test("the first save records the CLI's inherited default and effective legacy permissions without touching other fields", async () => {
@@ -1189,7 +1343,8 @@ test("the first save records the CLI's inherited default and effective legacy pe
   h.clicks["s-save"]({}, h.cx);
   await h.drain();
   assert.deepEqual(JSON.parse(h.files[state]).projects[space.folder],
-    { dev: { lead_as_dev: true, engine: "gemini", engines: ["claude", "gemini"] }, extra: 7 });
+    { dev: { lead_as_dev: true, engine: "gemini", engines: ["claude", "gemini"],
+      agents: { gemini: { mode: "yolo", command: "" } } }, extra: 7 });
   h.labels.length = 0;
   popup.devBanner({}, { address: "t5", status: "working" }, { engine: "other", engine_name: "Other CLI", mode: "yolo" });
   assert.ok(h.labels.includes("Other CLI"));
@@ -1223,6 +1378,29 @@ test("an explicit allow list wins over multi-account, conflicts are rejected and
   assert.equal(project.lead.engines, undefined);
 });
 
+test("Swap uses the active agent's settings and keeps the remaining agents and extensions", async () => {
+  const h = host();
+  const lead = { engine: "claude", model: "sonnet", effort: "max", account: "/lead", mode: "safe" };
+  const codex = { model: "custom", effort: "high", account: "/dev", mode: "yolo" };
+  const agents = { codex, claude: { model: "haiku", mode: "yolo", extra: 1 }, gemini: { command: "g", mode: "safe" } };
+  h.files[state] = JSON.stringify({ projects: { "/project": { lead, dev: {
+    engine: "codex", engines: ["codex", "claude"], model: "legacy", agents,
+    multi_account: { enabled: true, ack_at: "yes" },
+  } } } });
+  const { view } = await h.main();
+  view.restartLead = () => {};
+  view.swapRoles(h.cx);
+  view.swapRoles(h.cx);
+  await h.drain();
+  const project = JSON.parse(h.files[state]).projects[space.folder];
+  assert.deepEqual(project.lead, { engine: "codex", ...codex });
+  assert.equal(project.dev.engine, "claude");
+  assert.deepEqual(project.dev.agents, { ...agents,
+    claude: { model: "sonnet", effort: "max", account: "/lead", mode: "safe", extra: 1 } });
+  assert.equal(view.roles().dev.model, "sonnet");
+  assert.equal(view.roles().dev.account, "/lead");
+});
+
 test("config and state accept custom dev keys and reject invalid shapes and basic leads", async () => {
   const h = host(), { view } = await h.main();
   h.files[config] = JSON.stringify({ roles: { dev: "custom" }, engines: { custom: { command: "agent --flag", name: "Custom CLI" } } });
@@ -1232,7 +1410,8 @@ test("config and state accept custom dev keys and reject invalid shapes and basi
     h.files[state] = JSON.stringify({ projects: { "/project": role } });
     assert.equal(await view.loadSettings(), true);
   }
-  for (const role of [{ lead: { engine: "custom" } }, { dev: { engines: "x" } }, { dev: { engines: [1] } }, { dev: { engine: " " } }]) {
+  for (const role of [{ lead: { engine: "custom" } }, { dev: { engines: "x" } }, { dev: { engines: [1] } }, { dev: { engine: " " } },
+    { dev: { agents: [] } }, { dev: { agents: { custom: { command: 4 } } } }, { dev: { agents: { codex: { mode: "other" } } } }]) {
     h.files[state] = JSON.stringify({ projects: { "/project": role } });
     await assert.rejects(view.readSettings(), /state.json/);
   }

@@ -31,7 +31,7 @@
 // the bar (top), the lead and the feed (their top border = their header) and the lead's right border are resized;
 // missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
 import { View, div, image, svg } from "gpui-kit";
-import { h_flex, v_flex, Checkbox, Popup, Radio, ScrollHandle, Select, Switch } from "gpui-base";
+import { h_flex, v_flex, Checkbox, Input, InputState, Popup, ScrollHandle, Select, Switch } from "gpui-base";
 import { ago, claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { FilesPart } from "./files.js";
@@ -444,6 +444,7 @@ export default class Claudex extends View {
       redraw();
     }
     if (this.launcherPane) launchers.delete(this.launcherPane);
+    for (const input of this.commandInputs?.values() || []) input.release();
     this.closeLoader();
     await this.sub?.close?.(cx);
   }
@@ -500,8 +501,25 @@ export default class Claudex extends View {
         { cwd: this.folder(), timeout: 5000 });
       const rows = result.code === 0 && JSON.parse(result.stdout);
       if (!Array.isArray(rows) || !rows.some((e) => e.default)) throw new Error();
-      this.engines = rows.map(({ command, ...entry }) => entry)
-        .sort((a, b) => Number(b.installed) - Number(a.installed));
+      if (this.closed) return;
+      this.engines = rows.sort((a, b) => Number(b.installed) - Number(a.installed));
+      this.draftBase = this.roles();
+      this.draft = JSON.parse(JSON.stringify(this.draftBase));
+      const dev = this.draft.dev;
+      this.selectedAgent = dev.engine = rows.find(e => e.default).key;
+      // The CLI resolves legacy lead_as_dev and multi_account permissions until the first explicit save.
+      dev.engines ??= rows.filter(e => e.allowed).map(e => e.key);
+      if (!dev.engines.includes(dev.engine)) dev.engines.push(dev.engine);
+      this.commandInputs = new Map();
+      for (const { key, command, settings } of rows) {
+        if (fullEngine(key)) continue;
+        const agent = dev.agents[key], preview = command || settings?.command || key;
+        const placeholder = Array.isArray(preview)
+          ? preview.map(arg => /^[\w./:@=+-]+$/.test(arg) ? arg : quote(arg)).join(" ") : preview;
+        const input = InputState.new({ placeholder, value: agent.command });
+        input.on("change", () => { agent.command = input.value().trim(); });
+        this.commandInputs.set(key, input);
+      }
     } catch { this.settingsError = "Cannot list dev engines. Check claudex-dev engines --json and reopen Settings."; }
   }
   engineName(key, reported) {
@@ -557,6 +575,9 @@ export default class Claudex extends View {
       if (config.roles && role in config.roles && !valid(config.roles[role])) throw new Error(`Invalid roles.${role} in config.json`);
       if (r !== undefined && (!object(r) || ("engine" in r && !valid(r.engine))
           || (role === "dev" && "engines" in r && (!Array.isArray(r.engines) || r.engines.some((key) => !validKey(key))))
+          || (role === "dev" && "agents" in r && (!object(r.agents) || Object.entries(r.agents).some(([key, a]) =>
+            !validKey(key) || !object(a) || ("mode" in a && !["safe", "yolo"].includes(a.mode))
+            || (fullEngine(key) ? ["account", "model", "effort"] : ["command"]).some((k) => k in a && typeof a[k] !== "string"))))
           || ("mode" in r && !["safe", "yolo"].includes(r.mode))
           || ["account", "model", "effort"].some((k) => k in r && typeof r[k] !== "string")))
         throw new Error(`Invalid ${role} settings in state.json`);
@@ -584,17 +605,54 @@ export default class Claudex extends View {
       return false;
     } finally { if (request === this.loadingSettings) this.loadingSettings = null; }
   }
+  agentSettings(key, dev, lead, resolved) {
+    const saved = Object.hasOwn(dev.agents || {}, key) ? dev.agents[key] : null;
+    const legacy = dev.engine === key ? dev : null;
+    const mode = saved?.mode ?? legacy?.mode ?? resolved?.mode ?? dev.mode ?? "yolo";
+    // Resolved commands are redacted launch previews, never project overrides.
+    if (!fullEngine(key)) return { mode, command: saved?.command ?? "" };
+    const inherit = !legacy && !dev.engines && dev.lead_as_dev && !dev.multi_account?.enabled && key === lead.engine;
+    const values = saved ?? { ...resolved, ...legacy };
+    return { model: values.model ?? "", effort: values.effort ?? "", mode,
+      account: values.account ?? (!saved && inherit ? lead.account : "") };
+  }
   roles(snapshot = this) {
     const saved = snapshot.stateFile.projects?.[snapshot.stateKey] || {};
     const def = snapshot.config.roles || {};
     const lead = { engine: def.lead || "claude", model: "", effort: "", mode: "yolo", account: "", ...saved.lead };
-    const dev = { engine: def.dev || "codex", model: "", effort: "", mode: "yolo", account: "", lead_as_dev: true, ...saved.dev };
+    const dev = { engine: def.dev || "codex", lead_as_dev: true, ...saved.dev };
     if (dev.multi_account != null) {
       const { enabled, ack_at } = dev.multi_account;
       dev.multi_account = typeof ack_at === "string" && ack_at.trim()
         ? { enabled: enabled === true, ack_at } : { enabled: false };
     }
+    // The banner and Swap consume the effective default. Keep the legacy fields on disk untouched.
+    const agents = new Map([[dev.engine, null], [lead.engine, null]]);
+    for (const row of this.engines || []) agents.set(row.key, row.settings);
+    dev.agents = Object.fromEntries([...agents].map(([key, resolved]) => [key, this.agentSettings(key, dev, lead, resolved)]));
+    Object.assign(dev, { model: "", effort: "", account: "" }, dev.agents[dev.engine]);
     return { lead, dev };
+  }
+  mergeAgents(next, before, now, edit) {
+    const swap = this.part === "main";
+    for (const [key, base] of Object.entries(before.agents)) {
+      const target = swap ? (key === edit.engine ? edit : base) : edit.agents[key];
+      const saved = Object.hasOwn(next.agents || {}, key) ? next.agents[key] : null;
+      // Seed the original default even when the first save also changes it. A new default
+      // needs its own entry too, so it cannot inherit another engine's legacy fields.
+      const seed = !saved && (key === before.engine || key === edit.engine);
+      const changed = Object.keys(base).filter(k => target[k] !== base[k]);
+      if (!seed && !changed.length) continue;
+      const current = now.agents[key];
+      if (!current) throw new Error("Dev engines changed elsewhere. Reopen Settings.");
+      const agent = { ...(saved || current) };
+      for (const k of changed) {
+        if (current[k] !== base[k] && current[k] !== target[k])
+          throw new Error(`dev.agents.${key}.${k} changed elsewhere. Reopen Settings.`);
+        agent[k] = target[k];
+      }
+      next.agents = { ...next.agents, [key]: agent };
+    }
   }
   async saveRoles(roles, original = this.draftBase || this.roles()) {
     const latest = await this.readSettings(), current = this.roles(latest);
@@ -604,7 +662,7 @@ export default class Claudex extends View {
     for (const name of ["lead", "dev"]) {
       const before = original[name], now = current[name], edit = roles[name];
       const next = { ...project[name] };
-      const fields = ["engine", "model", "effort", "account", "mode"];
+      const fields = name === "dev" ? ["engine"] : ["engine", "model", "effort", "account", "mode"];
       const devSettings = name === "dev" && this.part === "settings";
       if (devSettings) fields.push("engines", "multi_account");
       for (const k of fields) {
@@ -619,6 +677,7 @@ export default class Claudex extends View {
           throw new Error(`${name}.${k} changed elsewhere. Reopen Settings.`);
         next[k] = edit[k];
       }
+      if (name === "dev") this.mergeAgents(next, before, now, edit);
       if (Object.keys(next).length) project[name] = next;
     }
     const next = { ...stateFile, projects: { ...stateFile.projects, [stateKey]: project } };
@@ -1617,7 +1676,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   openSettings() {
     const s = this.space();
-    openOverlay({ mod: MOD, kind: "dialog", width: 0.72, height: 0.86, props: { part: "settings", space: s?.id, folder: this.folder() } });
+    openOverlay({ mod: MOD, kind: "dialog", width: 0.9, height: 0.86, props: { part: "settings", space: s?.id, folder: this.folder() } });
   }
 
   // ── Layout ──
@@ -2260,12 +2319,21 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return root.child(line).when(stacked, (el) => el.child(figures));
   }
 
-  accountSelect(t, role, R) {
-    const choices = this.accountChoices(role, R), menu = this.accountMenus[role];
-    const id = `s-${role}-account`, open = this.openAccount === role;
+  accountSelect(t, role, R, engine) {
+    const choices = this.accountChoices(role, { engine, account: R.account }), menu = this.accountMenus[role];
+    const { lead, dev } = this.draft;
+    const gate = role === "dev" && !dev.multi_account?.enabled;
+    const permitted = engine === dev.engine
+      ? (engine === this.draftBase.dev.engine && this.stateFile.projects?.[this.stateKey]?.dev?.account)
+      : (engine === lead.engine && lead.account);
+    const blocked = a => gate && a.value !== "" && a.value !== permitted;
+    const tip = "Turn on Allow multiple account devs in Settings > Devs to choose another account.";
+    const disabled = gate && !R.account && !choices.some(a => a.value && !blocked(a));
+    const id = `s-${role}-account`, open = !disabled && this.openAccount === role;
     const selected = choices.findIndex((a) => a.value === (R.account || ""));
     const current = choices[selected], active = choices[menu.index] ? menu.index : selected;
     const toggle = (show, cx) => {
+      if (disabled) return;
       this.openAccount = show ? role : null;
       if (show) {
         menu.index = selected;
@@ -2274,13 +2342,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       } else menu.trigger.focus();
       cx.notify();
     };
-    const choose = (a, cx) => { R.account = a.value; toggle(false, cx); };
-    const trigger = h_flex().id(`${id}-trigger`).track_focus(menu.trigger).tab_stop(true)
+    const choose = (a, cx) => { if (!disabled && !blocked(a)) { R.account = a.value; toggle(false, cx); } };
+    const trigger = h_flex().id(`${id}-trigger`).track_focus(menu.trigger).tab_stop(!disabled)
       .w_full().min_w(0).h(24).px(8).gap(6).items_center().rounded(6).border_1()
-      .border_color(open || menu.trigger.is_focused() ? t.accent : t.border).cursor_pointer().hover((s) => s.bg(t.hover))
-      .tooltip(`${current.label} · ${current.tip}`)
-      .on_click((_e, cx) => { cx.stop_propagation(); toggle(!open, cx); })
-      .child(div().flex_1().min_w(0).truncate().child(current.label))
+      .border_color(open || menu.trigger.is_focused() ? t.accent : t.border)
+      .when(disabled, el => el.opacity(0.55))
+      .when(!disabled, el => el.cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); toggle(!open, cx); }))
+      .tooltip(disabled || blocked(current) ? tip : `${current.label} · ${current.tip}`)
+      .child(div().flex_1().min_w(0).truncate().child(blocked(current) ? "Default (saved account restricted)" : current.label))
       .child(div().flex_none().text_color(t.dim).child("▾"));
     const popup = Popup.new(`${id}-popup`, trigger).w_full().min_w(0).anchor("bottom_left");
     if (open) {
@@ -2292,30 +2362,36 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .on_key_down((e, cx) => {
           if (e.key !== "up" && e.key !== "down") return;
           cx.stop_propagation();
-          menu.index = (active + (e.key === "up" ? -1 : 1) + choices.length) % choices.length;
+          const step = e.key === "up" ? -1 : 1;
+          menu.index = active;
+          // The engine default is always selectable.
+          do { menu.index = (menu.index + step + choices.length) % choices.length; }
+          while (menu.index !== active && blocked(choices[menu.index]));
           menu.scroll.scroll_to_item(menu.index);
           cx.notify();
         });
       choices.forEach((a, i) => list.child(v_flex().id(`${id}-${i}`).role("list_box_option").aria_selected(i === selected)
-        .flex_none().px(8).py(5).rounded(5).cursor_pointer().tooltip(`${a.label} · ${a.tip}`)
-        .when(i === active, (el) => el.aria_active_descendant().bg(t.selected)).hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { cx.stop_propagation(); choose(a, cx); })
+        .flex_none().px(8).py(5).rounded(5).disabled(blocked(a)).tooltip(blocked(a) ? tip : `${a.label} · ${a.tip}`)
+        .when(i === active, (el) => el.aria_active_descendant().bg(t.selected))
+        .when(blocked(a), el => el.opacity(0.5))
+        .when(!blocked(a), el => el.cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); choose(a, cx); }))
         .child(div().truncate().text_color(i === selected ? t.accent : t.foreground).child(a.label))
         .child(div().truncate().text_size(11).text_color(t.dim).child(a.tip))));
       popup.content(list);
     }
-    return Select.new(id).accessibility_label(`${role} account`).open(open)
+    return Select.new(id).accessibility_label(`${role} account`).disabled(disabled).open(open)
       .track_focus(menu.trigger).content_focus_handle(menu.list)
       .on_open_change(toggle).on_confirm((_e, cx) => choose(choices[active], cx)).child(popup);
   }
 
-  devCheckbox(t, id, label, checked, change) {
-    return Checkbox.new(id).accessibility_label(label).checked(checked)
-      .on_change((value, cx) => { change(value); cx.notify(); })
-      .child(h_flex().gap(8).items_center().cursor_pointer()
+  devCheckbox(t, id, label, checked, change, disabled = false, compact = false) {
+    return Checkbox.new(id).accessibility_label(label).checked(checked).disabled(disabled)
+      .on_change((value, cx) => { if (!disabled) change(value); cx.notify(); })
+      .child(h_flex().gap(8).items_center().when(!disabled, el => el.cursor_pointer())
         .child(h_flex().flex_none().size(16).rounded(4).border_1().border_color(checked ? t.accent : t.dim)
           .items_center().justify_center().when(checked, (el) => el.bg(t.accent).text_color(t.background).child("✓")))
-        .child(div().min_w(0).child(label)));
+        .when(!compact, el => el.child(div().min_w(0).child(label))));
   }
 
   multiAccountSettings(t, dev) {
@@ -2359,40 +2435,70 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     role.model = role.account = "";
     if (!fullEngine(engine) || !this.efforts(engine).includes(role.effort)) role.effort = "";
   }
-  devEngines(t, dev) {
-    const column = () => h_flex().flex_none().w(58).h(24).items_center().justify_center();
-    const list = v_flex().gap(2).child(h_flex().gap(4).text_size(11.5).text_color(t.dim).items_center()
-      .child(div().flex_1().child("Engine")).child(column().child("Allowed")).child(column().child("Default")));
-    const setAllowed = (key, value) => {
-      const keys = new Set(dev.engines);
-      if (value) keys.add(key);
-      else if (dev.engine !== key) keys.delete(key);
-      dev.engines = [...keys];
-    };
-    for (const { key, name, installed, support } of this.engines) {
-      const agent = programs.get(key), selected = dev.engine === key, allowed = dev.engines.includes(key);
-      const locked = selected || (!installed && !allowed);
-      const check = Checkbox.new(`s-dev-allow-${key}`).accessibility_label(`Allow ${name}`).checked(allowed).disabled(locked)
-        .on_change((value, cx) => { setAllowed(key, value); cx.notify(); })
-        .child(column().when(!locked, (el) => el.cursor_pointer()).child(h_flex().size(16).rounded(4).border_1()
-          .items_center().justify_center().border_color(allowed ? t.accent : t.dim)
-          .when(allowed, (el) => el.bg(t.accent).text_color(t.background).child("✓"))));
-      const radio = Radio.new(`s-dev-default-${key}`).accessibility_label(`Use ${name} by default`).checked(selected).disabled(!installed)
-        .on_change((_value, cx) => { setAllowed(key, true); this.chooseEngine(dev, key); cx.notify(); })
-        .child(column().when(installed, (el) => el.cursor_pointer()).child(h_flex().size(16).rounded_full().border_1()
-          .items_center().justify_center().border_color(selected ? t.accent : t.dim)
-          .when(selected, (el) => el.child(div().size(8).rounded_full().bg(t.accent)))));
-      list.child(h_flex().gap(4).py(2).items_center().rounded(5).tooltip(`${name} (${key})`)
-        .when(selected, (el) => el.bg(t.selected)).when(!installed, (el) => el.text_color(t.dim).opacity(0.65))
-        .child(h_flex().min_w(0).flex_1().gap(6).items_center()
-          .when(Boolean(agent?.icon), (el) => el.child((agent.tint ? svg(agent.icon).text_color(t.foreground) : image(agent.icon)).size(14).flex_none()))
-          .child(div().min_w(0).truncate().child(name)))
-        .child(v_flex().flex_none().text_size(11).text_color(t.dim).child(div().child(support))
-          .when(!installed, (el) => el.child(div().child("not installed"))))
-        .child(check).child(radio));
+  agentIcon(t, { key, name }, size) {
+    const agent = programs.get(key);
+    if (agent?.icon) return (agent.tint ? svg(agent.icon).text_color(t.foreground) : image(agent.icon)).size(size).flex_none();
+    return h_flex().flex_none().size(size).items_center().justify_center().rounded(4).bg(t.selected)
+      .text_color(this.engineTint(t, key)).font_semibold().child(name.slice(0, 1).toUpperCase());
+  }
+  allowAgent(t, dev, { key, name, installed }, compact) {
+    const allowed = dev.engines.includes(key), locked = dev.engine === key || (!installed && !allowed);
+    return this.devCheckbox(t, compact ? `s-dev-allow-${key}` : "s-dev-allowed", compact ? `Allow ${name}` : "Allowed",
+      allowed, value => {
+        if (value) dev.engines = [...new Set([...dev.engines, key])];
+        else if (dev.engine !== key) dev.engines = dev.engines.filter(k => k !== key);
+      }, locked, compact);
+  }
+  agentList(t, dev, stacked) {
+    const list = v_flex().id("s-dev-list").gap(2).p(4).rounded(6).border_1().border_color(t.border)
+      .max_h(stacked ? 112 : 268).overflow_y_scrollbar().on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .when(!stacked, el => el.w(236).flex_none());
+    for (const row of this.engines) {
+      const { key, name, installed } = row, selected = key === this.selectedAgent;
+      list.child(h_flex().flex_none().items_center().gap(6).px(6).rounded(5)
+        .when(selected, el => el.bg(t.selected)).when(!installed, el => el.opacity(0.6).text_color(t.dim))
+        .child(this.allowAgent(t, dev, row, true))
+        .child(h_flex().id(`s-dev-agent-${key}`).min_w(0).flex_1().gap(6).items_center().min_h(28)
+          .cursor_pointer().hover(s => s.bg(t.hover)).tooltip(`${name} (${key})`)
+          .on_click((_e, cx) => { this.openAccount = null; this.selectedAgent = key; cx.notify(); })
+          .child(this.agentIcon(t, row, 16))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().truncate().when(selected, el => el.font_semibold().text_color(t.accent)).child(name))
+            .when(!installed, el => el.child(div().text_size(11).child("not installed"))))
+          .when(!fullEngine(key), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child("basic")))
+          .when(dev.engine === key, el => el.child(this.pill(t, "Default", t.accent)))));
     }
-    return list.child(div().text_size(11.5).text_color(t.dim)
-      .child("The default is always allowed. Basic engines use their own command and approval settings."));
+    return list;
+  }
+  agentDetail(t, dev, row, stacked, choice, line, fullSettings) {
+    const { key, name, installed, support, yolo_flags } = row, agent = dev.agents[key];
+    const makeDefault = installed && dev.engine !== key ? cx => {
+      if (!dev.engines.includes(key)) dev.engines.push(key);
+      dev.engine = key;
+      cx.notify();
+    } : null;
+    const detail = v_flex().id("s-dev-detail").min_w(0).gap(8).when(!stacked, el => el.flex_1())
+      .child(h_flex().gap(6).items_center()
+        .child(this.agentIcon(t, row, 20))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().tooltip(name).child(name))
+        .child(this.pill(t, support, t.dim))
+        .child(div().text_size(11.5).text_color(t.dim).child(installed ? "installed" : "not installed")))
+      .child(h_flex().gap(12).items_center().flex_wrap()
+        .child(this.allowAgent(t, dev, row, false))
+        .child(this.btn(t, `s-dev-default-${key}`, dev.engine === key ? "Default" : "Use by default",
+          dev.engine === key ? "The default is always allowed." : installed ? `Allow ${name} and use it by default` : "Not installed",
+          makeDefault)));
+    if (fullEngine(key)) return fullSettings(detail, "dev", agent, key);
+    const hint = yolo_flags?.length ? `yolo adds ${yolo_flags.join(" ")}` : "no known auto-approve flag: set one in Command";
+    return detail
+      .child(line("Mode", ["yolo", "safe"].map(mode =>
+        choice(`s-dev-o-${mode}`, mode, agent.mode === mode, () => { agent.mode = mode; }))))
+      .child(div().text_size(11.5).text_color(t.dim).child(hint))
+      .child(line("Command", [div().id("s-dev-command").w_full().min_w(0).h(26).px(7).flex().items_center()
+        .rounded(5).border_1().border_color(t.input).bg(t.background).cursor_text()
+        .tooltip("Leave empty to use the configured or catalog command.")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(Input.new(this.commandInputs.get(key)).h_full().w_full().text_size(12.5).text_color(t.foreground))]));
   }
   renderChangelog(t, root) {
     const list = v_flex().p(16).gap(12);
@@ -2441,16 +2547,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (this.showChangelog) return this.renderChangelog(t, root);
     if (!this.ready) return root.child(div().p(16).text_color(t.dim).child("Loading…"));
     if (this.settingsError) return root.child(div().p(16).text_color(t.ansi1).child(this.settingsError));
-    if (!this.draft) {
-      this.draftBase = this.roles();
-      this.draft = JSON.parse(JSON.stringify(this.draftBase));
-      const dev = this.draft.dev;
-      this.chooseEngine(dev, this.engines.find((e) => e.default).key);
-      // The CLI resolves legacy lead_as_dev and multi_account permissions until the first explicit save.
-      dev.engines ??= this.engines.filter((e) => e.allowed).map((e) => e.key);
-      if (!dev.engines.includes(dev.engine)) dev.engines.push(dev.engine);
-    }
-    const D = this.draft, wide = (this.sw || 0) >= 760;
+    const D = this.draft, { dev, lead } = D, wide = this.sw >= 1040, stacked = (this.sw || 0) < 680;
     const choice = (id, label, on, click, tip) => h_flex().id(id).px(9).h(24).flex_none().max_w_full().items_center().rounded(6).cursor_pointer()
       .border_1().border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.dim).hover((s) => s.bg(t.hover))
       .when(Boolean(tip), (el) => el.tooltip(tip))
@@ -2458,22 +2555,25 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const line = (label, items) => h_flex().gap(8).items_start()
       .child(h_flex().w(92).h(24).flex_none().items_center().text_color(t.dim).child(label))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(6).children(items));
-    const block = (role) => {
-      const R = D[role];
-      const panel = v_flex().gap(8).p(12).rounded(8).border_1().border_color(t.border).when(wide, (el) => el.flex_1().min_w(0))
-        .child(div().font_semibold().child(role === "lead" ? "Lead (you talk to it)" : "Devs (driven by the lead)"));
-      if (role === "dev") panel.child(this.devEngines(t, R));
-      else panel.child(line("Engine", FULL_ENGINES.map((e) =>
-        choice(`s-lead-e-${e}`, this.engineName(e), R.engine === e, () => this.chooseEngine(R, e)))));
-      if (!fullEngine(R.engine)) return panel;
-      const terms = this.termsFor(R.engine), modes = this.modeChoices(R.engine), efforts = this.efforts(R.engine);
+    const fullSettings = (panel, role, R, engine) => {
+      const terms = this.termsFor(engine), modes = this.modeChoices(engine), efforts = this.efforts(engine);
       return panel
-        .child(line("Model", this.models(R.engine).map((m) => choice(`s-${role}-m-${m || "def"}`, m || "default", R.model === m, () => { R.model = m; }))))
+        .child(line("Model", this.models(engine).map((m) => choice(`s-${role}-m-${m || "def"}`, m || "default", R.model === m, () => { R.model = m; }))))
         .child(line(terms.effort, efforts.map((e) => choice(`s-${role}-f-${e || "def"}`, e || "default", R.effort === e, () => { R.effort = e; }))))
         .child(line(terms.mode, modes.map((m) => choice(`s-${role}-o-${m.value}`, m.label, R.mode === m.value, () => { R.mode = m.value; }, m.tip))))
-        .child(line("Account", [div().w_full().min_w(0).child(this.accountSelect(t, role, R))]))
-        .when(role === "dev", (el) => el.child(this.multiAccountSettings(t, R)));
+        .child(line("Account", [div().w_full().min_w(0).child(this.accountSelect(t, role, R, engine))]));
     };
+    const panel = title => v_flex().gap(8).p(12).min_w(0).rounded(8).border_1().border_color(t.border)
+      .child(div().font_semibold().child(title));
+    const leadPanel = fullSettings(panel("Lead (you talk to it)").when(wide, el => el.w(Math.min(460, this.sw * 0.33)).flex_none())
+      .child(line("Engine", FULL_ENGINES.map(e => choice(`s-lead-e-${e}`, this.engineName(e),
+        lead.engine === e, () => this.chooseEngine(lead, e))))), "lead", lead, lead.engine);
+    const row = this.engines.find(e => e.key === this.selectedAgent);
+    const devPanel = panel("Devs (driven by the lead)").when(wide, el => el.flex_1())
+      .child((stacked ? v_flex() : h_flex().items_start()).gap(12)
+        .child(this.agentList(t, dev, stacked))
+        .child(this.agentDetail(t, dev, row, stacked, choice, line, fullSettings)))
+      .when(fullEngine(dev.engine) || fullEngine(row.key), el => el.child(this.multiAccountSettings(t, dev)));
     const save = (restart) => (cx) => {
       cx.spawn(async (cx) => {
         try {
@@ -2492,7 +2592,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return root
       .child(div().id("s-body").flex_1().min_h(0).overflow_y_scrollbar()
         .child(v_flex().p(16).gap(12)
-          .child((wide ? h_flex().items_start() : v_flex()).gap(12).child(block("lead")).child(block("dev")))
+          .child(wide ? h_flex().items_start().gap(12).child(leadPanel).child(devPanel)
+            : v_flex().gap(12).child(devPanel).child(leadPanel))
           .child(div().text_size(11.5).text_color(t.dim).child(notes))))
       .child(h_flex().id("s-foot").flex_none().px(16).py(10).gap(8).items_center().border_t_1().border_color(t.border)
         .child(div().id("s-error").flex_1().min_w(0).truncate().text_color(t.ansi1)

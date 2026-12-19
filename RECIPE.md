@@ -66,15 +66,24 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      activity; **Edit**, **Pause/Resume**, **Close/Reopen**, **Force now**; a blinking `dispatching` (`ansi3`)
      or a dim `not sent`; the age (`5 min ago`, `Dec 8`).
 
-Overlays: **Settings** is a dialog (72% × 86% of the window): `Claudex settings · <folder>` header 46px, two
-blocks side by side from 760px wide ("Lead (you talk to it)", "Devs (driven by the lead)"). Choose Claude Code
-or Codex for the lead. Opening Settings refreshes `agents.json` from Herdr's local `knownAgents()`.
-The Devs block lists the project's engines with a name, **full** or **basic** support, an **Allowed**
-checkbox and a **Default** radio. Unavailable engines are dimmed and marked **not installed**. Selecting a
-default always allows it. The first save replaces **Lead can also be dev** with the explicit list. Full engines
-show Model, Effort/Reasoning, Permissions/Approvals and Account. With a full dev default the Devs block also
-shows the red-bordered "Multiple account devs (not recommended)" warning, an "I have read and understood"
-checkbox and an "Allow multiple account devs" switch. With a basic dev default **⇄ Swap** is disabled.
+**Settings** opens a dialog covering 90% of the window width and 86% of its height. At 1040px wide or more
+the dialog shows **Lead** and **Devs** side by side. In narrower dialogs Devs comes first. The lead can use
+Claude Code or Codex. Opening Settings refreshes `agents.json` from Herdr's local `knownAgents()`.
+
+In **Devs**, click an agent's name to see its settings for this project. The list scrolls independently
+on the left and moves above the detail below 680px. Each row has an icon, an **Allowed** checkbox and
+markers for **Default** and **basic** where applicable. Unavailable agents are dimmed and marked **not
+installed**. **Use by default** also allows the agent. To disallow it, choose another default first.
+The first save records the explicit list of allowed agents and copies the original default's settings
+to its entry in `dev.agents`.
+
+- **Full** agents have their own Model, Effort/Reasoning, Permissions/Approvals and Account. Hover over a
+  disabled account choice for help. The **Allow multiple account devs** switch requires ticking
+  **I have read and understood** below the red warning.
+- **Basic** agents have a Mode and an optional Command. An empty field uses the configured or catalog
+  command. The hint shows which flags **yolo** adds or tells you when to supply your own. **safe** adds
+  no flags. A basic default disables **⇄ Swap**.
+
 The footer offers **Cancel**, **Save** and **Save and restart lead** (`ansi3`).
 The **editor** is a 1100×760 window: the file, a
 status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and **Save  Ctrl+S** when edited.

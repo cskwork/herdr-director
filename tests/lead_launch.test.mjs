@@ -239,11 +239,12 @@ test("merge only edited fields, preserve unknowns, reject concurrent conflicts a
   assert.ok(await v.loadSettings());
   v.draftBase = v.roles();
   const edit = v.roles();
-  edit.dev.model = "new";
+  edit.dev.agents.codex.model = "new";
   f.save({ lead: { ...lead, account: "C" }, dev, custom: 1 });
   await v.saveRoles(edit);
   const project = () => JSON.parse(readFileSync(f.state)).projects[f.root];
-  assert.deepEqual(project(), { lead: { ...lead, account: "C" }, dev: { ...dev, model: "new" }, custom: 1 });
+  assert.deepEqual(project(), { lead: { ...lead, account: "C" }, dev: { ...dev,
+    agents: { codex: { model: "new", account: "B", mode: "yolo", effort: "" } } }, custom: 1 });
   edit.lead.account = "D";
   await assert.rejects(v.saveRoles(edit), /lead.account/);
   assert.equal(project().lead.account, "C");
@@ -252,7 +253,9 @@ test("merge only edited fields, preserve unknowns, reject concurrent conflicts a
   const original = main.roles();
   await main.saveRoles({ lead: original.dev, dev: original.lead }, original);
   assert.equal(project().lead.account, "B");
-  assert.equal(project().dev.account, "C");
+  assert.equal(project().lead.model, "new");
+  assert.deepEqual(project().dev.agents.codex, { account: "C", model: "", mode: "safe", effort: "" });
+  assert.equal(project().dev.account, "B");
   assert.equal(project().dev.lead_as_dev, false);
   assert.deepEqual(project().dev.multi_account, dev.multi_account);
   assert.equal(project().lead.multi_account, undefined);
