@@ -425,25 +425,45 @@ worktree, the main checkout; from a submodule or a separate Git directory, that 
 (`core.worktree`); beside a bare repository, its parent folder. Every command accepts `--root DIR` (default
 current folder). Outside Git, that folder is the root.
 
-- `add TITLE` prints the new ID. `list` hides backlog and done tickets. `list --json` includes backlog tickets.
+- `add TITLE` prints the new ID. `list` hides backlog, done and canceled tickets. `list --json` includes backlog tickets.
   `--all` includes every status in both formats. `show ID --json` returns one ticket.
   `set ID` updates fields (`--dev none` clears the slug). `done ID`
   sets status to `done`. `learned` prints `.claudex/learned.md`, where the view records user reassignments.
+- `add` and `set` accept `--estimate N` (AI dev minutes, integer ≥ 1) or `--estimate none` to clear it.
+  `--comment TEXT` appends a comment, even by itself on `set`. Creating or moving a ticket into `blocked`
+  (waiting for the user or an external dependency) or `canceled` (dropped) requires a comment, else exit 1.
+  `comment ID TEXT... [--by user|lead|dev]` joins words with spaces and defaults to the lead.
+- `progress PCT [--ticket ID] [--json]` clamps an integer to 0–100. With no ID, update every `doing` ticket
+  whose `dev` matches the current worktree's `claudex/<slug>` branch (exit 1 without a match). Update only
+  `progress` and `progress_at`, keeping board order and notifications intact. JSON returns the updated tickets
+  as an array.
+- Every ticket in JSON includes computed `spent_min`, never stored. Sum the time in `doing` over status
+  history, starting at creation if created in `doing`, ending an open interval at read time. Round down
+  to whole minutes after summing. Text `list` and `show` include time and progress when available
+  (`est 20m · spent 14m · progress 40%`). `show` also prints all comments.
+- `stats [--json]` covers only `done` tickets with estimates. JSON returns
+  `{tickets: [{id, title, estimate_min, spent_min, ratio}], summary: {count, median_ratio, multiplier}}`.
+  The suggested multiplier is the median spent/estimate ratio. With no samples the median is null and
+  the multiplier is 1.
 - Both the lead and the user can park tickets with `add TITLE --status backlog` or `set ID --status backlog`.
   The lead ignores parked tickets until the user moves them to `todo`. Parking clears `now` priority and any
   pause, recording both changes in history. A user's Force now on a parked ticket moves it to `todo` first.
+  Blocking and canceling also clear priority and pause. Force now by the user unblocks to `todo` first.
+  Reopen a closed ticket (`done` or `canceled`) before forcing or pausing it.
 - `set ID --priority now` puts a ticket first. Clear it with `--priority none`. Both list formats put
   `now` tickets first, keeping file order within each group. Text marks them `NOW` after the ID.
   `show ID` prints `created_by`, `priority`, `paused_at` and `notified_at` when set.
 - `set ID --paused yes|no` sets or clears `paused_at` without interrupting the dev or notifying the lead.
   Text marks paused tickets `PAUSED` after any `NOW` marker. JSON includes the stored timestamp.
 - File format `{"version": 1, "next": 1, "tickets": []}`. Each ticket has `id` (`T-<next>`, then increment),
-  `title`, `detail`, `assignee` (`lead` by default, `dev` or `user`), `status` (`backlog`, `todo` by default, `doing`,
-  `review` or `done`), `dev` (slug or null), `created_at`, `updated_at` and `history`.
-- Optional v1 fields default to null except `created_by` (default `lead`). A ticket is paused while
-  `paused_at` holds a UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`). Missing or null means unpaused.
-  Closing a ticket (`done`, `set --status done`, the view's Close) clears `paused_at` with a `resumed` entry.
-- Changes to assignee, status, dev or priority append `{at, by, field, from, to}` (`by` is `lead`, or `user`
+  `title`, `detail`, `assignee` (`lead` by default, `dev` or `user`), `status` (board order `backlog`, `todo` by default,
+  `doing`, `blocked`, `review`, `done`, `canceled`), `dev` (slug or null), `created_at`, `updated_at` and `history`.
+- Optional v1 fields include `estimate_min`, `progress` (integer 0–100) and `progress_at` (last progress timestamp).
+  They default to null except `created_by` (default `lead`) and `comments` (default empty list). Comments are
+  `{at, by, text}` oldest first, with a UTC timestamp, author (`user`, `lead` or `dev`) and 1–4000 trimmed characters.
+  A ticket is paused while `paused_at` holds a UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`). Missing or null
+  means unpaused. Closing a ticket clears `paused_at` with a `resumed` entry.
+- Changes to assignee, status, dev, priority or `estimate_min` append `{at, by, field, from, to}` (`by` is `lead`, or `user`
   with `--by user`). Pause and resume use fields `paused` and `resumed` with the old and new `paused_at`
   values. `--by user` also records title and detail changes. Times use UTC ISO-8601 seconds with
   `Z`. Replace the file atomically, preserving unknown keys, two-space indentation and final newline.
@@ -454,46 +474,52 @@ current folder). Outside Git, that folder is the root.
   fails and leaves the file untouched. `.claudex`, `tickets.json` and `learned.md` are never followed through
   a symbolic link (the command fails instead), and only regular files are read.
 - Exit codes: 0 done, 1 error (invalid file, links, I/O), 2 usage, 3 unknown ticket, 4 refused by the
-  ticket's state (keeping a ticket in backlog with `--priority now` or `--paused yes`, forcing or pausing a
-  done ticket as the user, an empty user title, or `enqueue` of a replaced notification).
+  ticket's state (forcing or pausing a closed ticket or one staying in backlog or blocked, an empty user
+  title, or `enqueue` of a replaced notification).
 
 ### The user's notifications (Tickets view → lead)
 
-- `add` and `set` with `--by user` are the view's actions. They notify the lead by setting `notify_lead` and
-  incrementing the ticket's `notify_rev` (a new revision for every notification, even of the same kind):
-  add → `new`; Close → `close`; Reopen (leaving `done` for active work) → `reopen`; Force now → `now` (it also resumes
-  a paused ticket; forcing again while `now` is pending changes nothing, after delivery it queues a new
-  revision); Pause / Resume → `pause` / `resume`. Forcing or pausing a done ticket is refused (exit 4).
+- `add`, `set`, `done` and `comment` with `--by user` are the view's actions. Each notification sets
+  `notify_lead` and increments `notify_rev`, even for another notification of the same kind.
+  Adding queues `new`, closing queues `close` and reopening for active work queues `reopen`. Force now queues
+  `now` and resumes a paused ticket. Repeating Force now alone while `now` is pending changes nothing.
+  After delivery it queues a new revision. Pause and Resume queue `pause` and `resume`.
+  Blocking queues `blocked`, canceling queues `cancel` and
+  unblocking to `todo` or `doing` queues `resume` (Force now queues `now`). A user comment outside backlog
+  queues `comment` unless the same action already notifies. Include the action's comment in that event.
   A user reassignment also appends `- YYYY-MM-DD · "<title>": <from> → <to> (set by the user)` to
   `learned.md` (created with `# What Claudex learned`). Without `--by user` the CLI never changes
   `notify_lead` or `notify_rev`.
 - Adding a backlog ticket is silent. Moving an existing ticket into backlog queues `pause` immediately
   to tell the lead to leave it alone, without interrupting the dev or setting `paused_at`. Only `pause`
   can be delivered while parked. Moving it to `todo` queues `new`, or `now` for Force now.
-- `--json` on `add`, `set` and `done` prints `{id, root, changed, notify: {kind, revision} | null, queued, dev}`
+- `--json` on `add`, `set`, `comment` and `done` prints `{id, root, changed, notify: {kind, revision} | null, queued, dev, spent_min}`
   (`root` is the resolved project root).
 - **Trust boundary.** A pending `notify_lead` in `tickets.json` is never enough: the file travels with the
   project (clone, pull, checkout). The mod delivers only events in the user's private queue
   `<appHome>/data/claudex/ticket-queue.json` (outside every checkout, under `ticket-queue.json.lock`):
-  `{"version": 1, "events": [{root, id, kind, revision, title, assignee, at, outcome?}]}`, at most one per
-  `root` + `id`. `--queue FILE` on `add`/`set`/`done` records the event under both locks (tickets, then queue).
-  The message uses the queued title and assignee, i.e. what the user acted on.
+  `{"version": 1, "events": [{root, id, kind, revision, title, assignee, at, outcome?, comment?}]}`, at most one per
+  `root` + `id`. `--queue FILE` on `add`/`set`/`done`/`comment` records the event under both locks (tickets, then queue).
+  The message uses the queued title, assignee and optional comment from that action.
 - For an explicit Pause, the view queues the event only after its interrupt. It captures the dev terminal's
   address at the click (live, role `dev`, name `cx-<slug>`, same `claudex.project`), saves with
   `set ID --paused yes --by user --json` (no `--queue`), then rechecks that address. It runs
   `hc interrupt <address>` only if the terminal is still live, `working` and belongs to the same dev and project.
   It then runs `enqueue ID --kind pause --revision N --outcome O`,
   O one of `interrupted`, `not-working`, `not-running`, `unverified` (the terminal changed identity), `failed`.
+  For a pause with a comment, pass the same `--comment TEXT` to `set` and `enqueue`. Only `set` appends it.
   The lead is told exactly that outcome; the view shows an error for `failed` and `unverified`.
 - `next --queue FILE` prints the first deliverable event of the project as
-  `{id, kind, revision, title, assignee, outcome}` or `null`: queued for this root, and the ticket still
-  has that `notify_lead` and `notify_rev`. Order: `now`, `pause`, `close`, `resume`, `reopen`, `new`, then
-  oldest ticket. Events of this root that can no longer be delivered are dropped from the queue.
+  `{id, kind, revision, title, assignee, outcome, comment?}` or `null` if none. The ticket must still
+  have that `notify_lead` and `notify_rev`. While blocked or canceled, only the matching status event and
+  comments are deliverable. Leaving either status invalidates its status event. Order is `now`, `cancel`,
+  `pause`, `blocked`, `close`, `resume`, `reopen`, `comment`, `new`, then oldest ticket. Drop undeliverable
+  events of this root from the queue.
 - `ack ID --kind K --revision N --queue FILE` (after delivery) clears `notify_lead` and stamps
   `notified_at` only if that exact event is queued and the ticket still holds that kind and revision; it
   removes the event either way and prints `{"acked": true|false}`. A newer notification stays pending.
 - `board [--queue FILE] [--done N]` is the view's read: `{root, path, tickets, omitted_done}`, tickets
-  without `history`, done tickets limited to the N (default 100) most recently updated (a done ticket with a
+  without `history`, closed tickets limited to the N (default 100) most recently updated (a closed ticket with a
   pending notification is always included), and `notify_queued` (bool) on tickets with a pending
   `notify_lead`. The view shows a pending notification that is not queued as **not sent** (it came with the
   project files) and never delivers it.

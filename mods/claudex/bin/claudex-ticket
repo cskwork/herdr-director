@@ -15,16 +15,19 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import median
 
 log = logging.getLogger("claudex-ticket")
 
 ASSIGNEES = ("lead", "dev", "user")
-STATUSES = ("backlog", "todo", "doing", "review", "done")
-TRACKED = ("assignee", "status", "dev", "priority")
+STATUSES = ("backlog", "todo", "doing", "blocked", "review", "done", "canceled")
+CLOSED = ("done", "canceled")
+REASON_KINDS = {"blocked": "blocked", "canceled": "cancel"}  # statuses that require a comment
+TRACKED = ("assignee", "status", "dev", "priority", "estimate_min")
 # Delivery order of the user's notifications, most urgent first.
-KINDS = ("now", "pause", "close", "resume", "reopen", "new")
+KINDS = ("now", "cancel", "pause", "blocked", "close", "resume", "reopen", "comment", "new")
 OUTCOMES = ("interrupted", "not-working", "not-running", "unverified", "failed")
-DONE_SHOWN = 100  # done tickets the view's board carries, most recently updated first
+DONE_SHOWN = 100  # closed tickets the view's board carries, most recently updated first
 LEARNED_HEAD = "# What Claudex learned\n\n"
 
 
@@ -159,6 +162,38 @@ def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def spent_min(ticket: dict, stamp: str) -> int:
+    """Count only doing intervals. Keep partial minutes until the final sum."""
+    def elapsed(start: str | None, end: str | None) -> int:
+        if not isinstance(start, str) or not isinstance(end, str):
+            return 0
+        try:
+            a = datetime.fromisoformat(start.replace("Z", "+00:00"))
+            b = datetime.fromisoformat(end.replace("Z", "+00:00"))
+            return max(0, int((b - a).total_seconds()))
+        except (ValueError, TypeError):
+            return 0  # An unreadable interval should not hide the rest of the board.
+
+    start = ticket.get("created_at")
+    seconds = 0
+    for entry in ticket.get("history", []):
+        if not isinstance(entry, dict) or entry.get("field") != "status":
+            continue
+        if entry.get("from") == "doing":
+            seconds += elapsed(start, entry.get("at"))
+        start = entry.get("at") if entry.get("to") == "doing" else None
+    if ticket.get("status") == "doing":
+        seconds += elapsed(start, stamp)
+    return seconds // 60
+
+
+def append_comment(ticket: dict, args: argparse.Namespace, stamp: str) -> None:
+    if args.comment is not None:
+        ticket.setdefault("comments", []).append({"at": stamp, "by": args.by, "text": args.comment})
+    elif args.status in REASON_KINDS and (args.cmd == "add" or args.status != ticket.get("status")):
+        raise ValueError(f"--status {args.status} requires --comment TEXT")
+
+
 def notify(ticket: dict, kind: str) -> dict:
     """A new user notification replaces any pending one under a new revision."""
     revision = ticket.get("notify_rev") if type(ticket.get("notify_rev")) is int else 0
@@ -177,12 +212,17 @@ def add_ticket(data: dict, args: argparse.Namespace) -> tuple[dict, dict | None]
         "detail": args.detail or "", "assignee": args.assignee or "lead", "status": args.status or "todo",
         "dev": args.dev, "created_at": stamp, "updated_at": stamp, "history": [],
     }
+    append_comment(ticket, args, stamp)
+    if args.estimate_min is not None and args.estimate_min != "none":
+        ticket["estimate_min"] = args.estimate_min
     data["next"] += 1
     data["tickets"].append(ticket)
     if args.by != "user":
         return ticket, None
     ticket["created_by"] = "user"
-    return ticket, None if ticket["status"] == "backlog" else notify(ticket, "new")
+    if ticket["status"] == "backlog":
+        return ticket, None
+    return ticket, notify(ticket, REASON_KINDS.get(ticket["status"], "new"))
 
 
 def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | None, str | None]:
@@ -194,18 +234,19 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
     force = getattr(args, "priority", None) == "now"
     paused = getattr(args, "paused", None)
     previous_status = ticket.get("status")
+    append_comment(ticket, args, stamp)
+    if previous_status in CLOSED and (force or paused == "yes" or (user and paused is not None)):
+        raise Refused("Only open tickets can be forced now, paused or resumed")
     if user and force:
-        if previous_status == "done":
-            raise Refused("Only open tickets can be forced now")
-        if previous_status == "backlog" and args.status is None:
+        if previous_status in ("backlog", "blocked") and args.status is None:
             args.status = "todo"
         paused = "no"  # Force now also resumes the ticket.
-    if user and paused is not None and previous_status == "done":
-        raise Refused("Only open tickets can be paused or resumed")
-    if (args.status or previous_status) == "backlog":
+    target = args.status or previous_status
+    if target in ("backlog", "blocked", *CLOSED):
         if force or paused == "yes":
-            raise Refused("A backlog ticket cannot have priority now or be paused")
-        args.priority = "none"
+            raise Refused(f"A {target} ticket cannot have priority now or be paused")
+        if target != "done":
+            args.priority = "none"
         paused = "no"
     if user and getattr(args, "title", None) is not None:
         if not args.title.strip():
@@ -216,7 +257,7 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
         value = getattr(args, field, None)
         if value is None:
             continue
-        if field in ("dev", "priority") and value == "none":
+        if field in ("dev", "priority", "estimate_min") and value == "none":
             value = None
         previous = ticket.get(field, "" if field == "detail" else None)
         if previous == value:
@@ -226,30 +267,34 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
         ticket[field] = value
         changes.append(field)
     status_to = ticket.get("status") if "status" in changes else None
-    if status_to == "done":
-        paused = "no"  # A closed ticket is never paused, whoever closes it.
     pause_changed = paused is not None and (paused == "yes") != bool(ticket.get("paused_at"))
     if pause_changed:
         value = stamp if paused == "yes" else None
         ticket["history"].append({"at": stamp, "by": by, "field": "paused" if value else "resumed",
                                   "from": ticket.get("paused_at"), "to": value})
         ticket["paused_at"] = value
-    changed = bool(changes) or pause_changed
+    changed = bool(changes) or pause_changed or args.comment is not None
     event = None
     if user:
         if status_to == "backlog":
             event = notify(ticket, "pause")  # Leave it alone without interrupting the dev.
+        elif status_to in REASON_KINDS:
+            event = notify(ticket, REASON_KINDS[status_to])
         elif status_to == "done":
             event = notify(ticket, "close")
-        elif status_to is not None and previous_status == "done":
+        elif status_to is not None and previous_status in CLOSED:
             event = notify(ticket, "reopen")
         elif force and (changed or ticket.get("notify_lead") != "now"):
             # Force again after delivery queues another message without a fictitious priority change.
             event = notify(ticket, "now")
         elif status_to == "todo" and previous_status == "backlog":
             event = notify(ticket, "new")
+        elif status_to in ("todo", "doing") and previous_status == "blocked":
+            event = notify(ticket, "resume")
         elif pause_changed:
             event = notify(ticket, "pause" if paused == "yes" else "resume")
+        elif args.comment and target != "backlog":
+            event = notify(ticket, "comment")
     if changed or event:
         ticket["updated_at"] = stamp
     line = None
@@ -271,7 +316,13 @@ def summary(ticket: dict) -> str:
     priority = "NOW  " if ticket.get("priority") == "now" else ""
     paused = "PAUSED  " if ticket.get("paused_at") else ""
     dev = f'  (dev: {ticket["dev"]})' if ticket["dev"] else ""
-    return f'{ticket["id"]}  {priority}{paused}{ticket["status"]:<6}  {ticket["assignee"]:<4}  {title}{dev}'
+    timing = [f'spent {ticket["spent_min"]}m']
+    if ticket.get("estimate_min") is not None:
+        timing.insert(0, f'est {ticket["estimate_min"]}m')
+    if ticket.get("progress") is not None:
+        timing.append(f'progress {ticket["progress"]}%')
+    return (f'{ticket["id"]}  {priority}{paused}{ticket["status"]:<6}  {ticket["assignee"]:<4}  {title}{dev}'
+            + "  " + " · ".join(timing))
 
 
 def show(ticket: dict) -> None:
@@ -285,6 +336,8 @@ def show(ticket: dict) -> None:
             print(f"{field}: {ticket[field]}")
     for entry in ticket["history"]:
         print(f'{entry["at"]}  {entry["by"]}  {entry["field"]}: {entry["from"]} → {entry["to"]}')
+    for comment in ticket.get("comments", []):
+        print(f'{comment["at"]}  {comment["by"]}  comment: {comment["text"]}')
 
 
 # ---------------------------------------------------------------- the user's private delivery queue
@@ -293,7 +346,7 @@ def show(ticket: dict) -> None:
 
 
 class Queue:
-    """{"version": 1, "events": [{root, id, kind, revision, title, assignee, at, outcome?}]}, under a lock file."""
+    """{"version": 1, "events": [{root, id, kind, revision, title, assignee, at, outcome?, comment?}]}."""
 
     def __init__(self, path: Path):
         if not path.is_absolute():
@@ -335,17 +388,27 @@ def read_queue(path: Path) -> list[dict]:
 
 def matches(event: dict, ticket: dict | None) -> bool:
     """The ticket still waits for exactly this notification."""
-    return (ticket is not None and ticket.get("notify_lead") == event.get("kind")
-            and (ticket.get("status") != "backlog" or event.get("kind") == "pause")
-            and ticket.get("notify_rev") == event.get("revision"))
+    if (ticket is None or ticket.get("notify_lead") != event.get("kind")
+            or ticket.get("notify_rev") != event.get("revision")):
+        return False
+    status = ticket.get("status")
+    kind = event.get("kind")
+    if status == "backlog":
+        return kind == "pause"
+    if status in REASON_KINDS:
+        return kind in ("comment", REASON_KINDS[status])
+    return kind not in REASON_KINDS.values()  # The lead may already have moved the ticket on.
 
 
-def enqueue(queue: Queue, root: str, ticket: dict, event: dict, outcome: str | None = None) -> None:
+def enqueue(queue: Queue, root: str, ticket: dict, event: dict, comment: str | None,
+            outcome: str | None = None) -> None:
     """One pending event per ticket: a newer notification replaces the older one."""
     entry = {"root": root, "id": ticket["id"], "kind": event["kind"], "revision": event["revision"],
              "title": ticket["title"], "assignee": ticket["assignee"], "at": now()}
     if outcome:
         entry["outcome"] = outcome
+    if comment:
+        entry["comment"] = comment
     events = [e for e in queue.events() if not (e.get("root") == root and e.get("id") == ticket["id"])]
     queue.save(events + [entry])
 
@@ -353,18 +416,40 @@ def enqueue(queue: Queue, root: str, ticket: dict, event: dict, outcome: str | N
 # ---------------------------------------------------------------- commands
 
 
+def progress(meta: Folder, data: dict, args: argparse.Namespace) -> int:
+    """Update a dev's tickets together without reordering the board."""
+    if args.id is not None:
+        tickets = [t for t in data["tickets"] if t["id"] == args.id]
+        if not tickets:
+            log.error("unknown ticket: %s", args.id)
+            return 3
+    else:
+        tickets = [t for t in data["tickets"] if t.get("status") == "doing" and t.get("dev") == args.dev]
+        if not tickets:
+            raise ValueError(f"no doing tickets for dev {args.dev}")
+    stamp = now()
+    for ticket in tickets:
+        ticket.update(progress=max(0, min(100, args.pct)), progress_at=stamp)
+    meta.write("tickets.json", dump(data))
+    if args.json:
+        print(json.dumps([dict(t, spent_min=spent_min(t, stamp)) for t in tickets], ensure_ascii=False))
+    return 0
+
+
 def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
-    """add, set, done, enqueue and ack: one locked read-modify-write of tickets.json."""
+    """One locked read-modify-write of tickets.json."""
     where = f"{root}/.claudex/tickets.json"
     data = parse_tickets(meta.read("tickets.json"), where)
     check_ids(data, where)
+    if args.cmd == "progress":
+        return progress(meta, data, args)
     queue = Queue(args.queue) if getattr(args, "queue", None) else None
     if args.cmd == "add":
         ticket, event = add_ticket(data, args)
         meta.write("tickets.json", dump(data))
         if event and queue:
             with queue as q:
-                enqueue(q, root, ticket, event)
+                enqueue(q, root, ticket, event, args.comment)
         print(json.dumps(result(root, ticket, True, event, queue)) if args.json else ticket["id"])
         return 0
     ticket = next((t for t in data["tickets"] if t["id"] == args.id), None)
@@ -376,7 +461,7 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
         if not matches(event, ticket):
             raise Refused(f"{args.id} no longer waits for this {args.kind} notification")
         with queue as q:
-            enqueue(q, root, ticket, event, args.outcome)
+            enqueue(q, root, ticket, event, args.comment, args.outcome)
         return 0
     if args.cmd == "ack":
         # Only an event the user queued in this Herdr, and only its own revision.
@@ -398,7 +483,7 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
         meta.write("tickets.json", dump(data))
     if event and queue:
         with queue as q:
-            enqueue(q, root, ticket, event)
+            enqueue(q, root, ticket, event, args.comment)
     if line:
         try:
             append_learned(meta, line)
@@ -411,7 +496,7 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
 
 def result(root: str, ticket: dict, changed: bool, event: dict | None, queue: Queue | None) -> dict:
     return {"id": ticket["id"], "root": root, "changed": changed, "notify": event,
-            "queued": bool(event and queue), "dev": ticket.get("dev")}
+            "queued": bool(event and queue), "dev": ticket.get("dev"), "spent_min": spent_min(ticket, now())}
 
 
 def next_event(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
@@ -427,23 +512,27 @@ def next_event(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     order = {t.get("id"): i for i, t in enumerate(data["tickets"])}
     live.sort(key=lambda e: (KINDS.index(e["kind"]), by_id[e["id"]].get("created_at", ""), order[e["id"]]))
     first = live[0] if live else None
-    print(json.dumps(first and {k: first.get(k) for k in ("id", "kind", "revision", "title", "assignee", "outcome")},
-                     ensure_ascii=False))
+    fields = ("id", "kind", "revision", "title", "assignee", "outcome")
+    if first and "comment" in first:
+        fields += ("comment",)
+    print(json.dumps(first and {k: first.get(k) for k in fields}, ensure_ascii=False))
     return 0
 
 
 def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
-    """What the Tickets view shows, bounded: no history and only the most recently updated done tickets."""
+    """What the Tickets view shows, bounded: no history and only the most recently updated closed tickets."""
     data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
     queued = read_queue(args.queue) if args.queue else []
-    done = sorted((t for t in data["tickets"] if t.get("status") == "done" and not t.get("notify_lead")),
+    done = sorted((t for t in data["tickets"] if t.get("status") in CLOSED and not t.get("notify_lead")),
                   key=lambda t: str(t.get("updated_at", "")), reverse=True)
     dropped = {id(t) for t in done[args.done:]}
     tickets = []
+    stamp = now()
     for ticket in data["tickets"]:
         if id(ticket) in dropped:
             continue
         item = {k: v for k, v in ticket.items() if k != "history"}
+        item["spent_min"] = spent_min(ticket, stamp)
         if ticket.get("notify_lead"):
             item["notify_queued"] = any(e.get("root") == root and e.get("id") == ticket.get("id")
                                         and matches(e, ticket) for e in queued)
@@ -453,15 +542,45 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     return 0
 
 
+def stats(tickets: list[dict], as_json: bool) -> None:
+    rows = []
+    stamp = now()
+    for ticket in tickets:
+        estimate = ticket.get("estimate_min")
+        if ticket.get("status") != "done" or type(estimate) is not int or estimate < 1:
+            continue
+        spent = spent_min(ticket, stamp)
+        rows.append({"id": ticket["id"], "title": ticket["title"], "estimate_min": estimate,
+                     "spent_min": spent, "ratio": spent / estimate})
+    typical = median(row["ratio"] for row in rows) if rows else None
+    multiplier = typical if rows else 1
+    if as_json:
+        print(json.dumps({"tickets": rows, "summary": {"count": len(rows), "median_ratio": typical,
+                                                       "multiplier": multiplier}}, ensure_ascii=False))
+    else:
+        for row in rows:
+            title = " ".join(row["title"].splitlines())
+            print(f'{row["id"]}  {title}  est {row["estimate_min"]}m · spent {row["spent_min"]}m'
+                  f' · ratio {row["ratio"]:.2f}')
+        ratio = f"{typical:.2f}" if rows else "n/a"
+        print(f"Count {len(rows)} · median ratio {ratio} · suggested multiplier {multiplier:.2f}")
+
+
 def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
-    """list and show."""
+    """list, stats and show."""
     data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
     tickets = data["tickets"]
+    if args.cmd == "stats":
+        stats(tickets, args.json)
+        return 0
     if args.cmd == "list":
         if not args.all:
-            hidden = ("done",) if args.json else ("backlog", "done")
+            hidden = CLOSED if args.json else ("backlog", *CLOSED)
             tickets = [t for t in tickets if t["status"] not in hidden]
         tickets = sorted(tickets, key=lambda t: t.get("priority") != "now")
+        stamp = now()
+        for ticket in tickets:
+            ticket["spent_min"] = spent_min(ticket, stamp)
         if args.json:
             print(json.dumps(tickets, ensure_ascii=False))
         else:
@@ -472,6 +591,7 @@ def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> in
     if ticket is None:
         log.error("unknown ticket: %s", args.id)
         return 3
+    ticket["spent_min"] = spent_min(ticket, now())
     if args.json:
         print(json.dumps(ticket, ensure_ascii=False))
     else:
@@ -485,6 +605,23 @@ def slug(value: str) -> str:
     return value
 
 
+def branch_slug(cwd: Path) -> str:
+    res = subprocess.run(["git", "-C", str(cwd), "symbolic-ref", "--quiet", "HEAD"],
+                         capture_output=True, text=True, check=False)
+    match = re.fullmatch(r"refs/heads/claudex/([a-z0-9_-]+)", res.stdout.strip())
+    if not match:
+        raise ValueError("progress needs a claudex/<slug> branch or --ticket ID")
+    return match[1]
+
+
+def estimate(value: str) -> int | str:
+    if value == "none":
+        return value
+    if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+        raise argparse.ArgumentTypeError("expected positive minutes or none")
+    return int(value)
+
+
 def revision(value: str) -> int:
     if not re.fullmatch(r"[1-9][0-9]{0,15}", value):
         raise argparse.ArgumentTypeError("expected a positive revision")
@@ -496,27 +633,37 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=Path.cwd(), metavar="DIR")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for cmd in ("add", "list", "show", "set", "done", "learned", "board", "next", "enqueue", "ack"):
+    for cmd in ("add", "list", "show", "set", "done", "comment", "progress", "stats",
+                "learned", "board", "next", "enqueue", "ack"):
         p = sub.add_parser(cmd)
         p.add_argument("--root", type=Path, default=argparse.SUPPRESS, metavar="DIR")
-        if cmd in ("show", "set", "done", "enqueue", "ack"):
+        if cmd in ("show", "set", "done", "comment", "enqueue", "ack"):
             p.add_argument("id", metavar="ID")
         if cmd in ("add", "set"):
             p.add_argument("title" if cmd == "add" else "--title")
             p.add_argument("--detail")
             p.add_argument("--assignee", choices=ASSIGNEES)
-            p.add_argument("--status", choices=STATUSES, help="backlog parks a ticket until the user moves it to todo")
+            p.add_argument("--status", choices=STATUSES, help="blocked and canceled require --comment")
             p.add_argument("--dev", type=slug, metavar="SLUG" if cmd == "add" else "SLUG|none")
+            p.add_argument("--estimate", dest="estimate_min", type=estimate, metavar="MINUTES|none")
+        if cmd in ("add", "set", "enqueue"):
+            p.add_argument("--comment", metavar="TEXT")
+        if cmd == "comment":
+            p.add_argument("text", nargs="+", metavar="TEXT")
+            p.set_defaults(status=None)
+        if cmd == "progress":
+            p.add_argument("pct", type=int, metavar="PCT")
+            p.add_argument("--ticket", dest="id", metavar="ID", help="otherwise use doing tickets on claudex/<slug>")
         if cmd == "set":
             p.add_argument("--priority", choices=("now", "none"),
-                           help="with --by user, now also moves a backlog ticket to todo")
+                           help="with --by user, now also moves a backlog or blocked ticket to todo")
             p.add_argument("--paused", choices=("yes", "no"))
-        if cmd in ("add", "set", "done"):
-            p.add_argument("--by", choices=("lead", "user"), default="lead",
+        if cmd in ("add", "set", "done", "comment"):
+            p.add_argument("--by", choices=ASSIGNEES if cmd == "comment" else ("lead", "user"), default="lead",
                            help="user: the Tickets view, which also notifies the lead")
-        if cmd in ("list", "show", "add", "set", "done"):
+        if cmd in ("list", "show", "add", "set", "done", "comment", "progress", "stats"):
             p.add_argument("--json", action="store_true")
-        if cmd in ("add", "set", "done", "board"):
+        if cmd in ("add", "set", "done", "comment", "board"):
             p.add_argument("--queue", type=Path, metavar="FILE", help="the user's private delivery queue")
         if cmd in ("next", "enqueue", "ack"):
             p.add_argument("--queue", type=Path, metavar="FILE", required=True)
@@ -529,9 +676,9 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--done", type=int, default=DONE_SHOWN, metavar="N")
         if cmd == "list":
             p.add_argument("--all", action="store_true",
-                           help="include backlog and done tickets (--json already includes backlog)")
+                           help="include backlog and closed tickets (--json already includes backlog)")
         if cmd == "done":
-            p.set_defaults(status="done")
+            p.set_defaults(status="done", comment=None)
     return ap
 
 
@@ -551,6 +698,14 @@ def main(argv: list[str]) -> int:
     args = parser().parse_args(argv)
     meta = None
     try:
+        if args.cmd == "comment":
+            args.comment = " ".join(args.text)
+        if getattr(args, "comment", None) is not None:
+            args.comment = args.comment.strip()
+            if not 1 <= len(args.comment) <= 4000:
+                raise ValueError("comment must contain 1 to 4000 characters after trimming")
+        if args.cmd == "progress" and args.id is None:
+            args.dev = branch_slug(args.root)
         root_path = project_root(args.root)
         root = os.path.realpath(root_path)
         meta = Folder.metadata(root_path, create=args.cmd == "add")
@@ -558,8 +713,10 @@ def main(argv: list[str]) -> int:
             text = meta.read("learned.md") if meta else None
             sys.stdout.write(text or "")
             return 0
-        if args.cmd in ("add", "set", "done", "enqueue", "ack"):
+        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack"):
             if meta is None:  # nothing to change: every ticket is unknown
+                if args.cmd == "progress" and args.id is None:
+                    raise ValueError(f"no doing tickets for dev {args.dev}")
                 log.error("unknown ticket: %s", args.id)
                 return 3
             # One lock for every writer (the lead's CLI and the view, which calls this CLI too).

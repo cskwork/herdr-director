@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,7 @@ def test_add_defaults_and_format(tmp_path):
         "dev": None, "created_at": stamp, "updated_at": stamp, "history": [],
     }]}
     assert text == json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    assert ticket(tmp_path, "list") == "T-1  todo    lead  Réparer\n"
+    assert ticket(tmp_path, "list") == "T-1  todo    lead  Réparer  spent 0m\n"
 
 
 def test_list_show_and_done(tmp_path):
@@ -55,22 +56,22 @@ def test_list_show_and_done(tmp_path):
     detail = "line 1\nline 2"
     assert ticket(tmp_path, "add", title, "--detail", detail, "--status", "doing",
                   "--assignee", "lead", "--dev", "dev-banner") == "T-1\n"
-    row = f"T-1  doing   lead  {title}  (dev: dev-banner)\n"
+    row = f"T-1  doing   lead  {title}  (dev: dev-banner)  spent 0m\n"
     assert ticket(tmp_path, "list") == row
     assert row + detail in ticket(tmp_path, "show", "T-1")
     ticket(tmp_path, "done", "T-1")
     ticket(tmp_path, "done", "T-1")
     assert ticket(tmp_path, "add", "Decide", "--assignee", "user") == "T-2\n"
     tickets = json.loads((tmp_path / FILE).read_text())["tickets"]
-    done, todo = tickets
+    done, todo = [dict(t, spent_min=0) for t in tickets]
     assert done["detail"] == detail and done["status"] == "done"
     assert done["history"] == [{"at": done["updated_at"], "by": "lead", "field": "status",
                                  "from": "doing", "to": "done"}]
     assert json.loads(ticket(tmp_path, "show", "T-1", "--json")) == done
     assert json.loads(ticket(tmp_path, "list", "--json")) == [todo]
-    assert json.loads(ticket(tmp_path, "list", "--json", "--all")) == tickets
-    assert ticket(tmp_path, "list") == "T-2  todo    user  Decide\n"
-    assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ") + "T-2  todo    user  Decide\n"
+    assert json.loads(ticket(tmp_path, "list", "--json", "--all")) == [done, todo]
+    assert ticket(tmp_path, "list") == "T-2  todo    user  Decide  spent 0m\n"
+    assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ") + "T-2  todo    user  Decide  spent 0m\n"
 
 
 def test_backlog_visible_in_all_and_json(tmp_path):
@@ -78,10 +79,10 @@ def test_backlog_visible_in_all_and_json(tmp_path):
     ticket(tmp_path, "add", "Finished", "--status", "done")
     ticket(tmp_path, "add", "First")
     ticket(tmp_path, "set", "T-3", "--priority", "now")
-    assert ticket(tmp_path, "list") == "T-3  NOW  todo    lead  First\n"
-    assert "T-1  backlog  lead  Later" in ticket(tmp_path, "list", "--all").splitlines()
-    assert ticket(tmp_path, "show", "T-1").startswith("T-1  backlog  lead  Later\n")
-    later, done, first = json.loads((tmp_path / FILE).read_text())["tickets"]
+    assert ticket(tmp_path, "list") == "T-3  NOW  todo    lead  First  spent 0m\n"
+    assert "T-1  backlog  lead  Later  spent 0m" in ticket(tmp_path, "list", "--all").splitlines()
+    assert ticket(tmp_path, "show", "T-1").startswith("T-1  backlog  lead  Later  spent 0m\n")
+    later, done, first = [dict(t, spent_min=0) for t in json.loads((tmp_path / FILE).read_text())["tickets"]]
     assert json.loads(ticket(tmp_path, "list", "--json")) == [first, later]
     assert json.loads(ticket(tmp_path, "list", "--all", "--json")) == [first, later, done]
     assert [t["status"] for t in json.loads(ticket(tmp_path, "board", "--done", "0"))["tickets"]] == [
@@ -96,13 +97,13 @@ def test_list_puts_now_first_in_file_order(tmp_path):
     ticket(tmp_path, "set", "T-4", "--priority", "now")
     ticket(tmp_path, "set", "T-2", "--priority", "now")
     assert ticket(tmp_path, "list").splitlines() == [
-        "T-2  NOW  doing   dev   Urgent",
-        "T-4  NOW  todo    lead  Also urgent",
-        "T-1  todo    lead  First",
-        "T-3  todo    lead  Third",
+        "T-2  NOW  doing   dev   Urgent  spent 0m",
+        "T-4  NOW  todo    lead  Also urgent  spent 0m",
+        "T-1  todo    lead  First  spent 0m",
+        "T-3  todo    lead  Third  spent 0m",
     ]
     ticket(tmp_path, "done", "T-2")
-    first, urgent, third, other = json.loads((tmp_path / FILE).read_text())["tickets"]
+    first, urgent, third, other = [dict(t, spent_min=0) for t in json.loads((tmp_path / FILE).read_text())["tickets"]]
     assert "notify_lead" not in other
     assert json.loads(ticket(tmp_path, "list", "--json")) == [other, first, third]
     assert json.loads(ticket(tmp_path, "list", "--json", "--all")) == [urgent, other, first, third]
@@ -128,13 +129,14 @@ def test_priority_history_and_view_fields(tmp_path, pending):
     lines = ticket(tmp_path, "show", "T-1").splitlines()
     assert "created_by: user" in lines and "priority: now" in lines and f"notified_at: {old}" in lines
     ticket(tmp_path, "set", "T-1", "--priority", "now")
+    assert forced.pop("spent_min") == 0
     assert json.loads(path.read_text())["tickets"][0] == forced
     ticket(tmp_path, "set", "T-1", "--priority", "none")
     cleared = json.loads(path.read_text())["tickets"][0]
     assert cleared["priority"] is None and cleared["notify_lead"] == pending
     assert cleared["history"] == forced["history"] + [
         {"at": cleared["updated_at"], "by": "lead", "field": "priority", "from": "now", "to": None}]
-    assert ticket(tmp_path, "list") == "T-1  todo    lead  Request\n"
+    assert ticket(tmp_path, "list") == "T-1  todo    lead  Request  spent 0m\n"
     assert not any(line.startswith("priority:") for line in ticket(tmp_path, "show", "T-1").splitlines())
 
 
@@ -232,7 +234,7 @@ def test_worktree_and_root_share_main_checkout(tmp_path):
     sub.mkdir()
     ticket(tmp_path, "--root", main, "add", "Shared")
     ticket(sub, "set", "T-1", "--assignee", "dev")
-    assert ticket(main, "list") == "T-1  todo    dev   Shared\n"
+    assert ticket(main, "list") == "T-1  todo    dev   Shared  spent 0m\n"
     learned = '# What Claudex learned\n\n- 2026-12-17 · "Shared": lead → dev (set by the user)\n'
     (main / ".claudex/learned.md").write_text(learned)
     assert ticket(tmp_path, "learned", "--root", sub) == learned
@@ -246,6 +248,8 @@ def test_worktree_and_root_share_main_checkout(tmp_path):
     ("set", "T-1", "--dev", "two words"), ("list", "--title", "Bad"), ("show",),
     ("set", "T-1", "--priority", "high"), ("add", "Bad", "--priority", "now"),
     ("set", "T-1", "--paused", "true"), ("add", "Bad", "--paused", "yes"),
+    ("add", "Bad", "--estimate", "0"), ("set", "T-1", "--estimate", "-1"),
+    ("set", "T-1", "--estimate", "1.5"), ("progress", "half"), ("comment", "T-1", "Hi", "--by", "other"),
 ])
 def test_usage_errors(tmp_path, args):
     ticket(tmp_path, *args, exit_code=2)
@@ -338,6 +342,96 @@ def git(*args):
                    check=True, capture_output=True)
 
 
+def test_spent_sums_doing_before_rounding_and_is_never_saved(tmp_path):
+    out = json.loads(ticket(tmp_path, "add", "Job", "--status", "doing", "--estimate", "20", "--json"))
+    assert out["spent_min"] == 0
+    ticket(tmp_path, "set", "T-1", "--status", "blocked", "--comment", "Waiting")
+    ticket(tmp_path, "set", "T-1", "--status", "doing")
+    ticket(tmp_path, "set", "T-1", "--dev", "worker")
+    ticket(tmp_path, "set", "T-1", "--status", "review")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    job = data["tickets"][0]
+    job["created_at"] = "2020-01-01T10:00:00Z"
+    for entry, time in zip(job["history"], ("10:00:40", "11:00:00", "11:10:00", "11:13:25")):
+        entry["at"] = f"2020-01-01T{time}Z"
+    path.write_text(json.dumps(data))
+    out = json.loads(ticket(tmp_path, "set", "T-1", "--detail", "Ready", "--json"))
+    assert out["spent_min"] == 14
+    progress = json.loads(ticket(tmp_path, "progress", "40", "--ticket", "T-1", "--json"))
+    assert progress[0]["spent_min"] == 14
+    assert json.loads(ticket(tmp_path, "show", "T-1", "--json"))["spent_min"] == 14
+    assert json.loads(ticket(tmp_path, "list", "--json"))[0]["spent_min"] == 14
+    board = json.loads(ticket(tmp_path, "board"))["tickets"][0]
+    assert board["spent_min"] == 14 and board["progress"] == 40 and "history" not in board
+    for cmd in (("list",), ("show", "T-1")):
+        assert "est 20m · spent 14m · progress 40%" in ticket(tmp_path, *cmd)
+    ticket(tmp_path, "set", "T-1", "--estimate", "none")
+    saved = json.loads(path.read_text())["tickets"][0]
+    assert "spent_min" not in saved and saved["estimate_min"] is None
+    assert saved["history"][-1] == {"at": saved["updated_at"], "by": "lead", "field": "estimate_min",
+                                    "from": 20, "to": None}
+
+
+def test_stats_uses_only_completed_estimates(tmp_path):
+    assert json.loads(ticket(tmp_path, "stats", "--json")) == {
+        "tickets": [], "summary": {"count": 0, "median_ratio": None, "multiplier": 1}}
+    assert not (tmp_path / ".claudex").exists()
+    ticket(tmp_path, "add", "First", "--estimate", "10", "--status", "doing")
+    ticket(tmp_path, "add", "Second", "--estimate", "none", "--status", "doing")
+    ticket(tmp_path, "set", "T-2", "--estimate", "4")
+    ticket(tmp_path, "add", "Open", "--estimate", "1")
+    ticket(tmp_path, "add", "Dropped", "--estimate", "1", "--status", "canceled", "--comment", "Duplicate")
+    ticket(tmp_path, "add", "No estimate", "--status", "done")
+    ticket(tmp_path, "done", "T-1")
+    ticket(tmp_path, "done", "T-2")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    for job, end in zip(data["tickets"], ("05", "08")):
+        job["created_at"] = "2020-01-01T10:00:00Z"
+        job["history"][-1]["at"] = f"2020-01-01T10:{end}:00Z"
+    path.write_text(json.dumps(data))
+    assert json.loads(ticket(tmp_path, "stats", "--json")) == {
+        "tickets": [{"id": "T-1", "title": "First", "estimate_min": 10, "spent_min": 5, "ratio": 0.5},
+                    {"id": "T-2", "title": "Second", "estimate_min": 4, "spent_min": 8, "ratio": 2}],
+        "summary": {"count": 2, "median_ratio": 1.25, "multiplier": 1.25}}
+    assert "suggested multiplier 1.25" in ticket(tmp_path, "stats")
+
+
+def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path):
+    main, work = tmp_path / "main", tmp_path / "dev"
+    git("init", "-q", main)
+    git("-C", main, "commit", "-qm", "base", "--allow-empty")
+    git("-C", main, "worktree", "add", "-qb", "claudex/fix", work)
+    ticket(main, "progress", "50", exit_code=1)
+    ticket(work, "progress", "50", exit_code=1)
+    assert not (main / FILE).exists()
+    for status, dev in (("doing", "fix"), ("doing", "fix-other"), ("review", "fix"), ("doing", "fix")):
+        ticket(main, "add", "Job", "--dev", dev, "--status", status, "--by", "user")
+    path = main / FILE
+    data = json.loads(path.read_text())
+    start = datetime.now(timezone.utc) - timedelta(minutes=7, seconds=5)
+    data["tickets"][0].update(created_at=start.strftime("%Y-%m-%dT%H:%M:%SZ"), updated_at="2000-01-01T00:00:00Z")
+    path.write_text(json.dumps(data))
+    sub = work / "sub"
+    sub.mkdir()
+    out = json.loads(ticket(sub, "progress", "105", "--json"))
+    assert [t["id"] for t in out] == ["T-1", "T-4"] and out[0]["spent_min"] == 7
+    stamp = out[0]["progress_at"]
+    assert re.fullmatch(STAMP, stamp)
+    for i in (0, 3):
+        data["tickets"][i].update(progress=100, progress_at=stamp)
+    assert json.loads(path.read_text()) == data  # no reordering, history, notifications or persisted spent_min
+    ticket(tmp_path, "progress", "-5", "--ticket", "T-1", "--root", main)
+    assert json.loads(path.read_text())["tickets"][0]["progress"] == 0
+    ticket(main, "progress", "10", "--ticket", "T-9", exit_code=3)
+    for i in (1, 4):
+        ticket(main, "done", f"T-{i}")
+    before = path.read_text()
+    ticket(tmp_path, "progress", "50", "--root", work, exit_code=1)
+    assert path.read_text() == before and not (work / FILE).exists()
+
+
 def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypatch):
     repo, work = tmp_path / "main checkout", tmp_path / "linked"
     git("init", "-q", repo)
@@ -376,13 +470,13 @@ def test_separate_git_dir_and_submodule_use_their_own_checkout(tmp_path):
     git("init", "-q", "--separate-git-dir", main / ".git/modules/other", other)
     ticket(lib, "add", "Lib")
     ticket(other, "add", "Other")
-    assert ticket(lib, "list") == "T-1  todo    lead  Lib\n"
-    assert ticket(other, "list") == "T-1  todo    lead  Other\n"
+    assert ticket(lib, "list") == "T-1  todo    lead  Lib  spent 0m\n"
+    assert ticket(other, "list") == "T-1  todo    lead  Other  spent 0m\n"
     assert (lib / FILE).exists() and (other / FILE).exists()
     assert not (main / ".git/modules/.claudex").exists() and not (main / FILE).exists()
     work = tmp_path / "lib-work"
     git("-C", lib, "worktree", "add", "-q", "--detach", work)
-    assert ticket(work, "list") == "T-1  todo    lead  Lib\n"
+    assert ticket(work, "list") == "T-1  todo    lead  Lib  spent 0m\n"
 
 
 # ---------------------------------------------------------------- the user's notifications and the private queue
@@ -400,6 +494,117 @@ def pending(cwd, queue):
 def ack(cwd, queue, event):
     return json.loads(ticket(cwd, "ack", event["id"], "--kind", event["kind"],
                              "--revision", str(event["revision"]), "--queue", str(queue)))
+
+
+def test_comments_are_trimmed_and_only_the_current_user_action_is_quoted(tmp_path):
+    queue = tmp_path / "q.json"
+    view(tmp_path, queue, "add", "Job", "--comment", "  Start here  ")
+    assert pending(tmp_path, queue)["comment"] == "Start here"
+    view(tmp_path, queue, "set", "T-1", "--comment", "  Why?  ")
+    question = pending(tmp_path, queue)
+    assert question["kind"] == "comment" and question["comment"] == "Why?"
+    ticket(tmp_path, "comment", "T-1", "Because", "it matters")
+    out = json.loads(ticket(tmp_path, "comment", "T-1", "  All good  ", "--by", "dev", "--json"))
+    assert out["changed"] and not out["notify"] and out["spent_min"] == 0
+    assert pending(tmp_path, queue) == question
+    saved = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert saved["history"] == [] and saved["comments"][-1]["at"] == saved["updated_at"]
+    assert [(c["by"], c["text"]) for c in saved["comments"]] == [
+        ("user", "Start here"), ("user", "Why?"), ("lead", "Because it matters"), ("dev", "All good")]
+    assert all(re.fullmatch(STAMP, c["at"]) for c in saved["comments"])
+    text = ticket(tmp_path, "show", "T-1")
+    assert text.index("Start here") < text.index("Why?") < text.index("Because it matters") < text.index("All good")
+    assert "Why?" not in ticket(tmp_path, "list")
+    view(tmp_path, queue, "set", "T-1", "--priority", "now")
+    assert "comment" not in pending(tmp_path, queue)
+    view(tmp_path, queue, "comment", "T-1", "  " + "é" * 4000)
+    assert pending(tmp_path, queue)["comment"] == "é" * 4000
+    before = (tmp_path / FILE).read_text()
+    view(tmp_path, queue, "comment", "T-1", "a" * 4001, exit_code=1)
+    ticket(tmp_path, "set", "T-1", "--comment", "  ", exit_code=1)
+    assert (tmp_path / FILE).read_text() == before
+
+
+@pytest.mark.parametrize("status,kind", [("blocked", "blocked"), ("canceled", "cancel")])
+def test_block_and_cancel_require_a_reason_and_clear_priority_and_pause(tmp_path, status, kind):
+    queue = tmp_path / "q.json"
+    ticket(tmp_path, "add", "Bad", "--status", status, exit_code=1)
+    ticket(tmp_path, "add", "Job", "--status", "doing", "--dev", "worker", "--comment", "Old")
+    ticket(tmp_path, "set", "T-1", "--priority", "now", "--paused", "yes")
+    before = (tmp_path / FILE).read_text()
+    view(tmp_path, queue, "set", "T-1", "--status", status, exit_code=1)
+    view(tmp_path, queue, "set", "T-1", "--status", status, "--comment", "  ", exit_code=1)
+    assert (tmp_path / FILE).read_text() == before and not queue.exists()
+    out = view(tmp_path, queue, "set", "T-1", "--status", status, "--comment", "  Reason  ")
+    assert out["notify"] == {"kind": kind, "revision": 1}
+    event = pending(tmp_path, queue)
+    assert event["kind"] == kind and event["comment"] == "Reason"
+    assert json.loads(queue.read_text())["events"][0]["comment"] == "Reason"
+    saved = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert saved["dev"] == "worker" and saved["priority"] is None and saved["paused_at"] is None
+    assert [e["field"] for e in saved["history"][-3:]] == ["status", "priority", "resumed"]
+    assert saved["comments"][-1] == {"at": saved["history"][-3]["at"], "by": "user", "text": "Reason"}
+    ticket(tmp_path, "set", "T-1", "--priority", "now", exit_code=4)
+    view(tmp_path, queue, "set", "T-1", "--paused", "yes", exit_code=4)
+    assert ack(tmp_path, queue, event)["acked"]
+    if status == "canceled":
+        assert ticket(tmp_path, "list") == "" and ticket(tmp_path, "list", "--json") == "[]\n"
+        assert "canceled" in ticket(tmp_path, "list", "--all")
+        assert json.loads(ticket(tmp_path, "board", "--done", "0"))["omitted_done"] == 1
+        view(tmp_path, queue, "set", "T-1", "--priority", "now", exit_code=4)
+        assert view(tmp_path, queue, "comment", "T-1", "Question")["notify"]["kind"] == "comment"
+        assert view(tmp_path, queue, "set", "T-1", "--status", "todo")["notify"]["kind"] == "reopen"
+    else:
+        assert "blocked" in ticket(tmp_path, "list")
+        assert view(tmp_path, queue, "set", "T-1", "--priority", "now")["notify"]["kind"] == "now"
+        active = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+        assert active["status"] == "todo" and active["priority"] == "now"
+
+
+@pytest.mark.parametrize("target", ["todo", "doing"])
+def test_unblocking_resumes_and_backlog_comments_stay_silent(tmp_path, target):
+    queue = tmp_path / "q.json"
+    view(tmp_path, queue, "add", "Later", "--status", "backlog", "--comment", "Wait")
+    assert not view(tmp_path, queue, "comment", "T-1", "Still waiting")["notify"]
+    assert pending(tmp_path, queue) is None
+    view(tmp_path, queue, "set", "T-1", "--status", "blocked", "--comment", "Need access")
+    blocked = pending(tmp_path, queue)
+    view(tmp_path, queue, "set", "T-1", "--status", target, "--comment", "Granted")
+    assert not ack(tmp_path, queue, blocked)["acked"]
+    event = pending(tmp_path, queue)
+    assert event["kind"] == "resume" and event["comment"] == "Granted"
+    ticket(tmp_path, "set", "T-1", "--status", "blocked", "--comment", "Still missing")
+    assert pending(tmp_path, queue) is None
+
+
+@pytest.mark.parametrize("status", ["blocked", "canceled"])
+def test_lead_reactivation_suppresses_stale_user_event(tmp_path, status):
+    queue = tmp_path / "q.json"
+    view(tmp_path, queue, "add", "Job", "--status", status, "--comment", "Reason")
+    assert pending(tmp_path, queue)["comment"] == "Reason"
+    ticket(tmp_path, "set", "T-1", "--status", "todo")
+    assert pending(tmp_path, queue) is None
+
+
+def test_queue_priority_including_comments_and_status_reasons(tmp_path):
+    queue = tmp_path / "q.json"
+    actions = [
+        ("new", "todo", ()), ("comment", "done", ()), ("reopen", "done", ("--status", "todo")),
+        ("resume", "blocked", ("--status", "doing")), ("close", "doing", ("--status", "done")),
+        ("blocked", "todo", ("--status", "blocked")), ("pause", "todo", ("--paused", "yes")),
+        ("cancel", "doing", ("--status", "canceled")), ("now", "todo", ("--priority", "now")),
+    ]
+    for i, (kind, initial, args) in enumerate(actions, 1):
+        if kind == "new":
+            view(tmp_path, queue, "add", "Job", "--comment", kind)
+        else:
+            ticket(tmp_path, "add", "Job", "--status", initial, "--comment", "Initial")
+            view(tmp_path, queue, "set", f"T-{i}", *args, "--comment", kind)
+    for kind, _, _ in reversed(actions):
+        event = pending(tmp_path, queue)
+        assert event["kind"] == event["comment"] == kind
+        assert ack(tmp_path, queue, event)["acked"]
+    assert pending(tmp_path, queue) is None
 
 
 def test_backlog_add_is_silent_until_promoted(tmp_path):
@@ -473,7 +678,7 @@ def test_view_add_is_delivered_once(tmp_path):
     project.mkdir()
     out = view(project, queue, "add", "  Fix it  ", "--assignee", "dev")
     assert out == {"id": "T-1", "root": str(project), "changed": True,
-                   "notify": {"kind": "new", "revision": 1}, "queued": True, "dev": None}
+                   "notify": {"kind": "new", "revision": 1}, "queued": True, "dev": None, "spent_min": 0}
     saved = json.loads((project / FILE).read_text())["tickets"][0]
     assert saved["title"] == "Fix it" and saved["created_by"] == "user"
     assert saved["notify_lead"] == "new" and saved["notify_rev"] == 1
@@ -539,15 +744,17 @@ def test_pause_is_queued_with_what_really_happened(tmp_path):
     project, queue = tmp_path / "p", tmp_path / "q.json"
     project.mkdir()
     ticket(project, "add", "Job", "--status", "doing", "--assignee", "dev", "--dev", "worker")
-    out = json.loads(ticket(project, "set", "T-1", "--paused", "yes", "--by", "user", "--json"))
+    out = json.loads(ticket(project, "set", "T-1", "--paused", "yes", "--by", "user", "--comment", "Wait", "--json"))
     assert out["notify"] == {"kind": "pause", "revision": 1} and out["queued"] is False
     assert out["dev"] == "worker"
     assert pending(project, queue) is None
     ticket(project, "enqueue", "T-1", "--kind", "pause", "--revision", "2", "--outcome", "interrupted",
            "--queue", str(queue), exit_code=4)
     ticket(project, "enqueue", "T-1", "--kind", "pause", "--revision", "1", "--outcome", "not-working",
-           "--queue", str(queue))
+           "--queue", str(queue), "--comment", "Wait")
     assert pending(project, queue)["outcome"] == "not-working"
+    assert pending(project, queue)["comment"] == "Wait"
+    assert len(json.loads((project / FILE).read_text())["tickets"][0]["comments"]) == 1
     view(project, queue, "set", "T-1", "--paused", "no")
     assert pending(project, queue)["kind"] == "resume"
     assert len(json.loads(queue.read_text())["events"]) == 1
