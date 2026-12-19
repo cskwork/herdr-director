@@ -97,9 +97,10 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 - **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
   above the lead's own terminal. This is where you type.
 - **Devs**, in the middle: a header listing every agent allowed for new devs (the default ringed, missing ones
-  dimmed) with live counts and each Claude Code or Codex account's usage. Hover a badge for its stats: devs
-  running on it, account, model and effort, 5h and weekly usage with reset times, and a plain verdict
-  (**Plenty left**, **On track**, **Getting high**, **Burning fast**, **Nearly out**, judged by your pace in the window). Then one live card per dev,
+  dimmed) with live counts and each Claude Code, Codex or Antigravity account's usage. Hover a badge for its
+  stats: devs running on it, account, model and effort, usage per window (5h, day, week) with reset times, and a
+  plain verdict judged by your pace in the window (**Plenty left**, **On track**, **Getting high**,
+  **Burning fast**, **Nearly out**). Then one live card per dev,
   newest first, with its number, task, state and usage.
   **Needs lead** means the dev is waiting for an answer. Finished devs stay as **in review** cards until
   their branch is merged.
@@ -150,8 +151,9 @@ Claudex types your ticket actions into the lead terminal once the lead is idle, 
 Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.
 
 - **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
-- **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code and Codex
-  have **full support** (model, effort, permissions, account). Other agents Herdr knows have **basic support**
+- **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
+  Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
+  account and shows its weekly limit). Other agents Herdr knows, Gemini CLI included, have **basic support**
   (mode and an optional command).
 - **Auto-approve** lets an agent act without asking. **Ask first** keeps the tool's own approval prompts.
   The lead answers the devs' prompts within the scope of their task.

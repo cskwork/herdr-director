@@ -37,7 +37,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    - line 2: a 7px state dot, the model name, `effort: high` (Claude) or `reasoning: high` (Codex) pill, the
      access pill (`Bypass permissions`, `Full access`… with an `ansi1` border when nothing is asked), a 46×6px
      context meter (`ansi2` up to 60%, `ansi3` to 85%, `ansi1` above) with its percent, the session cost
-     (`$1.60`, Claude only), usage bars `5h` and `week` (Claude) or `week` (Codex): 38×7px tracks showing what is
+     (`$1.60`, Claude only), usage bars `5h` and `week` (Claude) or `week` (Codex; Antigravity, which can add `day`): 38×7px tracks showing what is
      left, then the token total (Codex) or a `skill: <name>` pill (Claude). Narrow banners prioritize usage
      and show percentages used instead of bars. Limits stay dim below 70% usage and turn orange to red above.
 3. **Devs column** (right half, balanced with the lead in terminal columns). The `🧑‍💻 Dev Team` header
@@ -45,8 +45,8 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    (Settings → Devs), the default first with a ring, then Settings order. A badge counts the devs running
    on it (`Codex 2`); an agent that is not installed is dimmed; a dev still running on an agent removed
    from the list keeps its badge. The count highlights waiting devs first, then working devs. Hover for
-   both counts. Each full engine (Claude Code, Codex) shows its account's last known usage beside its
-   badge (`5h` and `week` for Claude, `week` for Codex) and its account pill from 320px. As the header
+   both counts. Each full engine (Claude Code, Codex, Antigravity) shows its account's last known usage beside its
+   badge (`5h` and `week` for Claude, `week` for Codex, `day` and `week` for Antigravity) and its account pill from 320px. As the header
    narrows, account pills go first, then bars become percentages, then `5h` limits, then the other
    engines' limits, then all of them. Hovering a badge shows its stats, from data already polled (no process
    per hover): name and default or allowed status, the devs running on it (`Running now: 2 devs (Dev #3,
@@ -136,7 +136,7 @@ header shows the installed version and highlights the active tab in the accent c
 releases newest first. Expand **Older releases** for versions before the installed one.
 
 At 1040px wide or more, **Lead** and **Devs** sit side by side. In narrower dialogs Devs comes first.
-The lead can use Claude Code or Codex. Opening Settings refreshes `agents.json` from Herdr's local
+The lead can use Claude Code or Codex (not Antigravity). Opening Settings refreshes `agents.json` from Herdr's local
 `knownAgents()`. Both roles offer **Auto-approve** and **Ask first**. Hover for the engine's own terms.
 
 In **Devs**, click an agent's name for its project settings. The list scrolls independently on the left
@@ -151,6 +151,11 @@ of allowed agents and copies the original default's settings to its entry in `de
   When a saved account is restricted, a note names it and explains the fallback.
   Expand **Multiple account devs** below Account to read the warning. Tick **I have read and understood**
   before enabling the switch.
+- **Antigravity** (`agy`, devs only) is a full agent too. Its Model choices are the labels of `agy models`
+  (loaded in the background: **Loading agy models…**, then **Models from agy models (refreshed daily).**), Effort
+  adds `none`, and hovering **Auto-approve** / **Ask first** shows **Skip permissions** / **Agent mode**. Account is
+  a read-only line, the signed-in account and **· one account**, plus a **Sign-in** line (e.g. **Signed in with
+  Google**) when Claudex can verify it. No Multiple account devs section. It cannot lead.
 - **Basic support** offers Mode and an optional Command. An empty field uses the configured or catalog
   command. The hint shows which flags **Auto-approve** (`yolo`) adds or when to supply your own. **Ask first**
   (`safe`) adds no flags. A basic default disables **⇄ Swap**.
@@ -239,7 +244,8 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - **Files it reads and writes**: `<appHome>/data/claudex/` (`config.json`, `state.json`, `install.json`,
   `restart.json`, `ticket-queue.json`), the project's `.claudex/` (`tickets.json`, `learned.md`, `runs/`,
   `worktrees/`), project files through the editor, and `~/.claude*` / `~/.codex*` (session status, usage,
-  account email; tokens are never read out).
+  account email; tokens are never read out), `~/.gemini/antigravity-cli/` (read only: `settings.json`'s model and
+  its logs' sign-in line), and caches `agy models` / `agy usage` in `~/.cache/claudex/`.
 - **Art**: `claudex.svg` (bar, loader, Settings, New tab icon), `gear.svg` (the spinning skill gear).
 - **Keys**: the section `"mod:claudex": {"ctrl-s": "claudex.save", "ctrl-f": "claudex.find", "ctrl-g":
   "claudex.goto", "f3": "claudex.find-next", "shift-f3": "claudex.find-prev"}`.
@@ -248,8 +254,9 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 
 - **Tell the person before adding it**: it runs programs (`exec`, `hc`: Python tools, Git, the agents, typing
   into terminals), reads and writes files outside its folder (the project, `~/.claude*`, `~/.codex*`,
-  `data/claudex/`), and starts agents with no approvals and no sandbox by default (Settings can switch each role
-  to the engine's default approvals). It makes no network request of its own (the agents do).
+  `data/claudex/`; it only reads `~/.gemini/antigravity-cli/`), and starts agents with no approvals and no sandbox
+  by default (Settings can switch each role to the engine's default approvals). It makes no network request of its
+  own (the agents do; for Antigravity it runs `agy models` and `agy usage`, which ask Google's servers).
 - **Copying `mods/claudex/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
   clone of the repository: it installs the Claude Code skill (`~/.claude/skills/claudex/`), the **New tab >
   Claudex** entry in `programs.json`, the `mod:claudex` keys in `keys.json`, and optional copies of the tools in

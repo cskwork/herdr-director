@@ -1288,7 +1288,7 @@ def agy_models(refresh: bool = False, cached_only: bool = False) -> list[dict]:
 
 
 def _agy_effort_of(label: str | None) -> str | None:
-    """'Gemini Helium (High)' → 'high': Antigravity names a model with its reasoning level."""
+    """'Gemini X (High)' → 'high': Antigravity names a model with its reasoning level."""
     match = re.search(r"\(([A-Za-z]+)\)\s*$", label or "")
     effort = match[1].lower() if match else None
     return effort if effort in AGY_EFFORTS else None
