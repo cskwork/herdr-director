@@ -2060,9 +2060,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     run("tab.new", { space: space.id, mod: MOD, name: BOARD_TITLE,
       props: { space: space.id, folder: this.folder(), part: "board" } });
   }
-  visibleBoard() {
+  visibleBoard(space = this.space()) {
     if (window()?.visible === false) return;
-    const space = this.space();
     if (!space?.active) return;
     const tab = space.tabs.find(t => t.active);
     return tab && panes().find(p => p.tab === tab.id && isBoard(p, tab) && (!tab.zoomed || p.zoomed));
@@ -2072,10 +2071,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   syncBoard(cx, mount = false) {
     if (this.closed) return;
-    const pane = mount ? boardIn(this.space()) : this.visibleBoard();
+    const space = this.space();
+    const pane = mount ? boardIn(space) : this.visibleBoard(space);
     if (!mount && !pane) return;
     const data = live.get(this.spaceId);
     if (data?.openingBoard && pane) data.openingBoard = null;
+    const tab = pane && space.tabs.find(t => t.id === pane.tab);
+    if (tab?.name === "Board") run("tab.rename", { id: tab.id, name: BOARD_TITLE });
     if (pane && pane.name !== BOARD_TITLE) run("pane.rename", { pane: pane.pane, name: BOARD_TITLE });
     if (this.boardNeedsProject()) {
       if (this.loadingBoard || (this.boardError && Date.now() < this.retryBoardAt)) return;

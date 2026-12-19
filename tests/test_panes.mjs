@@ -971,6 +971,7 @@ function publishBoard(h) {
   h.panes.push(pane);
   h.run = (cmd, args) => {
     if (cmd === "pane.rename" && args.pane === pane.pane) pane.name = args.name;
+    if (cmd === "tab.rename" && args.id === tab.id) tab.name = args.name;
   };
   return { tab, pane };
 }
@@ -1025,6 +1026,23 @@ test("Board selects a legacy tab both before and after the pane has been named",
     view.openBoard();
     assert.equal(h.calls.at(-1)[0], "tab.select");
     assert.equal(h.calls.at(-1)[1].id, tab.id);
+  }
+});
+
+test("Board migrates only its exact legacy tab title and leaves custom titles alone", async () => {
+  for (const title of ["Board", "Board notes", "Claudex Board"]) {
+    const h = host();
+    const { tab, pane } = publishBoard(h);
+    tab.name = title;
+    pane.name = "Claudex board";
+    h.spaces[0].tabs.push({ id: "unrelated", name: "Board" });
+    h.git = () => noGit;
+    h.init({ ...space, part: "board" });
+    await h.drain();
+    h.tick(500);
+    const renamed = h.calls.filter(([cmd]) => cmd === "tab.rename").map(([, args]) => [args.id, args.name]);
+    assert.deepEqual(renamed, title === "Board" ? [[tab.id, "Claudex Board"]] : []);
+    assert.equal(tab.name, title === "Board" ? "Claudex Board" : title);
   }
 });
 
