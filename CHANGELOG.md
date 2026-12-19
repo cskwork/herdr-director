@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.3] - 2026-12-19
+
+- feat: check and apply Claudex updates and list release notes (2e076a3)
+
 ## [0.1.2] - 2026-12-19
 
 - Follow the verified lead's Git project and require consent outside Git (dcebfbc)
