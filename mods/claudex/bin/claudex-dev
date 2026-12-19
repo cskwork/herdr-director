@@ -48,7 +48,7 @@ $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
             full engines. Without dev.engines this also permits both full engines.
             Switching engines then uses the engine's default account unless --account is given.
     base    $CLAUDEX_CODEX / $CLAUDEX_CLAUDE > config projects[<root>].<engine> > longest rules[].prefix .<engine>
-            > config .<engine> > config engines.<key>.command > agents.json run > "codex" / "claude"
+            > config .<engine> > bare CLI (full) or config engines.<key>.command > agents.json run (basic)
 <root> is the repository's main checkout (also from a worktree).
 `hc run` has no shell: leading `VAR=value` words of a base command become `env VAR=value` ($VAR and ~ expanded).
 An account is applied as CLAUDE_CONFIG_DIR (claude) or CODEX_HOME (codex) in front of the base command, and wins
@@ -210,6 +210,10 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
         if (not key or key == "claudex" or not isinstance(run, list) or not run or not _text(run[0])
                 or not all(isinstance(arg, str) and "\0" not in arg for arg in run)):
             continue
+        if key in FULL_ENGINES:
+            run = [key]  # Herdr's launcher must never change how Claudex applies mode flags.
+        elif _launches_full_engine(run):
+            continue
         installed = item.get("installed")
         engines[key] = Engine(_text(item.get("name")) or FULL_ENGINES.get(key, key), run,
                               installed if isinstance(installed, bool) else None)
@@ -239,8 +243,9 @@ def _command_override(engine: str, root: str, cfg: dict) -> str:
              and (root == p or root.startswith(p.rstrip("/") + "/"))]
     if rules:
         return max(rules, key=lambda r: len(r[0]))[1]
-    if _text(cfg.get(engine)):
-        return cfg[engine]
+    top = _text(cfg.get(engine))
+    if top or engine in FULL_ENGINES:
+        return top
     custom = cfg.get("engines")
     item = custom.get(engine) if isinstance(custom, dict) else None
     return _text(item.get("command")) if isinstance(item, dict) else ""
@@ -382,11 +387,10 @@ def resolve_spec(root: str, engine: str = "", model: str | None = None, effort: 
     )
 
 
-def _program_index(argv: list[str]) -> int:
+def _program_index(argv: list[str], i: int = 0) -> int:
     """Index of the executable past a leading `env` and its options and VAR=value words."""
-    i = 0
-    if argv and Path(argv[0]).name == "env":
-        i = 1
+    if i < len(argv) and Path(argv[i]).name == "env":
+        i += 1
         while i < len(argv) and (argv[i].startswith("-") or ASSIGN.match(argv[i])):
             i += 2 if argv[i] in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P") else 1
     else:
@@ -398,6 +402,43 @@ def _program_index(argv: list[str]) -> int:
 def _program(argv: list[str]) -> str:
     i = _program_index(argv)
     return Path(argv[i]).name if i < len(argv) else ""
+
+
+def _launches_full_engine(argv: list[str]) -> bool:
+    """Follow known launchers in command position only, as in main.js engineOffset."""
+    i = 0
+    while i < len(argv):
+        start = _program_index(argv, i)
+        if start != i:
+            i = start
+            continue
+        program = Path(argv[i]).name
+        i += 1
+        if program in FULL_ENGINES:
+            return True
+        if program == "mise":
+            if i < len(argv) and argv[i] in ("exec", "x"):
+                try:
+                    i = argv.index("--", i + 1) + 1
+                except ValueError:
+                    return False
+            elif i < len(argv) and argv[i] == "--":
+                i += 1
+        elif program in ("npx", "bunx"):
+            while i < len(argv) and argv[i] in ("-y", "--yes", "--bun"):
+                i += 1
+            if i < len(argv) and argv[i] == "--":
+                i += 1
+            if i < len(argv):
+                package = argv[i]
+                if package.startswith("@"):
+                    return any(package == name or package.startswith(name + "@")
+                               for name in ("@anthropic-ai/claude-code", "@openai/codex"))
+                if package.partition("@")[0] in FULL_ENGINES:
+                    return True
+        else:
+            return False
+    return False
 
 
 def with_account(argv: list[str], engine: str, account: str) -> list[str]:

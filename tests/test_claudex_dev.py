@@ -106,6 +106,7 @@ def settings(tmp_path, monkeypatch):
 def test_base_command_precedence(settings, monkeypatch, engine):
     """Env, then project, then the longest rule, then the top-level value, then the bare CLI."""
     root, tmp = settings.root, settings.tmp
+    settings.write(agents=[{"key": engine, "run": ["mise", engine]}])
     assert cd.base_command(engine, root) == [engine]
     settings.write(config={
         engine: f"{engine} --global",
@@ -179,6 +180,51 @@ def test_catalog_fallback(settings, data):
     assert {r["key"] for r in rows} == {"claude", "codex"}
     assert all(r["allowed"] and r["support"] == "full" for r in rows)
     assert [r["key"] for r in rows if r["default"]] == ["codex"]
+
+
+@pytest.mark.parametrize("engine,flag", [("claude", cd.CLAUDE_YOLO), ("codex", cd.CODEX_YOLO)])
+def test_catalog_full_engine_keeps_builtin_command(settings, monkeypatch, engine, flag):
+    monkeypatch.setattr(cd.shutil, "which", lambda *a, **kw: "/bin/tool")
+    settings.write(agents=[{"key": engine, "name": "Work", "run": ["mise", engine], "installed": False}])
+    row = next(r for r in cd.list_engines(settings.root) if r["key"] == engine)
+    assert row["name"] == "Work" and row["installed"] is False
+    assert row["support"] == "full" and row["command"] == [engine]
+    assert flag in cd.build_argv(cd.resolve_spec(settings.root, engine))
+    settings.write(config={"engines": {engine: {"command": "alternate"}}})
+    assert cd.base_command(engine, settings.root) == [engine]
+
+
+@pytest.mark.parametrize("run", [
+    ["claude"], ["/opt/bin/codex", "--no-daemon"],
+    ["env", "CLAUDE_CONFIG_DIR=/Users/x/.claude-perso", "mise", "claude"],
+    ["CODEX_HOME=/tmp/work", "mise", "--", "codex"],
+    ["/usr/bin/env", "-u", "CODEX_HOME", "/bin/mise", "x", "node", "--", "codex"],
+    ["mise", "exec", "node", "--", "npx", "--yes", "@anthropic-ai/claude-code@latest"],
+    ["bunx", "--bun", "@openai/codex"], ["npx", "-y", "codex@1"], ["npx", "--", "claude"],
+])
+def test_catalog_skips_full_engine_aliases(settings, run):
+    settings.write(agents=[{"key": "personal", "run": run}],
+                   state={"projects": {settings.root: {"dev": {"engines": ["personal"]}}}})
+    assert "personal" not in cd.engine_catalog({})
+    with pytest.raises(cd.EngineMismatch):
+        cd.resolve_spec(settings.root, "personal")
+
+
+def test_catalog_only_filters_the_launched_program(settings):
+    commands = {"opaque": ["wrapper", "claude"], "tool": ["mise", "x", "codex", "--", "gemini"],
+                "other": ["npx", "@other/codex"], "similar": ["bunx", "@openai/codex-helper"]}
+    settings.write(agents=[{"key": key, "run": run} for key, run in commands.items()])
+    catalog = cd.engine_catalog({})
+    for key, run in commands.items():
+        assert catalog[key].run == run
+
+
+@pytest.mark.parametrize("engine", ["claude", "codex"])
+def test_explicit_alias_stays_basic(settings, engine):
+    settings.write(agents=[{"key": "personal", "run": ["mise", engine]}],
+                   config={"engines": {"personal": {"command": engine}}, "roles": {"dev": "personal"}})
+    spec = cd.resolve_spec(settings.root)
+    assert spec.engine == "personal" and cd.build_argv(spec) == [engine]
 
 
 def test_engines_json_and_text(settings, started, capsys):

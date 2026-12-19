@@ -26,6 +26,16 @@ The mod writes `agents.json` from Herdr's local `knownAgents()`. The CLI only re
 Skip `claudex` itself and entries without a usable command. A missing or invalid catalog leaves just
 `claude` and `codex` before applying config. Those two keys are always known.
 
+For `claude` and `codex`, use only the display name and `installed` from Herdr. Ignore their `run`,
+even when it includes a launcher such as `mise`. Resolve the command from `$CLAUDEX_CLAUDE` or
+`$CLAUDEX_CODEX`, then the project, the longest matching rule, the top-level key, and finally
+the bare `claude` or `codex` command.
+
+Skip other catalog keys that launch Claude or Codex directly or through `env`, leading `VAR=value`
+words, `mise`, `mise exec|x … --`, `npx` or `bunx`. Use Accounts for alternate profiles. This filter
+applies only to Herdr's catalog. An explicit custom key in `config.json` under `engines` can still
+launch Claude or Codex, but it gets basic support and no Claudex flags.
+
 `config.json` (hand-written, optional): defaults.
 
 ```json
@@ -50,10 +60,10 @@ with Codex 0.178), hence off by default.
 
 - `roles` sets the defaults until Settings saves them. The lead must use `claude` or `codex`.
   The dev can use any known key.
-- `engines.<key>` adds a dev engine or overrides its name or command. Supply a command for a new key.
-  Dev command precedence is `$CLAUDEX_CODEX` or `$CLAUDEX_CLAUDE` when applicable, then
-  `projects[<root>].<key>`, the longest matching `rules[].prefix` with that key, the top-level
-  `<key>`, `engines.<key>.command`, Herdr's `run`, then the built-in CLI. Command strings use
+- `engines.<key>` adds a basic dev engine or overrides a display name or basic engine command.
+  Supply a command for a new key. Basic engines use `projects[<root>].<key>`, then the longest
+  matching `rules[].prefix` with that key, the top-level `<key>`, `engines.<key>.command`, then
+  Herdr's `run`. Command strings use
   shell word splitting (`shlex`) and the same leading environment assignment expansion as Claude and Codex.
 - `models`: per-engine lists of the model names Settings offers as choices (after `default`, the engine's own
   default model). Each key is optional and must be an array of strings; when absent, Claude offers `opus`,
@@ -203,8 +213,8 @@ need one reinstall to record the path. Commands print one JSON object on success
 `claudex-dev engines` lists all known engines for the calling project. With `--json` it returns an array
 of objects like `{"key":"gemini","name":"Gemini","installed":true,"allowed":true,"default":false,"support":"basic","command":["gemini","--yolo"]}`.
 `command` is the resolved base argv with the same redaction as a dry run. `allowed` describes project
-permission independently of installation. Use Herdr's installation result for its command and check
-the executable locally for config commands and built-in fallbacks. An unavailable basic engine can
+permission independently of installation. Use Herdr's installation result for catalog commands and
+the bare full engines when available. Check other commands locally. An unavailable basic engine can
 still be previewed, but starting a new session on it exits 2.
 
 Use `--engine <key>` with `start` or `run`. A `start --dry-run` without `--cwd` previews the current directory.
