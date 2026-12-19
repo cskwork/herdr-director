@@ -56,14 +56,14 @@ write_claude_snapshot() { # what claudex-statusline would save for this terminal
   [[ -n ${HC_TERMINAL_ID:-} ]] || return 0
   mkdir -p "$dir" && chmod 700 "$sandbox/cache/claudex" "$dir"
   t=$(now)
-  local ctx=34 five=41 week=63 cost=3.42 model=claude-opus-5-5 label="Opus 5.5" effort=high
-  if [[ -n $state ]]; then ctx=12 five=41 week=63 cost=0.87 model=claude-sonnet-5-5 label="Sonnet 5.5" effort=medium; fi
+  local ctx=34 five=41 week=38 cost=3.42 model=claude-opus-5-5 label="Opus 5.5" effort=high
+  if [[ -n $state ]]; then ctx=12 five=41 week=38 cost=0.87 model=claude-sonnet-5-5 label="Sonnet 5.5" effort=medium; fi
   printf '{"session_id":"sandbox-%s","model":{"id":"%s","display_name":"%s"},"effort":{"level":"%s"},' \
     "$HC_TERMINAL_ID" "$model" "$label" "$effort" > "$dir/.$HC_TERMINAL_ID.tmp"
   printf '"context_window":{"used_percentage":%s,"context_window_size":1000000},"cost":{"total_cost_usd":%s},' \
     "$ctx" "$cost" >> "$dir/.$HC_TERMINAL_ID.tmp"
   printf '"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}},"saved_at":%s}\n' \
-    "$five" $((t + 7380)) "$week" $((t + 259200)) "$t" >> "$dir/.$HC_TERMINAL_ID.tmp"
+    "$five" $((t + 7380)) "$week" $((t + 172800)) "$t" >> "$dir/.$HC_TERMINAL_ID.tmp"
   mv -f "$dir/.$HC_TERMINAL_ID.tmp" "$dir/$HC_TERMINAL_ID.json"
 }
 
@@ -79,8 +79,8 @@ write_codex_rollout() { # a rollout in the sandbox CODEX_HOME, matched by cwd
       "$(iso "$t")" "${HC_TERMINAL_ID:-x}" "$PWD" "$(iso "$t")"
     printf '{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"high","approval_policy":"never","sandbox_policy":{"type":"danger-full-access"}}}\n'
     printf '{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":61000},"total_token_usage":{"input_tokens":184000,"cached_input_tokens":120000,"output_tokens":9300,"total_tokens":193300},"model_context_window":272000},'
-    printf '"rate_limits":{"primary":{"used_percent":22,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":71,"window_minutes":10080,"resets_at":%s}}}}\n' \
-      $((t + 9000)) $((t + 400000))
+    printf '"rate_limits":{"primary":{"used_percent":22,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":52,"window_minutes":10080,"resets_at":%s}}}}\n' \
+      $((t + 9000)) $((t + 216000))
   } > "$file"
 }
 
@@ -95,11 +95,11 @@ lead_demo() { # a lead dispatching tickets to devs, in Claude Code's layout (lin
   printf '%s> Ship the auth refactor and the search index today, and get %s\n' "$U" "$R"
   printf '%s  the docs examples fixed. Check the billing export too.     %s\n\n' "$U" "$R"
   printf '● Three tickets, three devs, one worktree each:\n\n'
-  printf '%s %sBash%s(claudex-dev start auth-refactor --ticket T-6)\n' "$tool" "$B" "$R"
+  printf '%s %sBash%s(claudex-dev run auth-refactor --engine claude)\n' "$tool" "$B" "$R"
   printf '  ⎿  Dev #1 · Claude Code · Sonnet 5.5\n'
-  printf '%s %sBash%s(claudex-dev start search-index --ticket T-7)\n' "$tool" "$B" "$R"
+  printf '%s %sBash%s(claudex-dev run search-index --engine codex)\n' "$tool" "$B" "$R"
   printf '  ⎿  Dev #2 · Codex · reasoning high\n'
-  printf '%s %sBash%s(claudex-dev start docs-sweep --engine agy --ticket T-8)\n' "$tool" "$B" "$R"
+  printf '%s %sBash%s(claudex-dev run docs-sweep --engine agy)\n' "$tool" "$B" "$R"
   printf '  ⎿  Dev #3 · Antigravity · Gemini Helium (High)\n\n'
   printf '● Dev #4 finished %sT-11 Export invoices as CSV%s. I read the\n' "$B" "$R"
   printf '  diff and reran the checks: %snpm test%s, 48 passed.\n\n' "$C" "$R"
