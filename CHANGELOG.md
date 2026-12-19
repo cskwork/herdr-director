@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.5] - 2026-12-19
+
+- Show available Claudex updates in the bar and add a Changelog tab to Settings (0fd1978)
+- ci: release main pushes with GitHub Actions (572b429)
+
 ## [0.1.4] - 2026-12-19
 
 - Keep usage limits visible in narrow lead and dev banners (ff45070)
