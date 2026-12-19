@@ -68,7 +68,9 @@ function host() {
   const labels = h.labels = [], clicks = h.clicks = {}, tips = h.tips = {};
   function element(id) {
     const el = new Proxy({}, { get: (_, method) => (...args) => {
-      if (["checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h", "max_w", "border_color", "bg", "on_open_change", "on_size_change"].includes(method)) (controls[id] ??= {})[method] = args[0];
+      if (["checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h", "max_w", "border_color", "bg",
+        "on_open_change", "on_size_change", "h", "min_w", "hover"].includes(method)) (controls[id] ??= {})[method] = args[0];
+      if (["border_1", "flex_none", "truncate"].includes(method)) (controls[id] ??= {})[method] = true;
       if (method === "id") id = args[0];
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
@@ -1134,38 +1136,76 @@ test("Board renders the linked checkout's live devs, polls only while visible an
   assert.equal(board.board.form, null);
 });
 
-test("the bar keeps roles behind More, cancels Swap on dismissal and offers Layout", async () => {
+test("the bar keeps Swap, Board and Files visible and groups Settings and Layout under More", async () => {
   const h = host();
   h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
   h.files["/app/data/claudex/install.json"] = JSON.stringify({ version: "1.2.3", commit: "abcdef0", dirty: true });
   const { view } = await h.main();
+  view.reviewState().count = 12;
   const render = () => {
     h.labels.length = 0;
-    view.renderBar({ accent: "blue", selected: "filled" });
+    view.renderBar({ accent: "blue", selected: "filled", ansi3: "yellow", border: "gray", hover: "highlight" });
     return h.labels;
   };
-  assert.deepEqual(render(), ["Claudex", "project", "Settings", "Files", "⋯", "Board", "…"]);
+  const bar = ["Claudex", "v1.2.3", "project", "⇄ Swap", "Board", "12", "Files", "⋯"];
+  assert.deepEqual(render(), bar);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
+  assert.match(h.tips["claudex-swap"], /Claude leads · Codex devs/);
+  assert.equal(h.tips["claudex-more"], "Settings and Layout");
+  for (const id of ["swap", "board", "files", "more"]) {
+    const button = h.controls["claudex-" + id];
+    assert.equal(button.flex_none, true);
+    assert.equal(button.h, 24);
+    assert.equal(button.border_1, true);
+    assert.equal(button.hover({ bg: color => color }), "highlight");
+  }
+  assert.equal(h.controls["claudex-more"].border_color, "gray");
   assert.equal(h.controls["claudex-files"].bg, "filled");
   const open = value => h.controls["claudex-actions"].on_open_change(value, h.cx);
-  open(true);
-  assert.ok(render().includes("⇄ Swap"));
-  assert.match(h.tips["claudex-swap"], /Claude leads · Codex devs/);
   h.clicks["claudex-swap"]({}, h.cx);
   assert.ok(render().includes("Click again: swap"));
-  open(false);
-  assert.ok(!render().includes("Layout"));
+  assert.equal(h.controls["claudex-swap"].border_color, "yellow");
   open(true);
-  assert.ok(render().includes("⇄ Swap"));
+  assert.deepEqual(render(), [...bar, "Settings", "Layout"]);
+  open(false);
+  assert.deepEqual(render(), bar);
   h.clicks["claudex-swap"]({}, h.cx);
   h.now += 4000;
   h.timers.filter(t => t.ms === 4000).at(-1).fn(h.cx);
-  assert.ok(render().includes("⇄ Swap"));
+  assert.deepEqual(render(), bar);
+  open(true);
+  render();
+  h.clicks["claudex-settings"]({}, h.cx);
+  assert.equal(h.overlay.props.part, "settings");
+  assert.deepEqual(render(), bar);
   let repaired;
   view.ensure = force => { repaired = force; };
+  open(true);
+  render();
   h.clicks["claudex-layout"]({}, h.cx);
   assert.equal(repaired, true);
-  assert.ok(!render().includes("Layout"));
+  assert.deepEqual(render(), bar);
+  h.clicks["claudex-files"]({}, h.cx);
+  delete h.controls["claudex-files"];
+  assert.deepEqual(render(), bar);
+  assert.equal(h.controls["claudex-files"].bg, undefined);
+  assert.equal(h.controls["claudex-files"].border_color, "gray");
+});
+
+test("a long bar notice can shrink to zero and keeps its full tooltip beside Start lead", async () => {
+  const h = host();
+  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  const { view, pane } = await h.main();
+  pane.program = shell;
+  const notice = view.notice = "Long notice ".repeat(100);
+  view.renderBar({}, h.cx);
+  assert.deepEqual(h.labels.slice(-7), [notice, "Start lead", "⇄ Swap", "Board", "…", "Files", "⋯"]);
+  assert.equal(h.controls["claudex-notice"].min_w, 0);
+  assert.equal(h.controls["claudex-notice"].truncate, true);
+  assert.equal(h.tips["claudex-notice"], notice);
+  assert.equal(h.controls["claudex-start"].flex_none, true);
+  h.clicks["claudex-notice"]({}, h.cx);
+  assert.equal(view.notice, null);
 });
 
 async function updateHost() {
@@ -1201,6 +1241,8 @@ async function updateHost() {
   h.poll = async ms => { h.now += ms; h.tick(4000); await h.drain(); };
   h.settings = async () => {
     h.render();
+    h.controls["claudex-actions"].on_open_change(true, h.cx);
+    h.render();
     h.click("claudex-settings");
     const popup = h.init(h.overlay.props);
     await h.drain();
@@ -1214,7 +1256,8 @@ test("only an available release shows Update, with new notes shared across hourl
   const hidden = () => assert.ok(!h.render().some(label => label.startsWith("Update to")));
   hidden();
   await h.poll(4000);
-  assert.ok(h.render().includes("Update to v0.1.5"));
+  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Update to v0.1.5", "project"]);
+  assert.equal(h.controls["claudex-update"].flex_none, true);
   assert.equal(h.controls["claudex-update"].border_color, "blue");
   assert.match(h.tips["claudex-update"], /Newest change[\s\S]*Another change/);
   assert.doesNotMatch(h.tips["claudex-update"], /Old change/);
@@ -1237,10 +1280,11 @@ test("bar click applies once, updates the notice and offers a separate idle rest
   h.render();
   h.click("claudex-update");
   h.click("claudex-update");
-  assert.ok(h.render().includes("Updating…"));
+  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Updating…", "project"]);
   await h.drain();
   assert.equal(h.updates.filter(cmd => cmd === "apply").length, 1);
   const labels = h.render();
+  assert.deepEqual(labels.slice(0, 3), ["Claudex", "v0.1.5", "project"]);
   assert.ok(labels.includes("Updated to v0.1.5. Restart the lead to use it."));
   assert.ok(!labels.includes("Update to v0.1.5"));
   assert.deepEqual(h.keys, []);
@@ -1452,8 +1496,6 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   const { view } = await h.main();
   view.renderBar({});
   assert.ok(!h.labels.some(label => label.includes("Codex leads")));
-  h.controls["claudex-actions"].on_open_change(true, h.cx);
-  view.renderBar({});
   assert.match(h.tips["claudex-swap"], /Codex leads · Gemini devs/);
   assert.match(h.tips["claudex-swap"], /Only Claude Code or Codex/);
   assert.equal(h.clicks["claudex-swap"], undefined);

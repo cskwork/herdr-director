@@ -1,7 +1,7 @@
 // Claudex — two AIs at full speed, one in charge. A Herdr mod.
 //
 // One cockpit per space, plus an optional Board tab:
-//   [ bar: Claudex · project · status · Start lead · Update · Settings · Files · ⋯ (Layout, Swap) · Board ]
+//   [ bar: Claudex · version · Update · project · status · Start lead · Swap · Board · Files · ⋯ (Settings, Layout) ]
 //   [ lead header  | Dev Team header               ]
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
@@ -2122,10 +2122,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   // ── Drawing ──
-  btn(t, id, label, tip, action, color) {
+  buttonFrame(t, id, tip, enabled, color) {
     return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(6).text_size(12)
-      .border_1().border_color(color || t.border).text_color(color || (action ? t.foreground : t.dim)).tooltip(tip)
-      .when(Boolean(action), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => action(cx))).child(label);
+      .border_1().border_color(color || t.border).text_color(color || (enabled ? t.foreground : t.dim)).tooltip(tip)
+      .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover)));
+  }
+  btn(t, id, label, tip, action, color) {
+    return this.buttonFrame(t, id, tip, Boolean(action), color)
+      .when(Boolean(action), el => el.on_click((_e, cx) => action(cx))).child(label);
   }
   pill(t, label, color, tip) {
     return h_flex().min_w(40).px(6).h(18).items_center().rounded(5).text_size(11).border_1().border_color(color || t.border)
@@ -2247,30 +2251,35 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const { version, commit, dirty, mode } = install;
     const date = commitDate(install.commit_date);
     const label = `v${version}${commit ? ` · ${commit}` : ""}${dirty ? "*" : ""}`;
-    return { label, tip: [`Claudex ${label}`, date, mode && `${mode} install`].filter(Boolean).join(" · ") };
+    return { short: `v${version}`, label, tip: [`Claudex ${label}`, date, mode && `${mode} install`].filter(Boolean).join(" · ") };
   }
 
-  barMenu(t, roles) {
-    const trigger = h_flex().id("claudex-more").h(24).px(8).items_center().rounded(6).text_size(16)
-      .cursor_pointer().hover(s => s.bg(t.hover)).tooltip("Layout and Swap").child("⋯");
-    const menu = Popover.new("claudex-actions").anchor("top_right").trigger(trigger).open(Boolean(this.moreOpen))
-      .on_open_change((open, cx) => { this.moreOpen = open; this.swapArmed = 0; cx.notify(); });
-    if (!this.moreOpen) return menu;
+  swapButton(t, roles) {
     const canSwap = fullEngine(roles?.dev.engine);
     const armed = canSwap && this.swapArmed && Date.now() - this.swapArmed < 4000;
     const roleText = roles ? `${this.engineName(roles.lead.engine)} leads · ${this.engineName(roles.dev.engine)} devs\n` : "";
     const tip = canSwap ? "Swap the lead and dev settings and restart the lead."
       : "Only Claude Code or Codex can lead. Choose one as the default in Settings → Devs to swap.";
+    return this.btn(t, "claudex-swap", armed ? "Click again: swap" : "⇄ Swap", roleText + tip,
+      canSwap ? cx => this.swapRoles(cx) : null, armed ? t.ansi3 : null);
+  }
+
+  barMenu(t) {
+    const trigger = this.buttonFrame(t, "claudex-more", "Settings and Layout", true).text_size(16).child("⋯");
+    const setOpen = (open, cx) => { this.moreOpen = open; this.swapArmed = 0; cx.notify(); };
+    const menu = Popover.new("claudex-actions").anchor("top_right").trigger(trigger).open(Boolean(this.moreOpen))
+      .on_open_change(setOpen);
+    if (!this.moreOpen) return menu;
     return menu.content(v_flex().w(156).gap(4).p(5).rounded(8).shadow_md().bg(t.popover ?? t.background)
       .border_1().border_color(t.border)
-      .child(this.btn(t, "claudex-layout", "Layout", "Recreate missing panes and set the sizes again.", cx => {
-        this.moreOpen = false;
-        this.swapArmed = 0;
-        this.ensure(true, cx);
-        cx.notify();
+      .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", cx => {
+        setOpen(false, cx);
+        this.openSettings();
       }))
-      .child(this.btn(t, "claudex-swap", armed ? "Click again: swap" : "⇄ Swap", roleText + tip,
-        canSwap ? cx => this.swapRoles(cx) : null, armed ? t.ansi3 : null)));
+      .child(this.btn(t, "claudex-layout", "Layout", "Recreate missing panes and set the sizes again.", cx => {
+        setOpen(false, cx);
+        this.ensure(true, cx);
+      })));
   }
 
   renderBar(t, cx) {
@@ -2287,7 +2296,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(image("mods/claudex/claudex.svg").size(16).flex_none())
       .child(div().text_size(13.5).font_semibold().child("Claudex"));
     const version = this.versionInfo();
-    if (version) title.tooltip(version.tip);
+    if (version) title.tooltip(version.tip).child(div().text_size(11.5).text_color(t.dim).child(version.short));
     const issue = this.settingsError || this.toolError || (this.statusMissing && `Cannot run claudex-status. Check python3 and ${toolPath("claudex-status")}`);
     const guarded = this.needsConsent() && lead?.program?.shell;
     const updateNotice = updates.space === this.spaceId && updates.notice;
@@ -2296,13 +2305,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const label = notice === unverified ? "Panes not verified · ⋯ → Layout" : notice;
     return root
       .child(title)
+      .when(Boolean(updates.latest || updates.busy), (el) => el.child(this.updateButton(t)))
       .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(folder).child(base(folder)))
-      .child(div().flex_1())
-      .when(Boolean(notice), (el) => el.child(div().id("claudex-notice").min_w(0).max_w(540).truncate().text_size(11.5).text_color(noticeColor).tooltip(notice)
-        .cursor_pointer().on_click((_e, cx) => {
-          if (updateNotice) { updates.notice = null; redraw(); }
-          else { this.notice = null; cx.notify(); }
-        }).child(label)))
+      // Give the notice only the space left after the project and controls.
+      .child(h_flex().flex_1().min_w(0).items_center().justify_end()
+        .when(Boolean(notice), el => el.child(div().id("claudex-notice").min_w(0).max_w(540).truncate()
+          .text_size(11.5).text_color(noticeColor).tooltip(notice).cursor_pointer().on_click((_e, cx) => {
+            if (updateNotice) { updates.notice = null; redraw(); }
+            else { this.notice = null; cx.notify(); }
+          }).child(label))))
       .when(Boolean(updateNotice && !updates.failed && !issue && engineIn(lead)), (el) =>
         el.child(this.btn(t, "claudex-update-restart", "Restart lead", "Restart when the lead is idle", (cx) => {
           if (this.restartLead(cx, "Claudex updated")) { updates.notice = null; redraw(); }
@@ -2311,12 +2322,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .when(Boolean(lead?.program?.shell), (el) => el.child(this.btn(t, "claudex-start", guarded ? "Start anyway" : "Start lead",
         guarded ? `Start the lead in ${folder}` : roles ? this.leadSummary(roles.lead, cx) : "Reload settings and try again",
         (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded ? t.ansi3 : null)))
-      .when(Boolean(updates.latest || updates.busy), (el) => el.child(this.updateButton(t)))
-      .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", () => this.openSettings()))
+      .child(this.swapButton(t, roles))
+      .child(this.boardButton(t))
       .child(this.btn(t, "claudex-files", "Files", "Show or hide the Files column", cx => this.toggleFiles(cx))
         .when(this.filesWanted(), el => el.bg(t.selected).border_color(t.accent)))
-      .child(this.barMenu(t, roles))
-      .child(this.boardButton(t));
+      .child(this.barMenu(t));
   }
 
   // The team banner's bottom border aligns with Herdr's divider under the lead.
