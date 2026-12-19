@@ -602,6 +602,7 @@ percentages used (`5h`, `wk`). Both forms keep the reported percentage and avail
   "session_id": "…",
   "model": "claude-opus-5-5",
   "model_label": "Opus 5.5",
+  "model_default": "Opus 5.5",
   "effort": "high",
   "mode": "yolo",
   "permission_mode": "bypassPermissions",
@@ -628,10 +629,14 @@ verified against rollout metadata. Otherwise require a single plausible rollout 
 (with 120 seconds of slack). Missing or ambiguous matches leave the session ID and rollout fields unknown.
 Status cache and snapshot writes use private, unique files in the destination directory and atomic replacement.
 
+- `model_default` is the default label for the verified engine account, even during a session with a
+  different model. It is null for unknown accounts and basic engines. `model_label` uses that label
+  until the session or a launch override supplies one. A guess from another session never sets the
+  live `model` ID or `session_id`. Missing effort can also fall back to the account default.
 - Claude `effort` comes from the statusline snapshot, then the transcript (per-turn effort or a local
   `/effort` or `/model` change), then `--effort`, then the matching `sessions/<pid>.json` file.
   With a known account, fall back to `modelSettings[model].effortLevel` (try the exact ID first, then
-  remove a context suffix such as `[1m]`), top-level `effortLevel`, then `default`.
+  remove a context suffix such as `[1m]`), top-level `effortLevel`, the account fallback, then `default`.
 - `mode`: `yolo` (Claude `bypassPermissions`, Codex never-ask + no sandbox) or `safe`; kept for compatibility. The
   headers show the engine's own terms from the next three fields.
 - `permission_mode` (Claude; `null` for Codex or when unknown): the raw Claude Code permission mode, from the
@@ -657,6 +662,33 @@ Status cache and snapshot writes use private, unique files in the destination di
   its process non-dumpable) is read from its nearest readable ancestor in the terminal's own tree, through
   wrappers that launch the engine (`mise codex`) only, never a shell. Without verified process information the
   account is `null` and resume is disabled. The status reader's own account never supplies the live identity.
+
+### `claudex-status defaults --engine claude|codex [--account DIR|default] [--json]`
+
+Predict the model and effort of a new session without model or effort flags. Prints JSON with or
+without `--json`, exits 0 and writes no cache. `account` has the same shape as in Status. Without
+`--account`, use `CLAUDE_CONFIG_DIR` or `CODEX_HOME` if set. Pass `--account default` for the
+Claudex default account (`~/.claude` or `~/.codex`), even when the caller uses a different account.
+
+```json
+{
+  "engine": "claude",
+  "account": {"dir": "/home/me/.claude", "label": "default", "default": true},
+  "model": "opus", "model_label": "Opus 5.5", "effort": "high",
+  "source": {"model": "settings", "effort": "settings"}
+}
+```
+
+- Claude uses the account's `settings.json` model, then inherited `ANTHROPIC_MODEL` (both
+  `settings`). For a family alias such as `opus`, keep the configured alias in `model`. If the
+  latest account session reports a matching version, use it for the display label and as a
+  second model key for effort. Model-specific effort precedes top-level `effortLevel`.
+- Codex uses `model` and `model_reasoning_effort` in the account's `config.toml` (`config`),
+  with overrides from the selected profile.
+- Each missing value falls back to the latest usable session by file modification time in that
+  account (`last_session`). Claude uses main transcripts and matching statusline snapshots.
+  Codex uses rollout turn contexts across date folders. These observations are estimates.
+  Unavailable values and labels are null, with source `unknown` for each missing field.
 
 ### `claudex-status --profile <engine> [--account DIR]`
 

@@ -42,7 +42,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HERDR_APP_HOME", str(tmp_path / "herdr"))
     cs.basic_names.cache_clear()
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "HC_TERMINAL_ID", "CLAUDEX_USER_STATUSLINE"):
+    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_MODEL", "HC_TERMINAL_ID", "CLAUDEX_USER_STATUSLINE"):
         monkeypatch.delenv(var, raising=False)
     terms: dict = {}
     procs: dict = {}
@@ -820,6 +820,7 @@ def test_unverified_process_never_assumes_account(env, monkeypatch, engine, proc
     _rollout(env["home"], "rollout-other.jsonl", "/work", _iso(time.time()), [_turn()])
     st = _run_status("t")["t"]
     assert st["engine"] == engine and st["account"] is None and st["session_id"] is None
+    assert st["model_default"] is None and st["model_label"] is None
 
 
 def _non_dumpable_engine(env, monkeypatch, engine, wrapper_env, wrapper=None, engine_pid=301):
@@ -994,3 +995,155 @@ def test_private_concurrent_saves(env, monkeypatch):
     cache.put("bad", {})
     cache.save()
     assert set(root.rglob("*")) == before
+
+
+# ---------------------------------------------------------------- account defaults
+
+
+@pytest.mark.parametrize("engine, filename", [("claude", "settings.json"), ("codex", "config.toml")])
+def test_defaults_unknown_and_read_only(env, engine, filename):
+    folder = env["home"] / f".{engine}"
+    folder.mkdir()
+    (folder / filename).write_bytes(b"\xffbroken")
+    out = _run_status("defaults", "--engine", engine, "--json")
+    assert out == {"engine": engine, "account": {"dir": os.path.realpath(folder), "default": True, "label": "default"},
+                   "model": None, "model_label": None, "effort": None, "source": {"model": "unknown", "effort": "unknown"}}
+    assert not env["cache"].exists()
+    assert list(folder.iterdir()) == [folder / filename]
+
+
+def test_claude_defaults_account_and_environment(env, monkeypatch):
+    folder = env["home"] / ".claude-work"
+    folder.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(folder))
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")
+    (folder / "settings.json").write_text(json.dumps({
+        "model": "claude-opus-5-5[1m]", "effortLevel": "medium",
+        "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
+    }))
+    out = _run_status("defaults", "--engine", "claude")
+    assert out["account"]["dir"] == os.path.realpath(folder)
+    assert (out["model"], out["model_label"], out["effort"]) == ("claude-opus-5-5[1m]", "Opus 5.5 (1M)", "high")
+    assert out["source"] == {"model": "settings", "effort": "settings"}
+    out = _run_status("defaults", "--engine", "claude", "--account", "default")
+    assert out["account"]["default"] and out["model_label"] == "Sonnet 4.5"
+    assert out["source"] == {"model": "settings", "effort": "unknown"}
+    _claude_term(env)
+    assert _run_status("t1")["t1"]["model_default"] is None  # status reader's environment is unrelated
+
+
+def test_claude_defaults_alias_and_live_override(env):
+    folder = env["home"] / ".claude"
+    tr = _jsonl(folder / "projects" / "-work" / "old.jsonl", [_assistant("old", effort="max")])
+    (folder / "settings.json").write_text(json.dumps({
+        "model": "opus", "effortLevel": "xhigh", "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
+    }))
+    out = _run_status("defaults", "--engine", "claude")
+    assert (out["model"], out["model_label"], out["effort"]) == ("opus", "Opus 5.5", "high")
+    _claude_term(env, argv=["claude"])
+    st = _run_status("t1")["t1"]
+    assert st["model_default"] == st["model_label"] == "Opus 5.5" and st["effort"] == "high"
+    _claude_term(env, argv=["claude", "--model", "sonnet", "--effort", "low"])
+    st = _run_status("t1")["t1"]
+    assert (st["model_label"], st["model_default"], st["effort"]) == ("Sonnet", "Opus 5.5", "low")
+    _jsonl(tr, [_assistant("new", model="claude-sonnet-4-5")])
+    out = _run_status("defaults", "--engine", "claude")
+    assert (out["model_label"], out["effort"]) == ("Opus", "xhigh")
+    project = env["tmp"] / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude/settings.local.json").write_text('{"effortLevel":"low"}')
+    _claude_term(env, cwd=str(project), argv=["claude"])
+    assert _run_status("t1")["t1"]["effort"] == "low"
+
+
+def test_claude_defaults_latest_transcript_and_snapshot_by_account(env, monkeypatch):
+    monkeypatch.setattr(cs, "TAIL_CHUNK", 49)
+    folder = env["home"] / ".claude-work"
+    tr = _jsonl(folder / "projects" / "-work" / "a.jsonl", [
+        _assistant("old", effort="medium"), _assistant("main", model="claude-sonnet-4-5"),
+        {"type": "user", "message": {"content": "<local-command-stdout>Set effort level to max</local-command-stdout>"}},
+        _assistant("side", effort="low", sidechain=True), _assistant("fake", model="<synthetic>"),
+    ])
+    os.utime(tr, (100, 100))
+    snaps = env["cache"] / "claudex" / "claude"
+    snaps.mkdir(parents=True)
+    data = {"transcript_path": str(tr), "model": {"id": "claude-opus-5-5"}, "effort": {"level": "high"}}
+    (snaps / "other.json").write_text(json.dumps({**data, "transcript_path": str(folder) + "-2/tr.jsonl"}))
+    args = ("defaults", "--engine", "claude", "--account", "~/.claude-work")
+    out = _run_status(*args)
+    assert (out["model_label"], out["effort"]) == ("Sonnet 4.5", "max")
+    assert out["source"] == {"model": "last_session", "effort": "last_session"}
+    (snaps / "ours.json").write_text(json.dumps({"transcript_path": str(tr), "effort": data["effort"]}))
+    out = _run_status(*args)
+    assert (out["model_label"], out["effort"]) == ("Sonnet 4.5", "high")
+    (snaps / "ours.json").write_text(json.dumps(data))
+    (folder / "settings.json").write_text('{"effortLevel":"low"}')
+    out = _run_status(*args)
+    assert (out["model_label"], out["effort"]) == ("Opus 5.5", "low")
+    assert out["source"] == {"model": "last_session", "effort": "settings"}
+    assert not (snaps.parent / "status-cache.json").exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_codex_defaults_profile_and_live_flags(env, monkeypatch, legacy):
+    if legacy:
+        monkeypatch.setattr(cs, "tomllib", None)
+    folder = env["home"] / ".codex"
+    folder.mkdir()
+    (folder / "config.toml").write_text("""
+model = "gpt-5.4"
+model_reasoning_effort = 'medium' # fallback
+profile = "work"
+[profiles.work]
+model = 'gpt-6.3-astra'
+[profiles.other]
+model_reasoning_effort = "high"
+[unrelated]
+model = "wrong"
+""")
+    monkeypatch.setenv("CODEX_HOME", str(env["home"] / "other"))
+    assert _run_status("defaults", "--engine", "codex")["model"] is None
+    out = _run_status("defaults", "--account", str(folder), "--engine", "codex")
+    assert (out["model"], out["model_label"], out["effort"]) == ("gpt-6.3-astra", "GPT-6.3 Astra", "medium")
+    assert out["source"] == {"model": "config", "effort": "config"}
+    _codex_term(env, argv=["codex", "-p", "other"])
+    st = _run_status("t2")["t2"]
+    assert st["model_default"] == st["model_label"] == "GPT-5.4" and st["effort"] == "high"
+    _codex_term(env, argv=["codex", "-m", "chosen", "-c", 'model_reasoning_effort="low"'])
+    st = _run_status("t2")["t2"]
+    assert (st["model_label"], st["model_default"], st["effort"]) == ("chosen", "GPT-6.3 Astra", "low")
+    _rollout(env["home"], "rollout-live.jsonl", "/work/wt", _iso(time.time()), [_turn("live", "xhigh")])
+    st = _run_status("t2")["t2"]
+    assert (st["model_label"], st["model_default"], st["effort"]) == ("live", "GPT-6.3 Astra", "xhigh")
+
+
+def test_codex_defaults_resumed_rollout_and_partial_config(env, monkeypatch):
+    folder = env["home"] / ".codex-alt"
+    monkeypatch.setenv("CODEX_HOME", str(folder))
+    _jsonl(folder / "sessions/2026/12/18/rollout-old.jsonl", [_turn("wrong")])
+    tr = _jsonl(folder / "sessions/2026/01/01/rollout-resumed.jsonl", [_turn("first"), _turn("last", "high")])
+    os.utime(tr, (time.time() + 10,) * 2)
+    empty = _jsonl(folder / "sessions/2026/12/19/rollout-empty.jsonl", [{"type": "session_meta"}])
+    os.utime(empty, (time.time() + 20,) * 2)
+    args = ("defaults", "--engine", "codex", "--json")
+    out = _run_status(*args)
+    assert out["account"]["dir"] == os.path.realpath(folder)
+    assert (out["model"], out["effort"]) == ("last", "high")
+    assert out["source"] == {"model": "last_session", "effort": "last_session"}
+    (folder / "config.toml").write_text('model = "chosen"')
+    out = _run_status(*args)
+    assert (out["model"], out["effort"]) == ("chosen", "high")
+    assert out["source"] == {"model": "config", "effort": "last_session"}
+    assert not env["cache"].exists()
+
+
+def test_defaults_fallback_is_not_a_live_session(env):
+    _claude_term(env)
+    _codex_term(env)
+    _jsonl(env["home"] / ".claude/projects/elsewhere/old.jsonl", [_assistant("old", effort="high")])
+    _rollout(env["home"], "rollout-old.jsonl", "/elsewhere", _iso(time.time()), [_turn()])
+    batch = _run_status("t1", "t2")
+    for addr, label, level in (("t1", "Opus 5.5", "high"), ("t2", "GPT-6.3 Astra", "low")):
+        st = batch[addr]
+        assert st["model_label"] == st["model_default"] == label and st["effort"] == level
+        assert st["model"] is None and st["session_id"] is None and st["tokens"] is None
