@@ -514,10 +514,18 @@ current folder). Outside Git, that folder is the root.
   history, starting at creation if created in `doing`, ending an open interval at read time. Round down
   to whole minutes after summing. Text `list` and `show` include time and progress when available
   (`est 20m · spent 14m · progress 40%`). `show` also prints all comments.
-- `stats [--json]` covers only `done` tickets with estimates and at least one minute in `doing`. JSON returns
-  `{tickets: [{id, title, estimate_min, spent_min, ratio}], summary: {count, median_ratio, multiplier}}`.
-  The suggested multiplier is the median spent/estimate ratio. With no samples the median is null and
-  the multiplier is 1 (text shows `median ratio n/a · suggested multiplier 1.00`).
+- `stats [--json]` lists every `done` ticket. Each JSON row has `id`, `title`, `estimate_min`, `spent_min`,
+  `ratio` and four computed flow fields. Only tickets with an estimate and at least one minute in `doing`
+  contribute to `summary.count`, `median_ratio` and `multiplier`. Other rows have a null ratio. The multiplier
+  is the median spent/estimate ratio, or 1 without samples (`median ratio n/a · suggested multiplier 1.00`).
+  - `lead_min` runs from creation to the last move to `done` (zero if created and left done). `queue_min`
+    sums time in `todo` before the first `doing` (zero if started in `doing`, null if never started).
+    `review_min` sums all time in `review`. `rework` counts returns from `review` to `doing` or `todo`.
+    Round durations down to minutes after summing.
+  - `summary.flow` gives the done `count`, `median_lead_min`, `median_queue_min`, `median_review_min`
+    (whole minutes rounded down, skipping nulls), `p90_lead_min` (nearest rank from five tickets),
+    `review_share` (median review divided by median lead), `rework_count` (tickets with any return)
+    and `rework_rate` (that count divided by done count). Unavailable figures are null.
 - Both the lead and the user can park tickets with `add TITLE --status backlog` or `set ID --status backlog`.
   The lead ignores parked tickets until the user moves them to `todo`. Parking clears `now` priority and any
   pause, recording both changes in history. A user's Force now on a parked ticket moves it to `todo` first.

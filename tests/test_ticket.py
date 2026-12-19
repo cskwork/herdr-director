@@ -505,26 +505,38 @@ def test_spent_sums_doing_before_rounding_and_is_never_saved(tmp_path):
                                     "from": 20, "to": None}
 
 
-def test_stats_ignores_missing_and_subminute_doing_intervals(tmp_path):
+def test_stats_empty_is_read_only(tmp_path):
+    assert json.loads(ticket(tmp_path, "stats", "--json")) == {
+        "tickets": [], "summary": {"count": 0, "median_ratio": None, "multiplier": 1,
+                                   "flow": {"count": 0, "median_lead_min": None, "p90_lead_min": None,
+                                            "median_queue_min": None, "median_review_min": None,
+                                            "review_share": None, "rework_count": 0, "rework_rate": None}}}
+    assert ticket(tmp_path, "stats").splitlines() == [
+        "Count 0 · median ratio n/a · suggested multiplier 1.00",
+        "Flow · no done tickets"]
+    assert not (tmp_path / ".claudex").exists()
+
+
+def test_stats_ignores_missing_and_subminute_doing_intervals_for_ratios(tmp_path):
     ticket(tmp_path, "add", "Lead", "--estimate", "10")
     ticket(tmp_path, "done", "T-1")
-    assert ticket(tmp_path, "stats") == "Count 0 · median ratio n/a · suggested multiplier 1.00\n"
     ticket(tmp_path, "add", "Quick", "--estimate", "5", "--status", "doing")
     ticket(tmp_path, "done", "T-2")
     path = tmp_path / FILE
     data = json.loads(path.read_text())
-    quick = data["tickets"][1]
-    quick["created_at"] = "2020-01-01T10:00:00Z"
-    quick["history"][-1]["at"] = "2020-01-01T10:00:59Z"
+    for job in data["tickets"]:
+        job["created_at"] = "2020-01-01T10:00:00Z"
+        job["history"][-1]["at"] = "2020-01-01T10:00:59Z"
     path.write_text(json.dumps(data))
-    assert json.loads(ticket(tmp_path, "stats", "--json")) == {
-        "tickets": [], "summary": {"count": 0, "median_ratio": None, "multiplier": 1}}
+    result = json.loads(ticket(tmp_path, "stats", "--json"))
+    assert [row["ratio"] for row in result["tickets"]] == [None, None]
+    assert [row["queue_min"] for row in result["tickets"]] == [None, 0]
+    flow = result["summary"].pop("flow")
+    assert result["summary"] == {"count": 0, "median_ratio": None, "multiplier": 1}
+    assert flow["count"] == 2 and flow["median_lead_min"] == 0 and flow["review_share"] is None
 
 
-def test_stats_uses_only_completed_estimates(tmp_path):
-    assert json.loads(ticket(tmp_path, "stats", "--json")) == {
-        "tickets": [], "summary": {"count": 0, "median_ratio": None, "multiplier": 1}}
-    assert not (tmp_path / ".claudex").exists()
+def test_stats_uses_only_completed_estimates_for_ratios(tmp_path):
     ticket(tmp_path, "add", "First", "--estimate", "10", "--status", "doing")
     ticket(tmp_path, "add", "Second", "--estimate", "none", "--status", "doing")
     ticket(tmp_path, "set", "T-2", "--estimate", "4")
@@ -540,11 +552,71 @@ def test_stats_uses_only_completed_estimates(tmp_path):
         job["created_at"] = "2020-01-01T10:00:00Z"
         job["history"][-1]["at"] = f"2020-01-01T10:{end}:00Z"
     path.write_text(json.dumps(data))
-    assert json.loads(ticket(tmp_path, "stats", "--json")) == {
-        "tickets": [{"id": "T-1", "title": "First", "estimate_min": 10, "spent_min": 5, "ratio": 0.5},
-                    {"id": "T-2", "title": "Second", "estimate_min": 4, "spent_min": 8, "ratio": 2}],
-        "summary": {"count": 2, "median_ratio": 1.25, "multiplier": 1.25}}
-    assert "suggested multiplier 1.25" in ticket(tmp_path, "stats")
+    result = json.loads(ticket(tmp_path, "stats", "--json"))
+    assert [row["id"] for row in result["tickets"]] == ["T-1", "T-2", "T-5", "T-6"]
+    assert [row["ratio"] for row in result["tickets"]] == [0.5, 2, None, None]
+    assert result["summary"].pop("flow") == {
+        "count": 4, "median_lead_min": 2, "p90_lead_min": None, "median_queue_min": 0,
+        "median_review_min": 0, "review_share": 0, "rework_count": 0, "rework_rate": 0}
+    assert result["summary"] == {"count": 2, "median_ratio": 1.25, "multiplier": 1.25}
+    text = ticket(tmp_path, "stats")
+    assert "T-1  First  est 10m · spent 5m · ratio 0.50 · lead 5m" in text
+    assert "Count 2 · median ratio 1.25 · suggested multiplier 1.25" in text
+    assert "p90" not in text
+
+
+def set_status_history(job, changes):
+    job["created_at"] = "2020-01-01T10:00:00Z"
+    for time, status in changes:
+        job["updated_at"] = f"2020-01-01T10:{time}Z"
+        job["history"].append({"field": "status", "from": job["status"], "to": status,
+                               "by": "lead", "at": job["updated_at"]})
+        job["status"] = status
+
+
+def test_stats_sums_reviews_before_rounding_without_an_estimate(tmp_path):
+    ticket(tmp_path, "add", "Rounds")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    job = data["tickets"][0]
+    set_status_history(job, [("03:55", "doing"), ("12:00", "review"), ("17:40", "doing"),
+                             ("27:40", "review"), ("34:17", "done")])
+    job["history"].insert(2, {"field": "dev", "from": "a", "to": "b", "at": "2020-01-01T10:16:00Z"})
+    path.write_text(json.dumps(data))
+    result = json.loads(ticket(tmp_path, "stats", "--json"))
+    assert result["tickets"] == [{"id": "T-1", "title": "Rounds", "estimate_min": None, "spent_min": 18,
+                                  "ratio": None, "lead_min": 34, "queue_min": 3, "review_min": 12, "rework": 1}]
+    assert result["summary"]["count"] == 0
+    assert result["summary"]["flow"] == {
+        "count": 1, "median_lead_min": 34, "p90_lead_min": None, "median_queue_min": 3,
+        "median_review_min": 12, "review_share": 12 / 34, "rework_count": 1, "rework_rate": 1}
+    assert ticket(tmp_path, "stats").splitlines() == [
+        "T-1  Rounds  est n/a · spent 18m · ratio n/a · lead 34m · queue 3m · review wait 12m · rework 1",
+        "Count 0 · median ratio n/a · suggested multiplier 1.00",
+        "Flow · median lead 34m · queue 3m · review wait 12m · 35% of lead time · rework 1/1 (100%)"]
+    assert json.loads(path.read_text()) == data
+
+
+def test_stats_last_done_counts_reworked_tickets_once_and_shows_p90(tmp_path):
+    ticket(tmp_path, "add", "Reopened", "--status", "backlog")
+    for i in range(4):
+        ticket(tmp_path, "add", f"Other {i}", "--status", "done")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    set_status_history(data["tickets"][0], [
+        ("02:00", "todo"), ("06:00", "doing"), ("08:00", "review"), ("10:00", "todo"),
+        ("14:00", "doing"), ("16:00", "review"), ("20:00", "doing"), ("23:00", "done"),
+        ("26:00", "doing"), ("30:00", "done")])
+    path.write_text(json.dumps(data))
+    result = json.loads(ticket(tmp_path, "stats", "--json"))
+    first = result["tickets"][0]
+    assert first["lead_min"] == 30 and first["queue_min"] == 4
+    assert first["review_min"] == 6 and first["rework"] == 2
+    assert result["summary"]["flow"] == {
+        "count": 5, "median_lead_min": 0, "p90_lead_min": 30, "median_queue_min": 4,
+        "median_review_min": 0, "review_share": None, "rework_count": 1, "rework_rate": 0.2}
+    text = ticket(tmp_path, "stats")
+    assert "p90 30m" in text and "rework 1/5 (20%)" in text
 
 
 def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path):

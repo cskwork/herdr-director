@@ -15,6 +15,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
+from math import ceil
 from pathlib import Path
 from statistics import median
 
@@ -186,26 +187,32 @@ def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def elapsed(start: str | None, end: str | None) -> int:
+    """Seconds in a status interval. An unreadable interval should not hide the rest of the board."""
+    if not isinstance(start, str) or not isinstance(end, str):
+        return 0
+    try:
+        a = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        b = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        return max(0, int((b - a).total_seconds()))
+    except (ValueError, TypeError):
+        return 0
+
+
+def status_changes(ticket: dict):
+    for entry in ticket.get("history", []):
+        if isinstance(entry, dict) and entry.get("field") == "status":
+            yield entry.get("from"), entry.get("to"), entry.get("at")
+
+
 def spent_min(ticket: dict, stamp: str) -> int:
     """Count only doing intervals. Keep partial minutes until the final sum."""
-    def elapsed(start: str | None, end: str | None) -> int:
-        if not isinstance(start, str) or not isinstance(end, str):
-            return 0
-        try:
-            a = datetime.fromisoformat(start.replace("Z", "+00:00"))
-            b = datetime.fromisoformat(end.replace("Z", "+00:00"))
-            return max(0, int((b - a).total_seconds()))
-        except (ValueError, TypeError):
-            return 0  # An unreadable interval should not hide the rest of the board.
-
     start = ticket.get("created_at")
     seconds = 0
-    for entry in ticket.get("history", []):
-        if not isinstance(entry, dict) or entry.get("field") != "status":
-            continue
-        if entry.get("from") == "doing":
-            seconds += elapsed(start, entry.get("at"))
-        start = entry.get("at") if entry.get("to") == "doing" else None
+    for before, after, at in status_changes(ticket):
+        if before == "doing":
+            seconds += elapsed(start, at)
+        start = at if after == "doing" else None
     if ticket.get("status") == "doing":
         seconds += elapsed(start, stamp)
     return seconds // 60
@@ -656,30 +663,80 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     return 0
 
 
+def ticket_flow(ticket: dict) -> dict:
+    """Measure a done ticket, including all review rounds but only the initial queue."""
+    created = start = done = ticket.get("created_at")
+    queue = review = rework = 0
+    started = False
+    for before, after, at in status_changes(ticket):
+        if before == "todo" and not started:
+            queue += elapsed(start, at)
+        if before == "doing" or after == "doing":
+            started = True
+        if before == "review":
+            review += elapsed(start, at)
+            if after in ("doing", "todo"):
+                rework += 1
+        if after == "done":
+            done = at
+        start = at
+    return {"lead_min": elapsed(created, done) // 60, "queue_min": queue // 60 if started else None,
+            "review_min": review // 60, "rework": rework}
+
+
+def flow_summary(rows: list[dict]) -> dict:
+    count = len(rows)
+    leads = sorted(row["lead_min"] for row in rows)
+    queues = [row["queue_min"] for row in rows if row["queue_min"] is not None]
+    lead = int(median(leads)) if count else None
+    review = int(median(row["review_min"] for row in rows)) if count else None
+    reworked = sum(row["rework"] > 0 for row in rows)
+    return {"count": count, "median_lead_min": lead,
+            "p90_lead_min": leads[ceil(0.9 * count) - 1] if count >= 5 else None,
+            "median_queue_min": int(median(queues)) if queues else None,
+            "median_review_min": review, "review_share": review / lead if lead else None,
+            "rework_count": reworked, "rework_rate": reworked / count if count else None}
+
+
 def stats(tickets: list[dict], as_json: bool) -> None:
     rows = []
     stamp = now()
     for ticket in tickets:
+        if ticket.get("status") != "done":
+            continue
         estimate = ticket.get("estimate_min")
-        if ticket.get("status") != "done" or type(estimate) is not int or estimate < 1:
-            continue
         spent = spent_min(ticket, stamp)
-        if spent == 0:
-            continue
+        ratio = spent / estimate if type(estimate) is int and estimate > 0 and spent else None
         rows.append({"id": ticket["id"], "title": ticket["title"], "estimate_min": estimate,
-                     "spent_min": spent, "ratio": spent / estimate})
-    typical = median(row["ratio"] for row in rows) if rows else None
-    multiplier = typical if rows else 1
+                     "spent_min": spent, "ratio": ratio, **ticket_flow(ticket)})
+    ratios = [row["ratio"] for row in rows if row["ratio"] is not None]
+    typical = median(ratios) if ratios else None
+    multiplier = typical if ratios else 1
+    flow = flow_summary(rows)
     if as_json:
-        print(json.dumps({"tickets": rows, "summary": {"count": len(rows), "median_ratio": typical,
-                                                       "multiplier": multiplier}}, ensure_ascii=False))
-    else:
-        for row in rows:
-            title = " ".join(row["title"].splitlines())
-            print(f'{row["id"]}  {title}  est {row["estimate_min"]}m · spent {row["spent_min"]}m'
-                  f' · ratio {row["ratio"]:.2f}')
-        ratio = f"{typical:.2f}" if rows else "n/a"
-        print(f"Count {len(rows)} · median ratio {ratio} · suggested multiplier {multiplier:.2f}")
+        print(json.dumps({"tickets": rows, "summary": {"count": len(ratios), "median_ratio": typical,
+                                                       "multiplier": multiplier, "flow": flow}}, ensure_ascii=False))
+        return
+
+    def minutes(value: int | None) -> str:
+        return f"{value}m" if value is not None else "n/a"
+
+    for row in rows:
+        title = " ".join(row["title"].splitlines())
+        ratio = f'{row["ratio"]:.2f}' if row["ratio"] is not None else "n/a"
+        print(f'{row["id"]}  {title}  est {minutes(row["estimate_min"])} · spent {row["spent_min"]}m'
+              f' · ratio {ratio} · lead {row["lead_min"]}m · queue {minutes(row["queue_min"])}'
+              f' · review wait {row["review_min"]}m · rework {row["rework"]}')
+    ratio = f"{typical:.2f}" if ratios else "n/a"
+    print(f"Count {len(ratios)} · median ratio {ratio} · suggested multiplier {multiplier:.2f}")
+    if not rows:
+        print("Flow · no done tickets")
+        return
+    p90 = f' (p90 {flow["p90_lead_min"]}m)' if flow["p90_lead_min"] is not None else ""
+    share = f' · {flow["review_share"]:.0%} of lead time' if flow["review_share"] is not None else ""
+    print(f'Flow · median lead {minutes(flow["median_lead_min"])}{p90} · queue {minutes(flow["median_queue_min"])}'
+          f' · review wait {minutes(flow["median_review_min"])}{share}'
+          f' · rework {flow["rework_count"]}/{len(rows)} ({flow["rework_rate"]:.0%})')
 
 
 def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
