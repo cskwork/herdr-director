@@ -96,7 +96,9 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
   for **Settings** and **Layout** (rebuild the panes).
 - **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
   above the lead's own terminal. This is where you type.
-- **Devs**, in the middle: one live card per dev, newest first, with its number, task, state and usage.
+- **Devs**, in the middle: a header listing every agent allowed for new devs (the default ringed, missing ones
+  dimmed) with live counts and each Claude Code or Codex account's usage, then one live card per dev,
+  newest first, with its number, task, state and usage.
   **Needs lead** means the dev is waiting for an answer. Finished devs stay as **in review** cards until
   their branch is merged.
 - **Files**, on the right (toggle it with **Files**): one chip per worktree, the files each branch changed

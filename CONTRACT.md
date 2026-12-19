@@ -602,8 +602,8 @@ It forgets the displayed dev on detach or pane loss and releases the space's dat
 Only a numeric redraw revision (`claudex.rev`) is published for these changes. On startup the mod
 clears the old `claudex.status.*` and `claudex.shown` records in Herdr's persistent shared store.
 
-The lead header and dev cards show the session's plan limits. The Devs header uses the configured
-account's weekly limit and omits it in multi-account mode. On both one-line and two-line banners,
+The lead header and dev cards show the session's plan limits. The Devs header shows each allowed
+full engine's account usage (Claude Code 5h and week, Codex week) and omits it in multi-account mode. On both one-line and two-line banners,
 usage takes priority over other figures. Narrow banners replace remaining-usage bars with rounded
 percentages used (`5h`, `wk`). Both forms keep the reported percentage and available reset time on hover.
 
