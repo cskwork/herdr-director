@@ -51,8 +51,12 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    engines' limits, then all of them. Hovering a badge shows its stats, from data already polled (no process
    per hover): name and default or allowed status, the devs running on it (`Running now: 2 devs (Dev #3,
    Dev #5)`), the account (`default account` when none is set), model and effort defaults, the mode, then
-   **Plan usage** with one text bar per window (`5h ▓▓▓░░░░░░░ 31% used · resets 15:40`, then `Week …`) and a
-   verdict from the most used window: **Plenty left**, **Getting high** from 75%, **Nearly out** from 90%.
+   **Plan usage** with one text bar per window (`Week ▓▓▓▓▓▓░░░░ 58% used · 31% of the week gone · resets
+   Dec 22 09:00`) and a verdict from the worst window, named when several are shown (`Week: …`), by share used
+   and pace (projected use at the reset = used ÷ share of the window gone, once 5% of it is gone): **Nearly
+   out** from 90% used, **Burning fast: out around 14:20 at this pace** when projected at 100% or more,
+   **Getting high** from 75% used or 85% projected, **Plenty left** under 50% used and 60% projected, else
+   **On track**.
    Without figures it says why: `No usage report yet`, `… for this account: it shows after its first
    session`, `Basic agent: no usage data`, or multiple account devs. On two
    lines the badges sit on the second line. Multiple accounts add a red `⚠ MULTI` badge and a `multi user`
@@ -90,9 +94,9 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    - **Plan usage** card, at the bottom (top border, 11px text, at most 4 rows and 190px). One row per account
      with usage data, from the main copy's 4 s poll (the accounts the Dev Team header reads, then the lead's
      own when it is another one), generic over engines: the engine name in its tint, the account label dim
-     (`default` when unknown) and the verdict on the right (dim while **Plenty left**, `ansi3` from 75%,
-     `ansi1` from 90%); below, `5h` and `wk` with a 56×4px bar and the percentage, colored `ansi2`, `ansi3` or
-     `ansi1` by level. Hover over a bar for its window, share used and reset time, over a row for the engine,
+     (`default` when unknown) and the short verdict on the right (dim while ok, `ansi3` for **Getting high** or
+     **Burning fast**, `ansi1` for **Nearly out**); below, `5h` and `wk` with a 56×4px bar and the percentage,
+     colored `ansi2`, `ansi3` or `ansi1` by that window's verdict level, pace included (header limit chips too). Hover over a bar for its window, share used and reset time, over a row for the engine,
      who uses the account (Lead, Devs or both), the account and every window. Before the first poll it reads
      "Waiting for the first usage report…"; with no data, "No usage reported yet: it shows after each agent's
      first session". **▾** in its header hides it to a small **Usage ▴** chip, which brings it back; the choice

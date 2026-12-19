@@ -196,7 +196,7 @@ test("each full engine shows its own limits and account, collapsing to badges wh
     const shown = labels(narrow);
     assert.ok(shown.includes("Devs") && shown.includes("1 · 1 working") && shown.includes("⚙"));
     assert.ok(!shown.some(l => /%$/.test(l)));
-    assert.match(badge(narrow, "Claude").attrs.tooltip, /\nPlan usage\n5h ▓░{9} 13% used · resets .+\nWeek ▓{5}░{5} 54% used · resets .+\nPlenty left$/);
+    assert.match(badge(narrow, "Claude").attrs.tooltip, /\nPlan usage\n5h ▓░{9} 13% used · resets .+\nWeek ▓{5}░{5} 54% used · resets .+\nWeek: On track$/);
     assert.match(badge(narrow, "Codex").attrs.tooltip, /\nWeek ▓▓▓░{7} 30% used/);
     assert.match(badge(narrow, "Pi").attrs.tooltip, /\nPlan usage\nBasic agent: no usage data$/);
   }
@@ -216,7 +216,7 @@ test("a profile for another account is ignored, multiple accounts keep the warni
 
 test("usage words: levels at 75 and 90 %, ten-cell bars, 5h before week, rounded percentages", () => {
   assert.deepEqual([0, 74.9, 75, 89.9, 90, 100].map(terms.usageLevel), ["ok", "ok", "high", "high", "out", "out"]);
-  assert.equal(terms.usageVerdict([{ label: "5h", percent: 20 }, { label: "week", percent: 76 }]), "Getting high");
+  assert.equal(terms.usageVerdict([{ label: "5h", percent: 20 }, { label: "week", percent: 76 }]), "Week: Getting high");
   assert.equal(terms.usageVerdict([{ label: "week", percent: 91 }]), "Nearly out");
   assert.equal(terms.usageVerdict([{ label: "5h", percent: null }]), null);
   assert.equal(terms.usageBar(31), "▓▓▓░░░░░░░");
@@ -228,12 +228,77 @@ test("usage words: levels at 75 and 90 %, ten-cell bars, 5h before week, rounded
   assert.equal(terms.usageLine({ label: "week", percent: 54, resets_at: null }), "Week ▓▓▓▓▓░░░░░ 54% used");
 });
 
+// A fixed "now" (ms) and resets placed relative to it: the share of each window gone is exact.
+const NOW = Date.UTC(2026, 11, 19, 12, 0, 0);
+const inWindow = (label, percent, gone, length) => ({ label, percent, resets_at: NOW / 1000 + (1 - gone) * length });
+const weekAt = (percent, gone) => inWindow("week", percent, gone, 7 * 86400);
+const fiveAt = (percent, gone) => inWindow("5h", percent, gone, 5 * 3600);
+
+test("usage pace: window lengths, share gone, projection at the reset and when it would run out", () => {
+  assert.deepEqual(["5h", "week", "week opus", "day", "2d", "90m", "?", null].map(terms.windowSeconds),
+    [18000, 604800, 604800, 86400, 172800, 5400, null, null]);
+  const pace = terms.usagePace(weekAt(58, 2 / 7), NOW);
+  assert.ok(Math.abs(pace.elapsed - 2 / 7) < 1e-9 && Math.abs(pace.projected - 203) < 1e-9);
+  assert.equal(pace.outAt, Math.round(NOW / 1000 + (42 / 58) * 2 * 86400));
+  assert.deepEqual(terms.usagePace(weekAt(10, 0.5), NOW).outAt, null, "on course to stay under 100%: no run-out time");
+  const early = terms.usagePace(fiveAt(30, 0.04), NOW);
+  assert.ok(Math.abs(early.elapsed - 0.04) < 1e-9 && early.projected === null, "too early in the window for a pace");
+  assert.equal(terms.usagePace({ label: "week", percent: 40, resets_at: null }, NOW).elapsed, null);
+  assert.equal(terms.usagePace({ label: "?", percent: 40, resets_at: NOW / 1000 + 60 }, NOW).elapsed, null);
+  assert.equal(terms.usagePace({ label: "5h", percent: 40, resets_at: NOW / 1000 + 86400 }, NOW).elapsed, null,
+    "a reset further away than the window is long gives no pace");
+  assert.equal(terms.usagePace({ label: "5h", percent: 40, resets_at: NOW / 1000 - 60 }, NOW).elapsed, 1);
+});
+
+test("usage verdicts follow the pace: plenty, on track, getting high, burning fast, nearly out", () => {
+  const one = (limit) => terms.usageVerdict([limit], NOW);
+  assert.equal(one(weekAt(20, 0.5)), "Plenty left");
+  assert.equal(one(weekAt(40, 0.5)), "On track");
+  assert.equal(one(weekAt(55, 0.9)), "On track", "half used but on course: not plenty");
+  assert.equal(one(weekAt(45, 0.5)), "Getting high", "projected 90%");
+  assert.equal(one(weekAt(76, 0.95)), "Getting high", "75% used, whatever the pace");
+  const outAt = terms.usagePace(weekAt(58, 2 / 7), NOW).outAt;
+  assert.equal(one(weekAt(58, 2 / 7)), `Burning fast: out around ${terms.fmtReset(outAt, NOW)} at this pace`);
+  assert.equal(one(weekAt(91, 0.99)), "Nearly out");
+  assert.equal(one(fiveAt(55, 0.02)), "On track", "too early for a pace: the share used decides");
+  assert.equal(one(fiveAt(30, 0.02)), "Plenty left");
+  // The reported case: 58% and 67% of the week used a third of the way in are not "Plenty left".
+  assert.match(terms.usageVerdict([fiveAt(10, 0.5), weekAt(58, 0.31)], NOW), /^Week: Burning fast: out around .+ at this pace$/);
+  assert.match(terms.usageVerdict([weekAt(67, 0.31)], NOW), /^Burning fast/);
+  assert.equal(terms.usageVerdict([fiveAt(10, 0.5), weekAt(20, 0.5)], NOW), "Plenty left", "no window to name");
+  assert.equal(terms.usageVerdict([fiveAt(95, 0.5), weekAt(58, 0.31)], NOW), "5h: Nearly out", "the worst window wins");
+  const status = terms.usageStatus([fiveAt(10, 0.5), weekAt(58, 0.31)], NOW);
+  assert.deepEqual([status.level, status.label, status.window], ["high", "Burning fast", "week"]);
+  assert.deepEqual([weekAt(20, 0.5), weekAt(40, 0.5), weekAt(45, 0.5), weekAt(58, 0.31), weekAt(91, 0.99)]
+    .map((l) => terms.usageLevel(l, NOW)), ["ok", "ok", "high", "high", "out"]);
+});
+
+test("each usage line shows how much of its window is gone", () => {
+  const week58 = weekAt(58, 2 / 7);
+  assert.equal(terms.usageLine(week58, NOW),
+    `Week ▓▓▓▓▓▓░░░░ 58% used · 29% of the week gone · resets ${terms.fmtReset(week58.resets_at, NOW)}`);
+  assert.equal(terms.usagePaceText(fiveAt(30, 0.5), NOW), "50% of the 5h gone");
+  assert.equal(terms.usagePaceText(inWindow("week opus", 5, 0.1, 7 * 86400), NOW), "10% of the week gone");
+  assert.equal(terms.usagePaceText(inWindow("day", 5, 0.25, 86400), NOW), "25% of the day gone");
+  assert.equal(terms.usagePaceText({ label: "week", percent: 5, resets_at: null }, NOW), null);
+});
+
+test("a header limit chip on course to run out is coloured and says so on hover", () => {
+  const nowSec = Date.now() / 1000;
+  const burning = { label: "week", percent: 40, resets_at: Math.round(nowSec + 5 * 86400) };
+  const header = render("lead", 380, true, { status: { ...lead, limits: [burning] } })("claudex-head-lead");
+  const chip = header.find(el => el.kids.includes("wk 40%"));
+  assert.ok(chip);
+  assert.notEqual(chip.attrs.text_color, theme.dim);
+  assert.match(chip.attrs.tooltip, /^Weekly usage limit · 40% used · 29% of the week gone · resets .+\nBurning fast: out around .+ at this pace$/);
+});
+
 test("a badge tooltip names its devs, warns as usage climbs and says why usage is missing", () => {
   const high = { ...codexProfile, limits: [{ ...five, percent: 80 }, { ...week, percent: 40 }] };
   const tip = (options, name = "Codex") => badge(team(1200, true, options), name).attrs.tooltip;
   const codex = tip({ devLabels: { "claudex.number": "3" }, profiles: { codex: { profile: high, account: "default" } } });
   assert.match(codex, /\nRunning now: 1 dev \(Dev #3\)\n/);
-  assert.match(codex, /\n5h ▓{8}░░ 80% used · resets .+\nWeek ▓{4}░{6} 40% used · resets .+\nGetting high$/);
+  assert.match(codex, /\n5h ▓{8}░░ 80% used · resets .+\nWeek ▓{4}░{6} 40% used · resets .+\n5h: Getting high$/);
   const out = { ...codexProfile, limits: [{ ...week, percent: 95 }] };
   assert.match(tip({ profiles: { codex: { profile: out, account: "default" } } }), /\nNearly out$/);
   assert.match(tip({ profiles: {} }), /\nAccount: default account\n[\s\S]*\nPlan usage\nNo usage report yet$/);

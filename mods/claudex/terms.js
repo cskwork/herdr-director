@@ -82,18 +82,99 @@ export function limitTip(label) {
 
 // ── Plan usage words, shared by the Dev Team badge tooltips and the side panel's Plan usage card ──
 export const USAGE_HIGH = 75, USAGE_OUT = 90; // % used: "Getting high", then "Nearly out"
+// Projected % used at the reset, at the current rate: "Getting high" from 85, "Burning fast" from 100, "Plenty left" up to 60.
+export const PACE_HIGH = 85, PACE_OUT = 100, PACE_PLENTY = 60, USAGE_PLENTY = 50;
+export const PACE_MIN = 0.05; // share of the window that must be gone before its rate means anything
 
-// "ok", "high" or "out" for a percentage used.
-export function usageLevel(percent) {
-  const p = Number(percent);
+// Window length in seconds from its label ("5h", "week", "week opus", "day", "2d", "90m"); null when unknown.
+export function windowSeconds(label) {
+  const text = String(label ?? "");
+  if (/^week\b/.test(text)) return 7 * 86400;
+  if (text === "day") return 86400;
+  const m = /^(\d+)([mhd])$/.exec(text);
+  return m ? Number(m[1]) * { m: 60, h: 3600, d: 86400 }[m[2]] : null;
+}
+
+// What the window is called in "31% of the week gone".
+function windowNoun(label) {
+  const text = String(label ?? "");
+  if (/^week\b/.test(text)) return "week";
+  if (text === "day" || /^\d+h$/.test(text)) return text;
+  return `${text} window`;
+}
+
+// How fast a window is being used (now in ms): {used, elapsed, projected, outAt}.
+// elapsed: share of the window gone (0–1), null without a known length and a reset within it;
+// projected: % used at the reset at this rate, null until PACE_MIN of the window is gone;
+// outAt: epoch seconds when it would reach 100% at this rate, only if that comes before the reset.
+export function usagePace(limit, now = Date.now()) {
+  const used = Number(limit?.percent);
+  const length = windowSeconds(limit?.label), reset = Number(limit?.resets_at);
+  const pace = { used, elapsed: null, projected: null, outAt: null };
+  if (!Number.isFinite(used) || !length || limit?.resets_at == null || !Number.isFinite(reset)) return pace;
+  const nowSec = now / 1000, left = reset - nowSec;
+  if (left > length * 1.02) return pace; // a reset further away than the window is long: not this window's
+  pace.elapsed = Math.max(0, Math.min(1, 1 - left / length));
+  if (pace.elapsed < PACE_MIN) return pace;
+  pace.projected = used / pace.elapsed;
+  if (used > 0 && used < 100) {
+    const outAt = nowSec + ((100 - used) / used) * pace.elapsed * length;
+    if (outAt < reset) pace.outAt = Math.round(outAt);
+  }
+  return pace;
+}
+
+// Verdict of one window: {level: "ok"|"high"|"out", label, text, rank} (rank: higher is worse).
+function windowVerdict(limit, now) {
+  const { used, projected, outAt } = usagePace(limit, now);
+  if (used >= USAGE_OUT) return { level: "out", label: "Nearly out", text: "Nearly out", rank: 4 };
+  if (projected != null && projected >= PACE_OUT) {
+    const at = outAt != null ? fmtReset(outAt, now) : null;
+    return { level: "high", label: "Burning fast", rank: 3,
+      text: at ? `Burning fast: out around ${at} at this pace` : "Burning fast" };
+  }
+  if (used >= USAGE_HIGH || (projected != null && projected >= PACE_HIGH)) {
+    return { level: "high", label: "Getting high", text: "Getting high", rank: 2 };
+  }
+  // Without a pace (no reset time, or too early in the window), the share used alone decides.
+  if (used < USAGE_PLENTY && (projected == null || projected <= PACE_PLENTY)) {
+    return { level: "ok", label: "Plenty left", text: "Plenty left", rank: 0 };
+  }
+  return { level: "ok", label: "On track", text: "On track", rank: 1 };
+}
+
+// Overall verdict over the windows that report a percentage, from the worst one; null when none does.
+// {level, label (short, for tight rows), text (full, names the window when several are shown), window}.
+export function usageStatus(limits, now = Date.now()) {
+  const shown = usageLimits(limits);
+  if (!shown.length) return null;
+  let worst = null, window = null;
+  for (const l of shown) {
+    const v = windowVerdict(l, now);
+    if (!worst || v.rank > worst.rank) [worst, window] = [v, l];
+  }
+  const named = shown.length > 1 && worst.rank > 0;
+  return { level: worst.level, label: worst.label, window: window.label,
+    text: named ? `${limitName(window.label)}: ${worst.text}` : worst.text };
+}
+
+// Plain verdict text ("Plenty left", "Week: Burning fast: out around Dec 21 14:00 at this pace"…); null without data.
+export function usageVerdict(limits, now = Date.now()) {
+  return usageStatus(limits, now)?.text ?? null;
+}
+
+// "ok", "high" or "out": for a window ({label, percent, resets_at}), its verdict's level, pace included
+// ("Burning fast" counts as high); for a bare percentage, the share used alone.
+export function usageLevel(limit, now = Date.now()) {
+  if (limit != null && typeof limit === "object") return windowVerdict(limit, now).level;
+  const p = Number(limit);
   return p >= USAGE_OUT ? "out" : p >= USAGE_HIGH ? "high" : "ok";
 }
 
-// Plain verdict over the windows that report a percentage, from the most used one; null when none does.
-export function usageVerdict(limits) {
-  const used = usageLimits(limits).map((l) => l.percent);
-  if (!used.length) return null;
-  return { out: "Nearly out", high: "Getting high", ok: "Plenty left" }[usageLevel(Math.max(...used))];
+// "31% of the week gone", or null when the window's length or reset is unknown.
+export function usagePaceText(limit, now = Date.now()) {
+  const { elapsed } = usagePace(limit, now);
+  return elapsed == null ? null : `${Math.round(elapsed * 100)}% of the ${windowNoun(limit.label)} gone`;
 }
 
 // Text bar of the share used: "▓▓▓░░░░░░░" for 31 % on 10 cells.
@@ -116,9 +197,9 @@ export function usageLimits(limits) {
     .map((l, i) => [l, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([l]) => l);
 }
 
-// "5h ▓▓▓░░░░░░░ 31% used · resets 15:40".
+// "Week ▓▓▓▓▓▓░░░░ 58% used · 31% of the week gone · resets Dec 22 09:00".
 export function usageLine(limit, now = Date.now()) {
-  const reset = fmtReset(limit.resets_at, now);
+  const reset = fmtReset(limit.resets_at, now), pace = usagePaceText(limit, now);
   return `${limitName(limit.label)} ${usageBar(limit.percent)} ${Math.round(Number(limit.percent))}% used`
-    + (reset ? ` · resets ${reset}` : "");
+    + (pace ? ` · ${pace}` : "") + (reset ? ` · resets ${reset}` : "");
 }

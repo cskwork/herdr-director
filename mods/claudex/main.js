@@ -34,7 +34,7 @@
 // missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Switch } from "gpui-base";
-import { ago, claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok, usageLimits, usageLine, usageVerdict } from "./terms.js";
+import { ago, claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { FilesPart } from "./files.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
@@ -2247,16 +2247,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return m ? { label: m.label, tip: m.tip, danger: st.mode === "yolo" } : null;
   }
   limitText(l) {
-    const reset = fmtReset(l.resets_at);
-    return `${limitTip(l.label)} · ${l.percent}% used${reset ? ` · resets ${reset}` : ""}`;
+    const reset = fmtReset(l.resets_at), pace = usagePaceText(l), status = usageStatus([l]);
+    return `${limitTip(l.label)} · ${l.percent}% used${pace ? ` · ${pace}` : ""}${reset ? ` · resets ${reset}` : ""}`
+      + (status && status.level !== "ok" ? `\n${status.text}` : "");
   }
   limitChip(t, l, compact) {
+    // Coloured by the verdict too (terms.js): on course to run out reads like 75 % used, nearly out like 90 %.
     const used = Math.max(0, Math.min(1, l.percent / 100));
-    const color = used < 0.7 ? t.dim : limitColor(t.background, used);
+    const heat = Math.max(used, { ok: 0, high: 0.75, out: 0.9 }[usageLevel(l)]);
+    const color = heat < 0.7 ? t.dim : limitColor(t.background, heat);
     const chip = h_flex().flex_none().items_center().tooltip(this.limitText(l));
     if (compact) return chip.whitespace_nowrap().text_color(color)
       .child(`${l.label === "week" ? "wk" : l.label} ${Math.round(l.percent)}%`);
-    const track = div().flex_none().w(38).h(7).rounded(3).bg(used < 0.7 ? t.selected : color + "32");
+    const track = div().flex_none().w(38).h(7).rounded(3).bg(heat < 0.7 ? t.selected : color + "32");
     if (used < 1) track.child(div().h_full().rounded(3).w(Math.max(2, 38 * (1 - used))).bg(color));
     return chip.gap(4).text_color(t.dim).child(l.label).child(track);
   }

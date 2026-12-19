@@ -551,7 +551,7 @@ test("the Plan usage card shows each account's 5h and week bars, and hides to a 
   for (const label of ["Codex", "c@example.org", "Nearly out", "5h", "31%", "wk", "92%", "Claude Code", "default", "Plenty left", "10%"])
     assert.ok(labels.includes(label), label);
   assert.ok(tooltips.includes("5h ▓▓▓░░░░░░░ 31% used"));
-  assert.ok(tooltips.includes("Codex · Devs\nAccount: c@example.org\n5h ▓▓▓░░░░░░░ 31% used\nWeek ▓▓▓▓▓▓▓▓▓░ 92% used\nNearly out"));
+  assert.ok(tooltips.includes("Codex · Devs\nAccount: c@example.org\n5h ▓▓▓░░░░░░░ 31% used\nWeek ▓▓▓▓▓▓▓▓▓░ 92% used\nWeek: Nearly out"));
   assert.ok(tooltips.some(tip => tip.startsWith("Claude Code · Lead and devs\nAccount: Default account\n")));
   clicks.get("cxf-usage-hide")({}, { notify() {} });
   assert.deepEqual(JSON.parse(store.get("claudex.files.view"))["/repo"], { sel: "/repo", filter: "changed", base: "branch", usage: false });

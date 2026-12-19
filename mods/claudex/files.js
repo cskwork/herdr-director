@@ -14,7 +14,7 @@ import { exec, props, settings, terminals, theme, watchFolder } from "herdr";
 import { READ, EMPTY_TREE, RANK, parseWorktrees, parseNumstatZ, parseNameStatusZ, parseStatusZ, parseCounts, totals, devWorktree, stateOf as fileState } from "./gitstat.js";
 import { openEditor } from "./editor.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
-import { USAGE_HIGH, limitName, usageLevel, usageLine, usageVerdict } from "./terms.js";
+import { limitName, usageLevel, usageLine, usageStatus } from "./terms.js";
 
 const VIEW_KEY = "claudex.files.view";      // localStorage: { "<abs folder>": { sel, filter, base, usage } }
 const PER_FOLDER = 500, TOTAL = 5000;       // "All" tree limits
@@ -23,7 +23,7 @@ const MAX_ROWS = 2000;                      // rows of the "Changed" list
 const POLL_MS = 10000, DEBOUNCE_MS = 300;
 const FEW_WORKTREES = 6;                    // more than this: the selector shows the useful ones and "+N"
 const USAGE_ROWS = 4, USAGE_MAX_H = 190, USAGE_TRACK = 56; // Plan usage card: rows, height cap, bar width (px)
-// Usage colours by level (terms.js thresholds): green, then yellow from 75 %, red from 90 %.
+// Usage colours by verdict level (terms.js: share used and pace): green, yellow when getting high or burning fast, red when nearly out.
 const USAGE_COLOR = { ok: (t) => t.ansi2, high: (t) => t.ansi3, out: (t) => t.ansi1 };
 const MARK = { M: "M", T: "M", A: "A", C: "A", "?": "A", D: "D", R: "R", U: "U" };
 
@@ -537,25 +537,25 @@ export class FilesPart {
   }
 
   usageBar(t, l) {
-    const used = Math.max(0, Math.min(100, Number(l.percent))), color = USAGE_COLOR[usageLevel(used)](t);
+    const used = Math.max(0, Math.min(100, Number(l.percent))), level = usageLevel(l), color = USAGE_COLOR[level](t);
     return h_flex().id(`cxf-usage-bar-${l.label}`).flex_none().gap(4).items_center().tooltip(usageLine(l))
       .child(div().flex_none().text_color(t.dim).child(l.label === "week" ? "wk" : limitName(l.label)))
       .child(div().flex_none().w(USAGE_TRACK).h(4).rounded(2).bg(t.selected || t.border)
         .child(div().h_full().rounded(2).w(Math.max(used > 0 ? 2 : 0, Math.round(USAGE_TRACK * used / 100))).bg(color)))
-      .child(div().flex_none().w(30).text_color(used >= USAGE_HIGH ? color : t.dim).child(`${Math.round(used)}%`));
+      .child(div().flex_none().w(30).text_color(level !== "ok" ? color : t.dim).child(`${Math.round(used)}%`));
   }
 
   usageRow(t, row) {
-    const verdict = usageVerdict(row.limits), level = usageLevel(Math.max(...row.limits.map((l) => Number(l.percent))));
+    const status = usageStatus(row.limits), level = status?.level ?? "ok";
     const account = row.account ? `${row.account.label}${row.account.default ? " (default account)" : ""}` : "Default account";
     const who = row.roles.length > 1 ? "Lead and devs" : row.roles[0] === "lead" ? "Lead" : "Devs";
-    const tip = [`${row.name} · ${who}`, `Account: ${account}`, ...row.limits.map((l) => usageLine(l)), verdict].join("\n");
+    const tip = [`${row.name} · ${who}`, `Account: ${account}`, ...row.limits.map((l) => usageLine(l)), status?.text].filter(Boolean).join("\n");
     const two = row.limits.slice(0, 2);
     return v_flex().id(`cxf-usage-${row.engine}-${row.account?.label ?? ""}`).gap(2).py(3).tooltip(tip)
       .child(h_flex().gap(6).items_center()
         .child(div().flex_none().font_semibold().text_color(this.view.engineTint?.(t, row.engine) || t.foreground).child(row.name))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(cut(row.account?.label ?? "default", 28)))
-        .child(div().flex_none().text_color(level === "ok" ? t.dim : USAGE_COLOR[level](t)).child(verdict)))
+        .child(div().flex_none().text_color(level === "ok" ? t.dim : USAGE_COLOR[level](t)).child(status?.label ?? "")))
       .child(h_flex().gap(10).items_center().children(two.map((l) => this.usageBar(t, l))));
   }
 
