@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.2] - 2026-12-19
+
+- Follow the verified lead's Git project and require consent outside Git (dcebfbc)
+- Cancel stale lead restarts and start directly from a verified shell (4975143)
+
 ## [0.1.1] - 2026-12-19
 
 - feat: bump the version and generate release notes on main pushes (0bd6a42)
