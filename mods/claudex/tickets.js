@@ -29,7 +29,9 @@ export function ticketView(view) {
   const selected = Array.isArray(view?.columns) ? view.columns : null;
   return {
     boardView: view?.boardView === "list" ? "list" : "board",
-    boardWidth: view?.boardWidth === "auto" ? "auto" : "default",
+    // Older views saved "default" even when the user never chose a layout.
+    widthVersion: 1,
+    boardWidth: view?.widthVersion === 1 && view.boardWidth === "default" ? "default" : "auto",
     showDone: view?.showDone === true,
     columnsVersion: 2,
     columns: STATUSES.filter((s) => selected

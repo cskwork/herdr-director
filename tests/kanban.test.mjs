@@ -56,12 +56,18 @@ test("only moving into blocked or canceled requires a fresh comment", () => {
   assert.ok(commentError("a".repeat(4001)));
 });
 
+test("Board layout starts on Auto and respects versioned width choices", () => {
+  assert.equal(ticketView().boardWidth, "auto");
+  assert.equal(ticketView({ boardWidth: "default" }).boardWidth, "auto");
+  assert.equal(ticketView({ boardWidth: "auto" }).boardWidth, "auto");
+  assert.equal(ticketView({ widthVersion: 1, boardWidth: "default" }).boardWidth, "default");
+  assert.equal(ticketView({ widthVersion: 1, boardWidth: "auto" }).boardWidth, "auto");
+  assert.equal(ticketView({ widthVersion: 1, boardWidth: "wide" }).boardWidth, "auto");
+});
+
 test("migrate saved columns once and keep canceled hidden independently of done", () => {
   assert.equal(ticketView().boardView, "board");
   assert.equal(ticketView({ boardView: "unknown" }).boardView, "board");
-  assert.equal(ticketView().boardWidth, "default");
-  assert.equal(ticketView({ boardWidth: "wide" }).boardWidth, "default");
-  assert.equal(ticketView({ boardWidth: "auto" }).boardWidth, "auto");
   assert.deepEqual(ticketView().columns, ["backlog", "todo", "doing", "blocked", "review"]);
   const legacy = ticketView({ board: true, columns: ["done", "review", "todo"], owners: ["dev"], onlyNow: true });
   assert.deepEqual(legacy.columns, ["todo", "blocked", "review", "done"]);
@@ -278,6 +284,7 @@ test("Dev numbers preserve other owners and legacy tickets fall back to their sl
 test("Board stacks collapsible groups and switches to fixed columns at 700 logical px", async () => {
   const h = host();
   await h.open("board");
+  await h.click("width-default");
   assert.deepEqual(h.labels.slice(0, 7), ["Claudex Board", "6 open", "Board", "List", "Filters · 0", "+ New", "Show done"]);
   assert.equal(h.elements.get("cxt-header").direction, "row");
   assert.ok(!h.labels.includes("T-4"));
@@ -327,7 +334,7 @@ test("Board List keeps the same groups, counts and filters and restores the mode
   const cards = h.cards();
   await h.click("view-list");
   assert.deepEqual(h.scroll, [["cxt-board-list", "overflow_y_scrollbar"]]);
-  assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
+  assert.equal(h.elements.get("cxt-board-list").maxWidth, undefined);
   assert.deepEqual(h.rows(), cards);
   assert.deepEqual(h.cards(), []);
   assert.deepEqual([...h.elements.keys()].filter(k => k.startsWith("cxt-section-")),
@@ -372,10 +379,12 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   assert.equal(h.elements.get("cxt-width").flex, "flex_1");
   await h.resize({ width: 2400 });
   const columns = () => h.elements.get("cxt-board").children.map(g => [g.width, g.flex, g.minWidth]);
-  assert.deepEqual(columns(), Array(5).fill([300, "flex_none", undefined]));
-  await h.click("width-default");
+  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
+  await h.click("width-auto");
   assert.equal(h.commands.length, 1);
   assert.ok(!("boardWidth" in JSON.parse(h.storage.get(h.part.viewKey) || "{}")));
+  await h.click("width-default");
+  assert.deepEqual(columns(), Array(5).fill([300, "flex_none", undefined]));
   await h.click("width-auto");
   assert.equal(JSON.parse(h.storage.get(h.part.viewKey)).boardWidth, "auto");
   assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
@@ -393,16 +402,15 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   const stack = h.elements.get("cxt-stack").children;
   assert.ok(stack.length && stack.every(g => g.flex === "flex_none" && g.width === undefined && g.minWidth === undefined));
   await h.open("board", "/other");
+  await h.click("width-default");
+  assert.equal(JSON.parse(h.storage.get(h.part.viewKey)).widthVersion, 1);
+  await h.open("board", "/other");
+  assert.equal(h.part.view.boardWidth, "default");
   await h.click("view-list");
   assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
   await h.open("board");
   await h.resize({ width: 2400 });
   assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
-  await h.click("width-default");
-  assert.deepEqual(columns(), Array(5).fill([300, "flex_none", undefined]));
-  await h.open("board");
-  await h.click("view-list");
-  assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
 });
 
 // A small flex solver for one row: fixed children keep their width (within min and max), flex_1 children
@@ -425,7 +433,6 @@ test("Board width Auto fits 3, 5 and 7 columns in the window at 1280 and 900 px,
   h.items = STATUSES.map((status, i) => ticket(i + 1, status,
     { title: "A long ticket title that cannot fit in a narrow column " + i }));
   await h.open("board");
-  await h.click("width-auto");
   for (const editing of [false, true]) {
     for (const window of [1280, 900]) {
       for (const count of [3, 5, 7]) {
