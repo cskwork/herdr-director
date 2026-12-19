@@ -18,7 +18,9 @@ Sources
   `~/.gemini/antigravity-cli/log/cli-*.log`; limits from `agy usage --json` (window weekly → "week", used = 1 -
   remaining_fraction), cached 5 minutes in `$XDG_CACHE_HOME/claudex/agy-usage.json` and refreshed by a detached
   `claudex-status _agy-usage`, never waited on. `models` caches `agy models` a day (`agy-models.json`). The agy
-  executable: $CLAUDEX_AGY, else config.json's "agy" command up to its agy word, else agy on PATH.
+  executable: $CLAUDEX_AGY, else config.json's "agy" command up to its agy word, else agy on PATH, else
+  `mise which agy` (asked once, kept in `agy-path.json` while the path exists). When Herdr's PATH lacks mise or
+  its shims, a `mise …` launcher runs mise from its usual install path and a bare agy runs the mise-resolved one.
 - Claude Code:
   * the snapshot `claudex-statusline` saves (`$XDG_CACHE_HOME/claudex/claude/<terminal>.json`: the statusline JSON
     Claude Code pipes to it): model, cost, context_window, rate_limits, effort, session_id, transcript_path;
@@ -1176,9 +1178,55 @@ def _herdr_data() -> Path:
     return Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config" / "herdr-app") / "data" / "claudex"
 
 
+# Where mise usually lives when Herdr's PATH has neither mise nor its shims (Herdr starts outside a login shell).
+MISE_HOMES = ("~/.local/bin/mise", "~/.local/share/mise/bin/mise", "/opt/homebrew/bin/mise", "/usr/local/bin/mise")
+
+
+def _executable(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def mise_bin() -> str | None:
+    """mise on PATH, else at a usual install path."""
+    return shutil.which("mise") or next((p for p in map(os.path.expanduser, MISE_HOMES) if _executable(p)), None)
+
+
+def mise_agy() -> str | None:
+    """agy's real path as `mise which agy` gives it, asked once and kept in agy-path.json while it exists."""
+    cached = _read_json(cache_root() / "agy-path.json").get("path")
+    if isinstance(cached, str) and _executable(cached):
+        return cached
+    mise = mise_bin()
+    if not mise:
+        return None
+    try:
+        res = subprocess.run([mise, "which", "agy"], capture_output=True, text=True, timeout=10, check=False,
+                             stdin=subprocess.DEVNULL, cwd=str(Path.home()))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = res.stdout.strip().splitlines()[-1].strip() if res.returncode == 0 and res.stdout.strip() else ""
+    if not (os.path.isabs(found) and _executable(found)):
+        return None
+    _write_cache("agy-path.json", {"path": found, "at": int(time.time())})
+    return found
+
+
+def _runnable(words: list[str], sets: int) -> list[str] | None:
+    """words with its program made runnable without the shell's PATH: mise or agy at their resolved paths."""
+    program = words[sets]
+    if os.path.dirname(program):
+        return words if _executable(program) else None
+    if shutil.which(program):
+        return words
+    name = Path(program).name
+    found = mise_bin() if name == "mise" else mise_agy() if name in AGY_PROGRAMS else None
+    return [*words[:sets], found, *words[sets + 1:]] if found else None
+
+
 def agy_command() -> list[str] | None:
     """argv that runs the agy executable for a subcommand: $CLAUDEX_AGY or config.json's "agy" up to the agy
-    word (a launcher like `mise x -- agy` stays, flags after it go), else agy on PATH."""
+    word (a launcher like `mise x -- agy` stays, flags after it go), else agy on PATH, else `mise which agy`.
+    mise and agy are found at their usual or mise-resolved paths when PATH lacks them (Herdr's own PATH)."""
     for command in (os.environ.get("CLAUDEX_AGY"), _read_json(_herdr_data() / "config.json").get("agy")):
         if not isinstance(command, str) or not command.strip():
             continue
@@ -1196,8 +1244,10 @@ def agy_command() -> list[str] | None:
             words[sets] = f"{name}={os.path.expanduser(os.path.expandvars(value))}"
             sets += 1
         words[sets:] = [os.path.expanduser(w) for w in words[sets:]]
-        return ["env", *words] if sets else words
-    found = next((shutil.which(name) for name in AGY_PROGRAMS if shutil.which(name)), None)
+        words = _runnable(words, sets) if sets < len(words) else None
+        if words:
+            return ["env", *words] if sets else words
+    found = next((shutil.which(name) for name in AGY_PROGRAMS if shutil.which(name)), None) or mise_agy()
     return [found] if found else None
 
 

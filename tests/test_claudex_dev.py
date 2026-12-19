@@ -1858,11 +1858,27 @@ def test_agy_argv_yolo_and_safe(settings):
         "/opt/bin/antigravity", "--model", "old", cd.AGY_YOLO, "--effort", "max"]
 
 
-def test_agy_wrapper_owns_mode(settings):
-    """A launcher Claudex cannot see into keeps its own permissions; model and effort still apply."""
-    wrapper = ["mise", "x", "--", "agy"]
+def test_agy_known_launchers_count_as_agy(settings):
+    """`mise x -- agy` and friends run agy itself: yolo, model and effort apply to agy's own arguments only."""
+    for launcher in (["mise", "x", "--", "agy"], ["mise", "exec", "agy", "--", "agy"],
+                     ["mise", "x", "agy@latest", "--", "agy"], ["env", "A=1", "mise", "x", "--", "agy"]):
+        assert cd.build_argv(_spec("agy", launcher, model="m", effort="low")) == [
+            *launcher, cd.AGY_YOLO, "--model", "m", "--effort", "low"], launcher
+        assert cd.build_argv(_spec("agy", launcher, mode="safe")) == launcher
+    # The launcher's own words stay: only agy's --model, --effort and skip flag are replaced.
+    base = ["mise", "x", "--model", "keep", "--", "agy", cd.AGY_YOLO, "--model", "old"]
+    assert cd.build_argv(_spec("agy", base, mode="safe", model="new")) == [
+        "mise", "x", "--model", "keep", "--", "agy", "--model", "new"]
+    # mise exec without its -- separator is not followed.
+    assert cd.build_argv(_spec("agy", ["mise", "x", "agy"])) == ["mise", "x", "agy"]
+
+
+def test_agy_opaque_wrapper_owns_mode(settings, caplog):
+    """A script Claudex cannot see into keeps its own permissions; model and effort still apply."""
+    wrapper = ["/usr/local/bin/my-agy", "--fast"]
     assert cd.build_argv(_spec("agy", wrapper, model="m")) == [*wrapper, "--model", "m"]
     assert cd.build_argv(_spec("agy", wrapper, mode="safe")) == wrapper
+    assert "wrapper" in caplog.text
 
 
 def test_agy_has_one_account(settings, caplog):

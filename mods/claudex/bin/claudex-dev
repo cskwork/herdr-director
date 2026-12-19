@@ -77,7 +77,8 @@ Full engines run the base command plus Claudex's flags:
       already in the base is replaced by the one picked here.
     - A base that is a wrapper Claudex cannot see into (its program, after `env` and VAR=value words, is not
       `codex` / `claude` / `agy`, e.g. `mise codex`) gets model, effort and folder trust. The wrapper owns yolo,
-      the daemon, the TUI and the settings.
+      the daemon, the TUI and the settings. For agy, known launchers count as agy itself (`mise x -- agy`,
+      `mise exec agy@latest -- agy`, `mise -- agy`): yolo, model and effort apply to agy's own arguments.
     - mode safe removes the yolo flags visible in the base (not those inside a wrapper) and adds none: the dev then
       asks before acting, and every approval is an exit 3 for the lead to answer.
 
@@ -472,8 +473,10 @@ def _program(argv: list[str]) -> str:
     return Path(argv[i]).name if i < len(argv) else ""
 
 
-def _launches_full_engine(argv: list[str]) -> bool:
-    """Follow known launchers in command position only, as in main.js engineOffset."""
+def _engine_offset(argv: list[str], programs: tuple[str, ...] | dict, packages: tuple[str, ...] = ()) -> int:
+    """Index just past `programs` when argv runs one directly or through a known launcher (`mise exec|x … --`,
+    `mise --`, `npx`/`bunx` with one of `packages` or a program name), else 0. Command position only, as in
+    main.js engineOffset: an opaque script can take the name as data and owns its own flags."""
     i = 0
     while i < len(argv):
         start = _program_index(argv, i)
@@ -482,14 +485,14 @@ def _launches_full_engine(argv: list[str]) -> bool:
             continue
         program = Path(argv[i]).name
         i += 1
-        if program in FULL_ENGINES or program in AGY_PROGRAMS:
-            return True
+        if program in programs:
+            return i
         if program == "mise":
             if i < len(argv) and argv[i] in ("exec", "x"):
                 try:
                     i = argv.index("--", i + 1) + 1
                 except ValueError:
-                    return False
+                    return 0
             elif i < len(argv) and argv[i] == "--":
                 i += 1
         elif program in ("npx", "bunx"):
@@ -500,13 +503,18 @@ def _launches_full_engine(argv: list[str]) -> bool:
             if i < len(argv):
                 package = argv[i]
                 if package.startswith("@"):
-                    return any(package == name or package.startswith(name + "@")
-                               for name in ("@anthropic-ai/claude-code", "@openai/codex"))
-                if package.partition("@")[0] in FULL_ENGINES:
-                    return True
+                    hit = any(package == name or package.startswith(name + "@") for name in packages)
+                    return i + 1 if hit else 0
+                if package.partition("@")[0] in programs:
+                    return i + 1
         else:
-            return False
-    return False
+            return 0
+    return 0
+
+
+def _launches_full_engine(argv: list[str]) -> bool:
+    """Whether argv runs a full engine, directly or through a known launcher."""
+    return _engine_offset(argv, (*FULL_ENGINES, *AGY_PROGRAMS), ("@anthropic-ai/claude-code", "@openai/codex")) > 0
 
 
 def with_account(argv: list[str], engine: str, account: str) -> list[str]:
@@ -619,7 +627,10 @@ def build_argv(spec: DevSpec) -> list[str]:
         if spec.mode == "yolo":
             argv.extend(flag for flag in YOLO_FLAGS.get(spec.engine, ()) if flag not in argv)
         return argv
-    plain = _program(argv) in (AGY_PROGRAMS if spec.engine == "agy" else (spec.engine,))
+    # agy follows known launchers (`mise x -- agy`, `mise exec agy@latest -- agy`): they run agy itself, so its
+    # flags apply as for a plain agy. Claude and Codex keep the wrapper rule.
+    offset = _engine_offset(argv, AGY_PROGRAMS) if spec.engine == "agy" else 0
+    plain = offset > 0 if spec.engine == "agy" else _program(argv) == spec.engine
     yolo = spec.mode == "yolo"
     if not plain and not yolo:
         log.warning("mode safe: %s is a wrapper, its own flags may still skip approvals", _program(spec.base))
@@ -643,6 +654,8 @@ def build_argv(spec: DevSpec) -> list[str]:
             argv += ["-c", f'model_reasoning_effort="{spec.effort}"']
         return with_account(argv, spec.engine, spec.account)
     if spec.engine == "agy":
+        # Through a launcher only agy's own arguments change: the launcher's stay as they are.
+        head, argv = (argv[:offset], argv[offset:]) if plain else ([], argv)
         if spec.model:
             argv = _drop_option(argv, ("--model",))
         if spec.effort:
@@ -651,6 +664,7 @@ def build_argv(spec: DevSpec) -> list[str]:
             argv = [t for t in argv if t != AGY_YOLO]
             if yolo:
                 argv.append(AGY_YOLO)
+        argv = head + argv
         if spec.model:
             argv += ["--model", spec.model]
         if spec.effort:

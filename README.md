@@ -107,7 +107,7 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 - **Side panel**, on the right (toggle it with **Side panel**): a **Files** tab with one chip per worktree and
   the files each branch changed with `+`/`−` counts, and a compact **Tickets** tab. Click a file to open it in
   the built-in editor (**Ctrl+S** saves, **Ctrl+F** finds, **Ctrl+G** goes to a line). A small **Plan usage**
-  card at the bottom shows each account's 5h and weekly usage (hide it with **▾**, bring it back with **Usage**).
+  card at the bottom shows each account's 5h, day and weekly usage (hide it with **▾**, bring it back with **Usage**).
 
 Claudex follows the project the lead works on. When the lead creates a ticket or starts a dev in another
 Git repository, the bar, devs, the side panel and Settings switch to that repository.

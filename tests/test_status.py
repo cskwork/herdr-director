@@ -41,6 +41,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HERDR_APP_HOME", str(tmp_path / "herdr"))
     cs.basic_names.cache_clear()
+    monkeypatch.setattr(cs, "mise_bin", lambda: None)  # never ask the real mise; agy lookup tests put it back
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_MODEL", "HC_TERMINAL_ID", "CLAUDEX_USER_STATUSLINE",
                 "CLAUDEX_AGY"):
@@ -1231,18 +1232,59 @@ def test_agy_models_cached_a_day(env, monkeypatch):
     assert _run_status("models", "--engine", "agy", "--refresh") == want  # a failure keeps the cache
 
 
+MISE_BIN = cs.mise_bin
+
+
+def _exe(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return str(path)
+
+
 def test_agy_command_from_env_and_config(env, monkeypatch):
-    monkeypatch.setattr(cs.shutil, "which", lambda name: None)
-    monkeypatch.delenv("CLAUDEX_AGY", raising=False)
+    on_path: dict = {}
+    monkeypatch.setattr(cs.shutil, "which", lambda name: on_path.get(name))
+    monkeypatch.setattr(cs, "MISE_HOMES", ())
+    monkeypatch.setattr(cs, "mise_bin", MISE_BIN)
     assert cs.agy_command() is None
     folder = env["tmp"] / "herdr/data/claudex"
     folder.mkdir(parents=True)
     (folder / "config.json").write_text(json.dumps({"agy": "FOO=$HOME/x mise x -- agy --sandbox"}))
+    assert cs.agy_command() is None  # mise is nowhere: the launcher cannot run
+    on_path["mise"] = "/usr/bin/mise"
     assert cs.agy_command() == ["env", f"FOO={env['home']}/x", "mise", "x", "--", "agy"]
+    agy = _exe(env["home"] / "bin/antigravity")
     monkeypatch.setenv("CLAUDEX_AGY", "~/bin/antigravity --flag")
-    assert cs.agy_command() == [f"{env['home']}/bin/antigravity"]
+    assert cs.agy_command() == [agy]
     monkeypatch.setenv("CLAUDEX_AGY", "wrapper-without-agy")
     assert cs.agy_command()[:3] == ["env", f"FOO={env['home']}/x", "mise"]  # falls through to config.json
+
+
+def test_agy_command_without_mise_on_path(env, monkeypatch):
+    """Herdr's PATH has neither mise nor its shims: mise runs from its install path, a bare agy is mise-resolved once."""
+    monkeypatch.setattr(cs.shutil, "which", lambda name: None)
+    mise = _exe(env["home"] / ".local/bin/mise")
+    monkeypatch.setattr(cs, "MISE_HOMES", ("~/.local/bin/mise",))
+    monkeypatch.setattr(cs, "mise_bin", MISE_BIN)
+    folder = env["tmp"] / "herdr/data/claudex"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(json.dumps({"agy": "mise x -- agy"}))
+    assert cs.agy_command() == [mise, "x", "--", "agy"]
+    real = _exe(env["home"] / ".local/share/mise/installs/agy/latest/agy")
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{real}\n", stderr="")
+    monkeypatch.setattr(cs.subprocess, "run", fake_run)
+    (folder / "config.json").write_text(json.dumps({"agy": "agy"}))
+    assert cs.agy_command() == [real]
+    (folder / "config.json").write_text("{}")
+    assert cs.agy_command() == [real] and calls == [[mise, "which", "agy"]]  # cached in agy-path.json
+    Path(real).unlink()
+    monkeypatch.setattr(cs.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "no agy"))
+    assert cs.agy_command() is None
 
 
 def test_agy_defaults_settings_log_and_auth(env, monkeypatch):

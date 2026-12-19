@@ -279,10 +279,12 @@ working, done, blocked), so readiness and turn detection work as for the other e
 Base commands: `$CLAUDEX_CODEX` / `$CLAUDEX_CLAUDE` / `$CLAUDEX_AGY` override the configured ones. A flag already in the base command
 is never added twice (clap rejects duplicates); a model/effort flag there is replaced. A **wrapper** base command
 (the program run, after `env VAR=…`, is not `codex`, `claude`, or `agy`/`antigravity` for agy) gets only model and effort: it carries its own
-mode flags. For the **lead** (first start, restart and its fresh-session fallback alike), known launchers count as the
+mode flags. For **agy devs**, known launchers count as agy itself: `mise x -- agy`, `mise exec agy -- agy`,
+`mise x agy@latest -- agy`, `mise -- agy` get the yolo flag, model and effort, changed among agy's own arguments
+only (the launcher's words stay). For the **lead** (first start, restart and its fresh-session fallback alike), known launchers count as the
 engine and get the mode flags too: `mise claude|codex`, `mise exec|x … -- claude|codex`, `npx`/`bunx` with
-`@anthropic-ai/claude-code` / `@openai/codex`; any other program (a custom script) stays opaque. Devs
-(`claudex-dev`) keep the wrapper rule. `--no-daemon` and the inline TUI are required inside Herdr (a shared Codex daemon mixes identities; the alternate
+`@anthropic-ai/claude-code` / `@openai/codex`; any other program (a custom script) stays opaque. Claude and Codex
+devs (`claudex-dev`) keep the wrapper rule. `--no-daemon` and the inline TUI are required inside Herdr (a shared Codex daemon mixes identities; the alternate
 screen hides the scrollback the feed and `hc read` need).
 
 For direct and recognized lead commands, `safe` removes explicit bypass flags, including Codex `--yolo`,
