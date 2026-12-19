@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.13] - 2026-12-19
+
+- Use Auto as the initial Board layout (0a202a8)
+- Show Dev Team plan usage only in badge tooltips (614d878)
+
 ## [0.1.12] - 2026-12-19
 
 - Tell Update when the clone has local commits origin lacks (20da11b)
