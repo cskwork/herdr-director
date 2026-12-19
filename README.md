@@ -115,7 +115,8 @@ New tickets go to a **Dev** by default. You can also assign them to the **Lead**
 
 **Board** opens **Claudex Board** in its own Herdr tab. Switch between **Board** (Kanban, one column per status)
 and **List** (compact rows under collapsible status headings). Each project remembers your choice, and both views
-share the filters, **Show done** and the editor. The statuses are:
+share the filters, **Show done** and the editor. **Default | Auto** at the right of the header keeps 300 px
+columns or fits the columns and the list to the window. The statuses are:
 
 | Status | Meaning |
 | --- | --- |
