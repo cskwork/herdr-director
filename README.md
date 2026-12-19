@@ -179,10 +179,17 @@ See [RECIPE.md](RECIPE.md) for the tab layout and behavior, and [CONTRACT.md](CO
 
 ## Versioning
 
-Run `scripts/push --install-hook` once per clone to block pushes to `main` without a version bump and changelog entry.
-Use `scripts/push` to push to `origin/main`. Each push bumps the patch version (`0.1.x`), adds commit subjects to
-[`CHANGELOG.md`](CHANGELOG.md) and pushes the release tag. For a minor or major release, edit and commit
-`VERSION` by hand before running `scripts/push`.
+Use `git push` as usual. On each push to `main`, including a merged pull request, the
+[Release workflow](.github/workflows/release.yml) bumps the patch version in `VERSION`, adds commit
+subjects to [`CHANGELOG.md`](CHANGELOG.md) and tags the release commit with `vX.Y.Z`.
+After the workflow finishes, run `git pull` on `main` to get the release commit.
+
+For a minor or major release, set `VERSION` to the new version (for example, `0.2.0`) in your commit
+or pull request. The workflow keeps that version.
+
+If you installed the old Claudex hook, check that `.git/hooks/pre-push` still starts with the
+`# Installed by scripts/push --install-hook` comment after the shebang. Only then run
+`rm .git/hooks/pre-push` from the main checkout.
 
 ## License
 

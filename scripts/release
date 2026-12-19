@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Prepare the release commit and annotated tag locally. The workflow publishes both.
+set -euo pipefail
+
+die() {
+  echo "scripts/release: $*" >&2
+  exit 1
+}
+
+cd "$(git rev-parse --show-toplevel)"
+[[ $(git symbolic-ref --quiet HEAD) == refs/heads/main ]] || die "check out main first"
+changes=$(git status --porcelain --untracked-files=no)
+[[ -z $changes ]] || die "uncommitted changes to tracked files"
+
+base=$(git describe --tags --match 'v*' --abbrev=0 HEAD) || die "no reachable v* tag"
+pending=$(git log --format='%s (%h)' "$base..HEAD" | sed '/^release: v/d')
+if [[ -z $pending ]]; then
+  echo "nothing to release"
+  exit 0
+fi
+
+# Match the version format accepted by claudex-update.
+number='(0|[1-9][0-9]*)'
+pattern="^$number[.]$number[.]$number$"
+previous=${base#v}
+current=$(git show HEAD:VERSION)
+[[ $previous =~ $pattern ]] || die "expected a vX.Y.Z tag, found $base"
+[[ $current =~ $pattern ]] || die "expected VERSION in X.Y.Z format"
+
+version=$current
+if [[ $current == "$previous" ]]; then
+  version="${current%.*}.$((${current##*.} + 1))"
+else
+  latest=$(printf '%s\n' "$previous" "$current" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+  [[ $current == "$latest" ]] || die "VERSION $current is lower than $base"
+fi
+if git show-ref --verify --quiet "refs/tags/v$version"; then
+  die "tag v$version already exists"
+fi
+
+if ! grep -Eq "^## \\[${version//./[.]}\\]([[:space:]]|$)" CHANGELOG.md; then
+  tmp=$(mktemp CHANGELOG.md.XXXXXX)
+  trap 'rm -f "$tmp"' EXIT
+  {
+    sed '/^## /,$d' CHANGELOG.md
+    printf '## [%s] - %s\n\n' "$version" "$(date +%Y-%m-%d)"
+    git log --no-merges --format='%s (%h)' "$base..HEAD" | sed '/^release: v/d; s/^/- /'
+    if grep -q '^## ' CHANGELOG.md; then
+      echo
+      sed -n '/^## /,$p' CHANGELOG.md
+    fi
+  } > "$tmp"
+  chmod +r "$tmp"
+  mv "$tmp" CHANGELOG.md
+fi
+
+if [[ $version != "$current" ]]; then
+  printf '%s\n' "$version" > VERSION
+fi
+# A manual version and a prepared section can leave both files unchanged.
+git commit --allow-empty -m "release: v$version" -- VERSION CHANGELOG.md
+git tag -a "v$version" -m "release: v$version"
+echo "$version"
+if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+  echo "version=$version" >> "$GITHUB_OUTPUT"
+fi
