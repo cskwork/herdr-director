@@ -1,26 +1,31 @@
-# Claudex
+# Claudex — your AI dev team in one [Herdr](https://herdr.dev) tab
 
-Claudex turns a [Herdr](https://herdr.dev) tab into a small AI dev team. You talk to one lead agent.
-It hands the work to several dev agents that code in parallel. By default, the lead asks before merging.
+**Talk to one lead. Put several agents to work in parallel.**
 
-![The Claudex tab on a demo project. Left: the Claude Code lead has started three devs and reports their status. Middle: the Dev Team header with Codex, Claude Code and Antigravity badges above four dev cards (Dev #1 to #4: working, waiting for the lead, idle in review) with model, permissions and usage. Right: the side panel with the changed files and the Plan usage card. The bar on top shows the version, Check for updates, Swap, Board, Side panel and the ⋯ menu.](preview.png)
+Your lead hands out tasks and reviews the changes so you can stop juggling terminals, switching branches
+and copying messages between agent sessions.
 
-## What it does
+- **Watch your team work live.** Click a dev card to see its terminal alongside changed files, line counts
+  and plan usage.
+- **Queue work without prompting each dev.** On the [Board](#tickets-and-the-board), set estimates and
+  dependencies, move tickets from `backlog` to `todo` for the lead and flag priorities with **Force now**.
+- **Pick the right agent for each job.** Mix in Antigravity or other Herdr agents as devs, or click **Swap**
+  twice to reverse the default roles of Claude Code (lead) and Codex (dev).
+- **Keep parallel edits separate.** The lead briefs each dev in its own Git worktree, reviews each diff
+  and reruns the relevant checks.
+- **Choose how much to automate.** After checks pass, the lead follows your **Ask** (default), **Merge**
+  or **Merge + push** setting but still asks before merging file deletions or migrations.
 
-- **You talk to one lead.** Claude Code or Codex plays the tech lead. You describe what you want in plain words.
-- **The lead splits the work into tickets.** Each ticket has a status, an owner, an estimate and a comment thread.
-- **Devs work in parallel.** Each dev is its own agent session (Claude Code, Codex, Antigravity or another agent
-  Herdr knows) in its own Git worktree, so devs never edit your working files or each other's.
-- **You watch them live.** Numbered cards (Dev #1, Dev #2…) show what each dev is doing and how much of your plan
-  it uses. Click one to see its terminal.
-- **The lead reviews each change.** It reads each diff, reruns the checks and answers the devs' questions.
-- **You stay in control.** Choose per project whether the lead asks before merging, merges locally or also pushes.
+Claudex is free and [open source](LICENSE). Agents use your existing plans. [Quick start](#quick-start)
+
+![The Claude Code lead on the left, four live dev cards in the middle, and changed files and plan usage on the right.](preview.png)
+
+*In the acme-shop demo, two devs are coding, one needs the lead's help, and the invoice export is in review.*
 
 ## Who it's for
 
-Claudex is for people who already use Claude Code or Codex and want several agents on one project at once,
-without juggling terminals, branches and copy-paste between sessions. You keep the product decisions and
-the final say. The lead handles the technical back-and-forth with the devs.
+Already use Claude Code or Codex? Either can fill both roles. You make the product decisions.
+The lead answers the devs' technical questions.
 
 ### What you need
 
@@ -28,15 +33,14 @@ the final say. The lead handles the technical back-and-forth with the devs.
 - macOS or Linux. Windows only through WSL, untested.
 - Git, Bash and Python 3.9 or later (`python3`).
 - [Claude Code](https://claude.com/claude-code) (`claude`) or the [Codex CLI](https://github.com/openai/codex)
-  (`codex`), installed and signed in. One is enough: it can play both roles.
+  (`codex`), installed and signed in.
 - Optional: Google's Antigravity CLI (`agy`), signed in, to run devs on it (it cannot lead).
 - A Git project to work on. Claudex can run outside Git, but only after you confirm it.
 
 ### What it costs
 
-Claudex itself is free and open source. Every lead and dev is a real agent session on your own plan,
-so three devs working at once use roughly three times the usage. The lead header and individual dev cards
-show how much of your plan limits you have used. In the Dev Team header, hover over an agent badge to see usage.
+The lead and each dev run separate sessions. Running more sessions in parallel can use up your plan limits
+faster. Hover over an agent badge in the Dev Team header to check [usage](#usage-limits).
 
 > [!IMPORTANT]
 > **By default, agents run commands without approval prompts or a sandbox.** Use Claudex on projects you trust.
