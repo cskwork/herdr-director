@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.4] - 2026-12-19
+
+- Keep usage limits visible in narrow lead and dev banners (ff45070)
+
 ## [0.1.3] - 2026-12-19
 
 - feat: check and apply Claudex updates and list release notes (2e076a3)
