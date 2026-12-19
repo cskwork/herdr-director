@@ -28,6 +28,7 @@ export function ticketView(view) {
   // Old views stored only visible columns. Remember the migration even if both new columns are hidden.
   const selected = Array.isArray(view?.columns) ? view.columns : null;
   return {
+    boardView: view?.boardView === "list" ? "list" : "board",
     showDone: view?.showDone === true,
     columnsVersion: 2,
     columns: STATUSES.filter((s) => selected
@@ -212,6 +213,8 @@ function progressTip(ticket, dev) {
   return `Reported by ${dev.label || "the dev"}` + (when ? ` ${when}` : "");
 }
 
+const commentBadge = (t, count) => pill(`💬 ${count}`, t.dim).tooltip(count === 1 ? "1 comment" : `${count} comments`);
+
 function ticketFooter(t, ticket, el, dev) {
   const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
   const progress = ticketProgress(ticket), count = ticket.comments?.length || 0;
@@ -222,7 +225,7 @@ function ticketFooter(t, ticket, el, dev) {
     .when(Boolean(spent), (row) => row.child(div().text_color(overEstimate(ticket) ? t.ansi3 : t.dim)
       .tooltip("Time spent in doing").child(spent)))
     .child(div().flex_1())
-    .when(count > 0, (row) => row.child(pill(`💬 ${count}`, t.dim).tooltip(count === 1 ? "1 comment" : `${count} comments`)));
+    .when(count > 0, (row) => row.child(commentBadge(t, count)));
   if (progress != null) {
     const tip = progressTip(ticket, dev);
     line.child(div().flex_none().text_color(t.accent).tooltip(tip).child(`${progress}%`));
@@ -232,15 +235,16 @@ function ticketFooter(t, ticket, el, dev) {
   return el.child(line);
 }
 
-function ticketOwner(t, assignee, { terminal, label, tip }) {
+function ticketOwner(t, assignee, { terminal, label, tip }, showName = false) {
   const owner = OWNERS.find(([key]) => key === assignee)[1];
   const color = assignee === "user" ? t.ansi2 : assignee === "lead" ? t.ansi5 : terminal?.tint || t.accent;
   const dot = div().size(8).rounded_full().flex_none().bg(color)
     .when(assignee === "dev" && terminal?.state === "working",
       (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
-  if (assignee !== "dev") return dot.tooltip(tip ? `${owner} · ${tip}` : owner);
-  if (!label) return dot.tooltip(tip || owner);
-  return h_flex().flex_none().items_center().gap(4).text_size(11).tooltip(tip).child(dot).child(label);
+  const name = assignee === "dev" && label ? label : owner;
+  const tooltip = assignee !== "dev" && tip ? `${owner} · ${tip}` : tip || owner;
+  if (!showName && name === owner) return dot.tooltip(tooltip);
+  return h_flex().flex_none().items_center().gap(4).text_size(11).tooltip(tooltip).child(dot).child(name);
 }
 
 // A pending notification the user did not make in this Herdr (it came with the project files): never sent.
@@ -623,6 +627,7 @@ export class TicketsPart {
 
   row(t, ticket, live) {
     const { id, status, title, detail, updated_at, paused_at } = ticket;
+    const grouped = this.layout === "board", narrow = grouped && !this.wide;
     const dev = ticketDev(ticket, live);
     const badge = this.activityBadge(t, ticket, live, Boolean(ticket.waiting_on?.length));
     const progress = ticketProgress(ticket);
@@ -631,22 +636,45 @@ export class TicketsPart {
     const info = [estimate && `est ${estimate}`, spent && `spent ${spent}`,
       count && `${count} comment${count > 1 ? "s" : ""}`, age(updated_at)].filter(Boolean).join(" · ");
     const tip = [title, detail, info, needsReason(status) && ticket.comments?.[count - 1]?.text].filter(Boolean).join("\n");
-    return h_flex().id(`cxt-${id}-edit`).flex_none().items_center().h(30).px(8).gap(5)
-      .border_b_1().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => this.startForm(ticket, cx))
+    const row = (narrow ? v_flex().py(5).gap(3) : h_flex().items_center().h(30).gap(5))
+      .id(`cxt-${id}-edit`).flex_none().px(8).border_b_1().border_color(t.border)
+      .when(this.form?.ticket?.id === id, (el) => el.bg(t.selected))
+      .when(!this.form && !this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.startForm(ticket, cx)));
+    const heading = narrow ? h_flex().items_center().gap(5) : row;
+    heading
       .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
       .child(div().flex_1().min_w(0).truncate().tooltip(tip)
         .when(Boolean(paused_at) || closed(status), (el) => el.text_color(t.dim))
         .when(closed(status), (el) => el.line_through()).child(title))
-      .when(Boolean(paused_at), (el) => el.child(div().text_color(t.ansi3).tooltip("Paused").child("Ⅱ")))
+      .when(Boolean(paused_at), (el) => el.child(div().text_color(t.ansi3).tooltip("Paused").child("Ⅱ")));
+    const details = narrow ? h_flex().items_center().flex_wrap().gap(5) : row;
+    details
       .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)))
-      .when(Boolean(badge), (el) => el.child(badge))
+      .when(Boolean(badge), (el) => el.child(badge));
+    const percent = () => div().flex_none().text_size(11).text_color(t.accent)
+      .tooltip(progressTip(ticket, dev)).child(`${progress}%`);
+    if (grouped) {
+      // Align metadata across rows. Below 700 px let it wrap under the title, including beside the drawer.
+      const cell = (width, content) => {
+        if (narrow && !content) return;
+        details.child(h_flex().flex_none().items_center().text_size(11).text_color(t.dim)
+          .when(!narrow, (el) => el.w(width)).when(Boolean(content), (el) => el.child(content)));
+      };
+      cell(80, ticketOwner(t, ticket.assignee, dev, true));
+      cell(156, (estimate || spent) && h_flex().gap(5).tooltip(info)
+        .when(Boolean(estimate), (line) => line.child(div().child(`est ${estimate}`)))
+        .when(Boolean(spent), (line) => line.child(div().text_color(overEstimate(ticket) ? t.ansi3 : t.dim)
+          .child(`spent ${spent}`))));
+      cell(36, progress != null && percent());
+      cell(52, count > 0 && commentBadge(t, count));
+      return narrow ? row.child(heading).child(details) : row;
+    }
+    return row
       .child(pill(status, statusColor(t, status)))
       .child(ticketOwner(t, ticket.assignee, dev))
-      .when(progress != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.accent)
-        .tooltip(progressTip(ticket, dev))
-        .child(`${progress}%`)))
+      .when(progress != null, (el) => el.child(percent()))
       .when(progress == null && Boolean(estimate || spent), (el) => el.child(div().flex_none().text_size(11)
         .text_color(overEstimate(ticket) ? t.ansi3 : t.dim).tooltip(info).child(estimate ? `est ${estimate}` : spent)));
   }
@@ -661,7 +689,7 @@ export class TicketsPart {
     };
     const line = () => h_flex().flex_wrap().gap(4).items_center();
     return v_flex().flex_none().px(8).py(5).gap(4).border_b_1().border_color(t.border)
-      .child(line().children(STATUSES.map((s) => choice("columns", s, s, s === "done" ? doneTip : `Show or hide the ${s} column`))))
+      .child(line().children(STATUSES.map((s) => choice("columns", s, s, s === "done" ? doneTip : `Show or hide ${s} tickets`))))
       .child(line().children(OWNERS.map(([key, label]) => choice("owners", key, label, `Include tickets assigned to ${label}`)))
         .child(seg(t, "cxt-now", "Only NOW", view.onlyNow, "Show only priority tickets",
           (cx) => this.setView({ onlyNow: !view.onlyNow }, cx)))
@@ -700,19 +728,21 @@ export class TicketsPart {
     if (!this.items.length) return "No tickets yet.";
     if (!this.open.length && (this.layout === "panel" || !this.view.columns.some(closed)))
       return "No open tickets. Show done or canceled tickets to see them here.";
-    if (!this.view.columns.length) return "Select a status to show its column.";
+    if (!this.view.columns.length) return "Select a status to show tickets.";
     if (!this.view.owners.length) return "Select an assignee to show tickets.";
     return "No tickets match these filters.";
   }
 
   board(t, live) {
     const groups = ticketColumns(this.items, this.view);
-    const stacked = !this.wide;
-    const board = (stacked ? v_flex().id("cxt-stack").overflow_y_scrollbar()
+    const list = this.view.boardView === "list", stacked = list || !this.wide;
+    const board = (stacked ? v_flex().id(list ? "cxt-board-list" : "cxt-stack").overflow_y_scrollbar()
       : h_flex().id("cxt-board").overflow_x_scrollbar()).flex_1().min_h(0).min_w(0).items_stretch();
+    if (list) board.w_full().max_w(1060);
     for (const [status, tickets] of groups) {
       const folded = stacked && (!tickets.length || this.collapsed.has(status));
       const header = h_flex().id(`cxt-section-${status}`).h(28).px(8).gap(5).flex_none().items_center().text_size(11.5)
+        .when(list, (el) => el.bg(t.chrome))
         .when(stacked && tickets.length > 0, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => {
             if (folded) this.collapsed.delete(status);
@@ -720,12 +750,14 @@ export class TicketsPart {
             cx.notify();
           }))
         .when(stacked, (el) => el.child(div().text_color(t.dim).child(folded ? "▸" : "▾")))
-        .child(div().flex_1().font_semibold().text_color(statusColor(t, status)).child(status))
+        .child(div().when(!list, (el) => el.flex_1()).font_semibold().text_color(statusColor(t, status)).child(status))
         .child(div().text_color(t.dim).child(String(tickets.length)));
       const group = v_flex().border_color(t.border).child(header);
-      if (stacked) group.flex_none().border_b_1();
-      else group.flex_1().min_w(210).min_h(0).border_r_1();
-      if (!folded) group.child(v_flex().id(`cxt-column-${status}`).px(6).pb(10).gap(6).items_stretch()
+      if (list) group.flex_none().items_stretch();
+      else if (stacked) group.flex_none().border_b_1();
+      else group.flex_none().w(300).min_h(0).border_r_1();
+      if (!folded && list) group.children(tickets.map((ticket) => this.row(t, ticket, live)));
+      else if (!folded) group.child(v_flex().id(`cxt-column-${status}`).px(6).pb(10).gap(6).items_stretch()
         .when(stacked, (el) => el.flex_none())
         .when(!stacked, (el) => el.flex_1().min_h(0).overflow_y_scrollbar())
         .children(tickets.map((ticket) => this.card(t, ticket, live))));
@@ -747,8 +779,16 @@ export class TicketsPart {
       this.setView({ columns }, cx);
     };
     return h_flex().id("cxt-header").flex_none().px(8).py(5).gap(6).items_center().border_b_1().border_color(t.border)
-      .when(board, (el) => el.child(div().flex_none().font_semibold().text_size(14).child("Board")))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
+      .when(board, (el) => el.flex_wrap().child(div().flex_none().font_semibold().text_size(14).child("Claudex Board")))
+      .child(div().when(!board, (el) => el.flex_1()).min_w(0).truncate().text_size(11.5)
+        .text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
+      .when(board, (el) => el.child(h_flex().flex_none().rounded(6).bg(t.chrome).p(2)
+        .children(["Board", "List"].map((label) => {
+          const boardView = label.toLowerCase(), selected = this.view.boardView === boardView;
+          return seg(t, `cxt-view-${boardView}`, label, selected, null, (cx) => {
+            if (!selected) this.setView({ boardView }, cx);
+          }).when(selected, (button) => button.bg(t.selected));
+        }))))
       .when(board, (el) => el.child(seg(t, "cxt-filters", `Filters · ${count}`, this.filtersOpen || count > 0,
         "Show or hide board filters", (cx) => { this.filtersOpen = !this.filtersOpen; cx.notify(); })))
       .child(this.form || this.saving ? disabledButton(t, "cxt-new", "+ New", "Finish editing the current ticket first")
@@ -782,8 +822,8 @@ export class TicketsPart {
         .when(!shown.length, (el) => el.child(note(this.emptyMessage()))));
     }
 
-    if (this.filtersOpen) root.child(this.filters(t, seg, "Show or hide the done column" + omitted));
-    // Measure the space left for cards after the drawer has taken its share.
+    if (this.filtersOpen) root.child(this.filters(t, seg, "Show or hide done tickets" + omitted));
+    // Measure the space left for tickets after the drawer has taken its share.
     const viewport = v_flex().id("cxt-viewport").flex_1().min_w(0).min_h(0).overflow_hidden()
       .on_size_change(({ width }, cx) => {
         const wide = width / (settings().zoom || 1) >= 700;

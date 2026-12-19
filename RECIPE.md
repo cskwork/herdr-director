@@ -71,20 +71,28 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      or estimate when available. `NOW` comes first, then `blocked`, `review`, `doing`, `todo` and `backlog`,
      newest first in each group. Hover over the title for details, time and comment count.
 
-The separate **Board** tab has a single header row with **Board**, the open count, **Filters · N**,
-**+ New** and **Show done**. Flexible status columns are at least 210 px wide. When less than 700 px
-remains for cards, they stack under collapsible status headings. Empty sections start collapsed.
-**Filters · N** expands the status, owner, **Only NOW**, **Hide paused** and **Hide waiting** choices.
-The count tracks changes from the default filters. Filtering hides empty groups. Each card starts with
-the ID and title. Its footer shows the owner dot, estimate, nonzero time spent, comment count and
-progress when available. Whole hours read `1h`, `2h`, and so on.
+The separate **Claudex Board** tab shows **Claudex Board**, the open count, a **Board | List** switch,
+**Filters · N**, **+ New** and **Show done**. Each project remembers its last view.
+
+- **Board** (default) places 300 px status columns side by side from the left. Scroll horizontally
+  when the columns do not fit. Below 700 px of available space, cards stack under collapsible status
+  headings. Each card starts with the ID and title. Its footer shows the owner dot, estimate, nonzero
+  time spent, comment count and progress when available. Whole hours read `1h`, `2h`, and so on.
+- **List** groups compact rows under collapsible status headings with counts, in the same order as
+  the columns. The list starts at the left and uses up to 1060 px. Rows show the ID, title, owner,
+  estimate, time spent, progress, comment count and pending dependencies. Below 700 px the details
+  wrap under the title.
+
+Empty sections start collapsed. **Filters · N** expands the status, owner, **Only NOW**, **Hide paused**
+and **Hide waiting** choices. The count tracks changes from the default filters. Filtering hides empty
+groups. Both modes share filters and the editor drawer. Switching modes keeps any open draft.
 
 Both ticket views use `ansi1` for `blocked`, `ansi5` for `review` and the accent for `doing`. When available,
 **Dev #N** appears beside the owner dot and in the editor's **Assign to** row. The live terminal's
 number takes precedence over the number saved on the ticket. Hover over the dot for the assignee,
 dev slug, activity and current task, even without a number. A canceled dependency appears in red with
 instructions on hover. **Show done** includes done and canceled tickets with struck-through titles.
-Board filters also let you select these two statuses separately. The list and Board remember their
+Board filters also let you select these two statuses separately. Files and Claudex Board remember their
 settings independently for each project.
 
 **Settings** opens a dialog covering 90% of the window width up to 1100px and 86% of its height. The

@@ -72,15 +72,15 @@ function clearLegacy(cx) {
 const isHead = (p) => p?.mod === MOD && Object.values(HEAD).includes(p?.name);
 const FILES_NAME = "Claudex files";         // the Files column pane (recognised by its name, like the headers)
 const isFiles = (p) => p?.mod === MOD && p?.name === FILES_NAME;
-const BOARD_TAB = "Board", BOARD_PANE = "Claudex board";
+const BOARD_TITLE = "Claudex Board";
 const openCount = tickets => tickets?.error ? "!" : tickets?.open?.length ?? "…";
 // tab.new can publish the tab before the Board copy has named its pane. Never take it for a launcher or bar.
-const isBoard = (p, tab) => p?.mod === MOD && (p.name === BOARD_PANE
-  || (!p.name && tab?.name === BOARD_TAB && (tab.panes ?? 1) === 1));
+const isBoard = (p, tab) => p?.mod === MOD && (p.name === BOARD_TITLE || p.name === "Claudex board"
+  || (!p.name && (tab?.name === BOARD_TITLE || tab?.name === "Board") && (tab.panes ?? 1) === 1));
 function boardIn(space) {
   const tabs = new Map(space.tabs.map(tab => [tab.id, tab]));
   const candidates = panes().filter(p => tabs.has(p.tab) && isBoard(p, tabs.get(p.tab)));
-  return candidates.find(p => p.name === BOARD_PANE) || candidates[0];
+  return candidates.find(p => p.name) || candidates[0];
 }
 
 // Match Files' main checkout, including spaces opened inside a linked worktree.
@@ -2057,7 +2057,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     // Ignore repeat clicks until Herdr publishes the new pane. Allow a retry if creation failed.
     if (Date.now() < this.live.openingBoard) return;
     this.live.openingBoard = Date.now() + 3000;
-    run("tab.new", { space: space.id, mod: MOD, name: BOARD_TAB,
+    run("tab.new", { space: space.id, mod: MOD, name: BOARD_TITLE,
       props: { space: space.id, folder: this.folder(), part: "board" } });
   }
   visibleBoard() {
@@ -2076,7 +2076,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!mount && !pane) return;
     const data = live.get(this.spaceId);
     if (data?.openingBoard && pane) data.openingBoard = null;
-    if (pane && !pane.name) run("pane.rename", { pane: pane.pane, name: BOARD_PANE });
+    if (pane && pane.name !== BOARD_TITLE) run("pane.rename", { pane: pane.pane, name: BOARD_TITLE });
     if (this.boardNeedsProject()) {
       if (this.loadingBoard || (this.boardError && Date.now() < this.retryBoardAt)) return;
       const folder = this.panelFolder();
@@ -2117,7 +2117,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   boardButton(t) {
     const state = this.reviewState(), files = state?.files;
     const count = files ? openCount(files.tickets) : state?.count ?? "…";
-    return this.btn(t, "claudex-board", BOARD_TAB, "Open the project ticket board", () => this.openBoard())
+    return this.btn(t, "claudex-board", "Board", "Open Claudex Board", () => this.openBoard())
       .gap(5).child(div().flex_none().text_size(10.5).px(5).rounded(5).border_1().border_color(t.dim).child(String(count)));
   }
 

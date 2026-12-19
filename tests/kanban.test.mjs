@@ -57,6 +57,8 @@ test("only moving into blocked or canceled requires a fresh comment", () => {
 });
 
 test("migrate saved columns once and keep canceled hidden independently of done", () => {
+  assert.equal(ticketView().boardView, "board");
+  assert.equal(ticketView({ boardView: "unknown" }).boardView, "board");
   assert.deepEqual(ticketView().columns, ["backlog", "todo", "doing", "blocked", "review"]);
   const legacy = ticketView({ board: true, columns: ["done", "review", "todo"], owners: ["dev"], onlyNow: true });
   assert.deepEqual(legacy.columns, ["todo", "blocked", "review", "done"]);
@@ -98,7 +100,7 @@ test("filtered columns skip empty groups and keep status and ticket order", () =
 
 function host() {
   const storage = new Map(), clicks = new Map(), labels = [], colors = [], scroll = [], commands = [], tasks = [];
-  const tips = [], styles = [], widths = [], sizes = new Map(), fields = new Map(), jumps = [], minimums = [];
+  const tips = [], styles = [], widths = [], sizes = new Map(), fields = new Map(), jumps = [];
   const keys = new Map(), elements = new Map(), nodes = new WeakMap();
   function element(state, direction) {
     let id, color;
@@ -113,7 +115,8 @@ function host() {
       if (method === "text_color") color = args[0];
       if (method === "tooltip") tips.push(args[0]);
       if (method === "on_size_change") sizes.set(id, args[0]);
-      if (method === "min_w") minimums.push(args[0]);
+      if (method === "max_w") node.maxWidth = args[0];
+      if (method === "flex_none" || method === "flex_1") node.flex = method;
       if (method === "text_color" && state?.placeholder) fields.set(state.placeholder, color);
       if (method === "w") { widths.push(args[0]); node.width = args[0]; }
       if (method === "child" && typeof args[0] === "string") {
@@ -162,7 +165,7 @@ function host() {
   const seg = load("files", "FilesPart.prototype.seg", imports);
   const live = new Map([["cx-fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
-    labels, colors, scroll, tips, styles, widths, minimums, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
+    labels, colors, scroll, tips, styles, widths, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
     elements, live,
     async open(layout, root = "/repo") {
       h.part = new TicketsPart(root, layout && { layout });
@@ -171,7 +174,7 @@ function host() {
     },
     async render() {
       while (tasks.length) await tasks.shift();
-      labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = minimums.length = 0;
+      labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
       sizes.clear(); fields.clear(); keys.clear();
       clicks.clear(); elements.clear();
       h.part.render({ ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
@@ -194,6 +197,7 @@ function host() {
       await h.render();
     },
     cards() { return [...elements.keys()].filter(k => k.startsWith("cxt-card-")).map(k => k.slice(9)); },
+    rows() { return [...elements.keys()].filter(k => /^cxt-T-\d+-edit$/.test(k)).map(k => k.slice(4, -5)); },
   };
   return h;
 }
@@ -264,12 +268,12 @@ test("Dev numbers preserve other owners and legacy tickets fall back to their sl
   assert.ok(h.tips.includes("Dev · old · stopped"));
 });
 
-test("Board stacks collapsible groups and switches to five flexible columns at 700 logical px", async () => {
+test("Board stacks collapsible groups and switches to fixed columns at 700 logical px", async () => {
   const h = host();
   await h.open("board");
-  assert.deepEqual(h.labels.slice(0, 5), ["Board", "6 open", "Filters · 0", "+ New", "Show done"]);
+  assert.deepEqual(h.labels.slice(0, 7), ["Claudex Board", "6 open", "Board", "List", "Filters · 0", "+ New", "Show done"]);
   assert.equal(h.elements.get("cxt-header").direction, "row");
-  assert.ok(!h.labels.includes("List") && !h.labels.includes("T-4"));
+  assert.ok(!h.labels.includes("T-4"));
   assert.ok(!h.clicks.has("cxt-T-1-edit"));
   assert.deepEqual(h.scroll, [["cxt-stack", "overflow_y_scrollbar"]]);
   assert.ok(h.labels.includes("Filters · 0"));
@@ -282,7 +286,8 @@ test("Board stacks collapsible groups and switches to five flexible columns at 7
   await h.resize({ width: 1049 });
   assert.equal(h.scroll[0][0], "cxt-stack");
   await h.resize({ width: 1050 });
-  assert.equal(h.minimums.filter(n => n === 210).length, 5);
+  const columns = () => h.elements.get("cxt-board").children.map(group => [group.width, group.flex]);
+  assert.deepEqual(columns(), Array(5).fill([300, "flex_none"]));
   assert.deepEqual(h.scroll, [["cxt-board", "overflow_x_scrollbar"],
     ...["backlog", "todo", "doing", "blocked", "review"].map(s => ["cxt-column-" + s, "overflow_y_scrollbar"])]);
   assert.deepEqual(h.cards(), ["T-1", "T-3", "T-10", "T-2", "T-11", "T-12"]);
@@ -296,12 +301,104 @@ test("Board stacks collapsible groups and switches to five flexible columns at 7
   await h.click("now");
   await h.click("filters");
   assert.deepEqual(h.scroll.map(([id]) => id), ["cxt-board", "cxt-column-todo", "cxt-column-review"]);
+  await h.resize({ width: 3600 });
+  assert.deepEqual(columns(), Array(2).fill([300, "flex_none"]));
   assert.ok(h.labels.includes("Filters · 1"));
   await h.resize({ width: 352 });
   assert.deepEqual(h.cards(), ["T-3", "T-12"]);
   assert.ok(!h.labels.includes("backlog"));
   assert.equal(h.labels[h.labels.lastIndexOf("todo") + 1], "1");
   assert.equal(h.commands.length, 1, "filtering reuses the polling snapshot");
+});
+
+test("Board List keeps the same groups, counts and filters and restores the mode per project", async () => {
+  const h = host();
+  await h.open("panel");
+  const panel = h.part;
+  await h.open("board");
+  await h.resize({ width: 2400 });
+  const cards = h.cards();
+  await h.click("view-list");
+  assert.deepEqual(h.scroll, [["cxt-board-list", "overflow_y_scrollbar"]]);
+  assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
+  assert.deepEqual(h.rows(), cards);
+  assert.deepEqual(h.cards(), []);
+  assert.deepEqual([...h.elements.keys()].filter(k => k.startsWith("cxt-section-")),
+    ["backlog", "todo", "doing", "blocked", "review"].map(s => "cxt-section-" + s));
+  assert.equal(h.labels[h.labels.indexOf("todo") + 1], "4");
+  assert.ok(h.labels.includes("Filters · 0"));
+  await h.click("section-todo");
+  assert.deepEqual(h.rows(), ["T-1", "T-12"]);
+  await h.click("section-todo");
+  await h.click("done");
+  assert.deepEqual(h.rows(), [...cards, "T-4"]);
+  await h.click("filters");
+  await h.click("now");
+  assert.deepEqual(h.rows(), ["T-3", "T-12"]);
+  assert.ok(!h.elements.has("cxt-section-done"));
+  await h.click("view-board");
+  assert.deepEqual(h.cards(), h.labels.filter(s => /^T-\d+$/.test(s)));
+  assert.deepEqual(h.cards(), ["T-3", "T-12"]);
+  await h.click("view-list");
+  assert.equal(h.commands.length, 2, "changing modes and filters does not poll");
+  h.part = panel;
+  await h.render();
+  await h.click("done");
+  await h.open("board", "/other");
+  assert.deepEqual(h.cards(), cards);
+  await h.open("board");
+  assert.deepEqual(h.rows(), ["T-3", "T-12"]);
+  assert.ok(h.labels.includes("✓ Show done") && h.labels.includes("Filters · 3"));
+  await h.click("view-board");
+  await h.open("board");
+  assert.deepEqual(h.cards(), ["T-3", "T-12"]);
+});
+
+test("Board List shows timing alongside progress, comments, owners and dependency warnings", async () => {
+  const h = host();
+  h.items = [
+    ticket(1, "blocked", { assignee: "dev", dev: "fix", dev_number: 2, estimate_min: 20, spent_min: 65,
+      progress: 0, comments: thread, waiting_on: ["T-5"] }),
+    ticket(2, "review", { assignee: "user", waiting_on: ["T-1"] }),
+    ticket(3, "todo", { priority: "now", paused_at: today }),
+  ];
+  h.live.get("cx-fix").number = "7";
+  h.omitted = { "T-5": { title: "Discarded", status: "canceled" } };
+  await h.open("board");
+  await h.click("view-list");
+  for (const width of [1200, 350]) {
+    await h.resize({ width });
+    assert.equal(h.elements.get("cxt-T-1-edit").direction, width >= 700 ? "row" : "column");
+    for (const label of ["Task 1", "Dev #7", "Lead", "You", "est 20m", "0%", "💬 2", "waits T-1", "NOW", "Ⅱ"])
+      assert.ok(h.labels.includes(label), label);
+    assert.ok(h.styles.some(([s, color]) => s === "spent 1h 05m" && color === "warning"));
+    assert.ok(h.styles.some(([s, color]) => s === "T-5 canceled" && color === "red"));
+  }
+  h.live.clear();
+  await h.render();
+  assert.ok(h.labels.includes("Dev #2"));
+  await h.click("filters");
+  await h.click("waiting");
+  assert.deepEqual(h.rows(), ["T-3"]);
+});
+
+test("Board List uses the same drawer and keeps an edit across mode switches", async () => {
+  const h = host();
+  await h.open("board");
+  await h.click("view-list");
+  for (const action of ["new", "T-2-edit"]) {
+    await h.click(action);
+    assert.equal(h.elements.get("cxt-drawer").width, 420);
+    assert.ok(h.labels.includes(action === "new" ? "New ticket" : "Edit T-2"));
+    assert.ok(!h.clicks.has("cxt-new") && !h.clicks.has("cxt-T-1-edit"));
+    h.part.form.title.set_value("Draft");
+    await h.click("view-board");
+    assert.ok(h.elements.has("cxt-stack"));
+    await h.click("view-list");
+    assert.equal(h.part.form.title.value(), "Draft");
+    await h.click("cancel");
+    assert.ok(!h.elements.has("cxt-drawer") && h.clicks.has("cxt-T-1-edit"));
+  }
 });
 
 test("Board keeps cards to the left of the New and Edit drawer and adapts to the remaining width", async () => {
@@ -445,7 +542,7 @@ test("an empty filter selection offers a way back after reload", async () => {
   await h.click("filters");
   for (const status of ["todo", "backlog", "doing", "blocked", "review"]) await h.click("columns-" + status);
   await h.open("board");
-  assert.ok(h.labels.includes("Select a status to show its column."));
+  assert.ok(h.labels.includes("Select a status to show tickets."));
   await h.click("filters");
   await h.click("columns-backlog");
   await h.click("owners-user");

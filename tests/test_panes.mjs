@@ -964,7 +964,7 @@ test("a project label for the opening worktree keeps the lead's original subdire
 });
 
 function publishBoard(h) {
-  const tab = { id: "board", name: "Board", panes: 1, active: true };
+  const tab = { id: "board", name: "Claudex Board", panes: 1, active: true };
   const pane = { tab: tab.id, pane: "kanban", mod: "claudex" };
   h.spaces[0].tabs[0].active = false;
   h.spaces[0].tabs.push(tab);
@@ -987,7 +987,7 @@ test("Board opens once per space, tolerates delayed publication and reopens afte
   click();
   const props = { ...space, part: "board" };
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [
-    ["tab.new", { space: "s", mod: "claudex", name: "Board", props }],
+    ["tab.new", { space: "s", mod: "claudex", name: "Claudex Board", props }],
   ]);
   h.git = () => noGit;
   const board = h.init(props);
@@ -998,7 +998,7 @@ test("Board opens once per space, tolerates delayed publication and reopens afte
   click();
   assert.equal(h.calls.at(-1)[1].id, tab.id);
   h.tick(500, 2);
-  assert.equal(pane.name, "Claudex board");
+  assert.equal(pane.name, "Claudex Board");
   tab.name = "Renamed";
   click();
   assert.equal(h.calls.at(-1)[0], "tab.select");
@@ -1008,6 +1008,24 @@ test("Board opens once per space, tolerates delayed publication and reopens afte
   h.panes.pop();
   click();
   assert.equal(h.calls.at(-1)[0], "tab.new");
+});
+
+test("Board selects a legacy tab both before and after the pane has been named", async () => {
+  for (const named of [false, true]) {
+    const h = host(), { view } = await h.main();
+    const { tab, pane } = publishBoard(h);
+    tab.name = named ? "Custom title" : "Board";
+    if (named) pane.name = "Claudex board";
+    view.openBoard();
+    assert.deepEqual(h.calls.map(([cmd, args]) => [cmd, args.id]), [["tab.select", tab.id]]);
+    h.git = () => noGit;
+    h.init({ ...space, part: "board" });
+    await h.drain();
+    assert.equal(pane.name, "Claudex Board");
+    view.openBoard();
+    assert.equal(h.calls.at(-1)[0], "tab.select");
+    assert.equal(h.calls.at(-1)[1].id, tab.id);
+  }
 });
 
 test("restoring and closing Board leaves the cockpit verified and the launcher selects only the cockpit", async () => {
@@ -1151,6 +1169,7 @@ test("the bar keeps Swap, Board and Files visible and groups Settings and Layout
   assert.deepEqual(render(), bar);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
   assert.match(h.tips["claudex-swap"], /Claude leads · Codex devs/);
+  assert.equal(h.tips["claudex-board"], "Open Claudex Board");
   assert.equal(h.tips["claudex-more"], "Settings and Layout");
   for (const id of ["swap", "board", "files", "more"]) {
     const button = h.controls["claudex-" + id];
