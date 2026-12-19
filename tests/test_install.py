@@ -103,6 +103,7 @@ def test_merge_updates_same_mode_and_destinations(clone, linked):
     info = manifest(c)
     head = c.git("rev-parse", "--short", "HEAD").stdout.strip()
     assert info["version"] == (ROOT / "VERSION").read_text().strip() and info["commit"] == head
+    assert info["source"] == str(c.repo.resolve())
     assert info["mode"] == ("link" if linked else "copy")
     assert str(c.tools / "claudex-new") in {e["path"] for e in info["files"]}
     assert len((c.home / "checks").read_text().splitlines()) == 2

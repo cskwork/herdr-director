@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Check for Claudex releases, show release notes or update the installed clone. Output is JSON."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+NUMBER = r"(?:0|[1-9][0-9]*)"
+VERSION = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
+TAG = re.compile(rf"refs/tags/v({VERSION})")
+HEADING = re.compile(rf"## \[({VERSION})\] - (\d{{4}}-\d{{2}}-\d{{2}})")
+ERRORS = (OSError, ValueError, subprocess.TimeoutExpired)
+
+
+def version_key(version: str) -> tuple:
+    return tuple(map(int, version.split(".")))
+
+
+def read_json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def write_cache(path: Path, result: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False)
+    try:
+        with tmp:
+            json.dump(result, tmp)
+            tmp.write("\n")
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def git(source: str, *args: str) -> str:
+    # No credential dialogs in Settings, and no second install via post-merge.
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="false", GCM_INTERACTIVE="never",
+               GIT_SSH_COMMAND="ssh -o BatchMode=yes", CLAUDEX_NO_AUTO_UPDATE="1")
+    result = subprocess.run(["git", "-C", source, *args], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, encoding="utf-8", errors="replace", timeout=15)
+    if result.returncode:
+        # Remote diagnostics can include credentials from the configured URL.
+        raise ValueError(f"git {args[0]} failed")
+    return result.stdout.strip()
+
+
+def require_clone(source: str) -> None:
+    if not source or not os.path.isabs(source):
+        raise ValueError("Missing source in install.json. Run ./install.sh again from the Claudex clone.")
+    # Git would otherwise walk up to an enclosing checkout.
+    if not (Path(source) / ".git").exists() or git(source, "rev-parse", "--is-inside-work-tree") != "true":
+        raise ValueError(f"Not a Git clone: {source}")
+
+
+def cached(path: Path, source: str, current: str) -> dict:
+    result = read_json(path)
+    if result.get("source") != source or result.get("current") != current:
+        return {}
+    if not isinstance(result.get("checked_at"), int) or not isinstance(result.get("available"), bool):
+        return {}
+    if "latest" not in result or "error" not in result:
+        return {}
+    latest, error = result["latest"], result["error"]
+    if latest is None:
+        return result if isinstance(error, str) and error and not result["available"] else {}
+    if error is not None or not current or not isinstance(latest, str) or not re.fullmatch(VERSION, latest):
+        return {}
+    return result if result["available"] == (version_key(latest) > version_key(current)) else {}
+
+
+def check(path: Path, source: str, current: str, max_age: int) -> dict:
+    if max_age > 0:
+        previous = cached(path, source, current)
+        if previous and 0 <= int(time.time()) - previous["checked_at"] < max_age:
+            return previous
+    result = {"checked_at": int(time.time()), "current": current, "latest": None,
+              "available": False, "source": source, "error": None}
+    try:
+        require_clone(source)
+        if not current:
+            raise ValueError("Missing or invalid version in install.json")
+        try:
+            refs = git(source, "ls-remote", "--tags", "origin", "v*")
+        except ValueError:
+            raise ValueError("Could not read release tags from origin. Check the remote and connection.") from None
+        versions = [m[1] for ref in refs.splitlines() if (m := TAG.fullmatch(ref.partition("\t")[2]))]
+        if not versions:
+            raise ValueError("No vX.Y.Z releases found on origin")
+        latest = max(versions, key=version_key)
+        result.update(latest=latest, available=version_key(latest) > version_key(current))
+    except ERRORS as exc:
+        result["error"] = str(exc)
+    try:
+        write_cache(path, result)
+    except OSError as exc:
+        print(f"claudex-update: cannot save update.json: {exc}", file=sys.stderr)
+    return result
+
+
+def sections(text: str, current: str) -> dict:
+    releases = {}
+    release = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            release = None
+            match = HEADING.fullmatch(line.rstrip())
+            if match:
+                version, date = match.groups()
+                release = {"version": version, "date": date, "entries": [], "installed": version == current,
+                           "new": bool(current) and version_key(version) > version_key(current)}
+                releases[version] = release
+        elif release and line.startswith("- "):
+            release["entries"].append(line[2:].strip())
+    return releases
+
+
+def changelog(path: Path, source: str, current: str) -> dict:
+    latest = cached(path, source, current).get("latest") or current
+    releases = {}
+    if source and os.path.isabs(source):
+        try:
+            releases = sections((Path(source) / "CHANGELOG.md").read_text(encoding="utf-8"), current)
+        except ERRORS:
+            pass
+        if current and version_key(latest) > version_key(current):
+            try:
+                require_clone(source)
+                git(source, "fetch", "--quiet", "origin", "main", "--tags")
+                remote = git(source, "show", "origin/main:CHANGELOG.md")
+                for version, release in sections(remote, current).items():
+                    releases.setdefault(version, release)
+            except ERRORS:
+                pass  # The installed copy is enough offline.
+    ordered = [releases[v] for v in sorted(releases, key=version_key, reverse=True)]
+    return {"current": current, "latest": latest, "releases": ordered}
+
+
+def apply(path: Path, source: str, current: str, manifest: dict) -> dict:
+    require_clone(source)
+    if not git(source, "branch", "--show-current"):
+        raise ValueError("Detached HEAD. Check out a branch before updating.")
+    if git(source, "status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("Uncommitted changes to tracked files. Commit or stash them before updating.")
+    # A previous pull may have skipped the automatic install or the install may have failed.
+    previous = manifest.get("commit") or git(source, "rev-parse", "HEAD")
+    if not isinstance(previous, str) or not re.fullmatch(r"[a-fA-F0-9]{4,64}", previous):
+        raise ValueError("Invalid commit in install.json")
+    flags = []
+    if manifest.get("mode") == "link":
+        flags.append("--link")
+    options = manifest.get("options", {})
+    if not isinstance(options, dict):
+        raise ValueError("Invalid options in install.json")
+    if options.get("bin") is False:
+        flags.append("--no-bin")
+
+    try:
+        git(source, "pull", "--ff-only")
+    except ValueError:
+        raise ValueError("Cannot fast-forward with git pull --ff-only. Check the upstream and branch history.") from None
+    changed = bool(git(source, "diff", "--name-only", previous, "HEAD", "--", "install.sh", "hooks"))
+    version = (Path(source) / "VERSION").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(VERSION, version):
+        raise ValueError("Invalid VERSION after git pull")
+    result = subprocess.run(["./install.sh", *flags], cwd=source, stdin=subprocess.DEVNULL,
+                            capture_output=True, encoding="utf-8", errors="replace")
+    if result.returncode:
+        raise ValueError(f"install.sh failed: {result.stderr.strip() or result.stdout.strip() or result.returncode}")
+    check(path, source, version, 0)
+    return {"from": current, "to": version, "installer_changed": changed, "restart_lead": True}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("check", help="compare the installed version with tags on origin")
+    p.add_argument("--max-age", type=int, default=86400, metavar="SECONDS", help="cache lifetime (default 86400)")
+    p.add_argument("--json", action="store_true", help="JSON is the default")
+    sub.add_parser("changelog", help="list installed and available release notes")
+    sub.add_parser("apply", help="fast-forward the clone and reinstall with the saved options")
+    args = parser.parse_args()
+    # Commands (including install.sh) must operate on the recorded clone, even from another Git worktree.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+        os.environ.pop(name, None)
+    data = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app") / "data/claudex"
+    manifest = read_json(data / "install.json")
+    source = manifest.get("source")
+    current = manifest.get("version")
+    if not isinstance(source, str):
+        source = ""
+    if not isinstance(current, str) or not re.fullmatch(VERSION, current):
+        current = ""
+    path = data / "update.json"
+    try:
+        if args.cmd == "check":
+            result = check(path, source, current, args.max_age)
+        elif args.cmd == "changelog":
+            result = changelog(path, source, current)
+        else:
+            result = apply(path, source, current, manifest)
+    except ERRORS as exc:
+        print(f"claudex-update: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

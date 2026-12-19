@@ -1,0 +1,246 @@
+"""Run claudex-update with a local bare origin and a stub installer."""
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+CLI = Path(__file__).resolve().parents[1] / "mods/claudex/bin/claudex-update"
+INITIAL = """# Changelog
+
+## [1.0.9] - 2026-12-18
+
+- Installed release
+
+## [1.0.0] - 2026-12-17
+
+- Initial release
+"""
+
+
+def git(cwd, *args):
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    assert result.returncode == 0, (args, result.stderr)
+    return result.stdout.strip()
+
+
+def update(*args, exit_code=0):
+    result = subprocess.run([CLI, *args], capture_output=True, text=True)
+    assert result.returncode == exit_code, (result.stderr, result.stdout)
+    assert "Traceback" not in result.stderr
+    if exit_code:
+        assert result.stderr and not result.stdout
+        return result.stderr
+    assert not result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.fixture
+def clone(tmp_path, monkeypatch):
+    for name in list(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
+    app = tmp_path / "herdr app"
+    data = app / "data/claudex"
+    data.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERDR_APP_HOME", str(app))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Test")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.org")
+
+    seed, origin, repo = (tmp_path / name for name in ("seed", "origin.git", "my clone"))
+    git(tmp_path, "init", "-q", "-b", "main", seed)
+    (seed / "VERSION").write_text("1.0.9\n")
+    (seed / "CHANGELOG.md").write_text(INITIAL)
+    installer = seed / "install.sh"
+    installer.write_text("""#!/bin/sh
+echo "installer output"
+echo "$*" >> "$HERDR_APP_HOME/calls"
+""")
+    installer.chmod(0o755)
+    git(seed, "add", ".")
+    git(seed, "commit", "-qm", "base")
+    git(seed, "tag", "-a", "v1.0.9", "-m", "base")
+    git(tmp_path, "clone", "-q", "--bare", seed, origin)
+    git(tmp_path, "clone", "-q", origin, repo)
+    manifest = data / "install.json"
+    manifest.write_text(json.dumps({"source": str(repo), "version": "1.0.9", "mode": "copy",
+                                    "commit": git(repo, "rev-parse", "--short", "HEAD"), "options": {"bin": True}}))
+    return SimpleNamespace(repo=repo, seed=seed, origin=origin, manifest=manifest, cache=data / "update.json",
+                           calls=app / "calls")
+
+
+def release(c, version="1.0.10"):
+    (c.seed / "VERSION").write_text(version + "\n")
+    notes = c.seed / "CHANGELOG.md"
+    section = f"## [{version}] - 2026-12-19\n\n- Fix café\n- Second change\n\n"
+    notes.write_text(notes.read_text().replace("## [", section + "## [", 1))
+    git(c.seed, "commit", "-qam", version)
+    git(c.seed, "tag", "-a", "v" + version, "-m", version)
+    git(c.origin, "fetch", "-q", "--tags", str(c.seed), "main:main")
+
+
+def test_check_semver_and_cache(clone):
+    c = clone
+    for name in ("v9.0.0-rc1", "v2.0", "v20.0.0.extra", "v3x1x2", "v02.0.0", "vnext"):
+        git(c.origin, "tag", name)
+    initial = update("check", "--json")
+    assert initial == {"current": "1.0.9", "latest": "1.0.9", "source": str(c.repo), "error": None,
+                       "checked_at": initial["checked_at"], "available": False}
+    assert abs(initial["checked_at"] - time.time()) < 10
+    release(c)
+    assert update("check") == initial
+    c.cache.write_text(json.dumps({**initial, "checked_at": int(time.time()) - 61}))
+    latest = update("check", "--max-age", "60")
+    assert latest["available"] is True and latest["latest"] == "1.0.10"
+    assert json.loads(c.cache.read_text()) == latest
+    assert git(c.repo, "tag") == "v1.0.9"  # check does not fetch
+    release(c, "2.0.0")
+    assert update("check", "--max-age", "0")["latest"] == "2.0.0"
+
+
+def test_reinstall_invalidates_cache(clone):
+    c = clone
+    release(c)
+    assert update("check")["available"]
+    manifest = json.loads(c.manifest.read_text())
+    c.manifest.write_text(json.dumps({**manifest, "version": "1.0.10"}))
+    assert update("check")["available"] is False
+    c.manifest.write_text(json.dumps({**manifest, "version": "1.0.10", "source": str(c.repo.parent)}))
+    assert update("check")["error"]
+
+
+def test_invalid_cache_is_replaced(clone):
+    clone.cache.write_text("{")
+    assert update("check")["latest"] == "1.0.9"
+    cached = json.loads(clone.cache.read_text())
+    clone.cache.write_text(json.dumps({**cached, "latest": "invalid", "available": True}))
+    assert update("check")["available"] is False
+
+
+@pytest.mark.parametrize("problem", ["no source", "not a clone", "no origin", "offline", "invalid manifest"])
+def test_check_unavailable(clone, problem):
+    c = clone
+    if problem == "no source":
+        c.manifest.write_text('{"version":"1.0.9"}')
+    elif problem == "not a clone":
+        folder = c.repo / "subfolder"
+        folder.mkdir()
+        c.manifest.write_text(json.dumps({"version": "1.0.9", "source": str(folder)}))
+    elif problem == "no origin":
+        git(c.repo, "remote", "remove", "origin")
+    elif problem == "offline":
+        c.origin.rename(c.origin.with_name("offline"))
+    else:
+        c.manifest.write_text("{")
+    result = update("check")
+    assert result["available"] is False and result["latest"] is None
+    assert isinstance(result["error"], str) and result["error"]
+    assert json.loads(c.cache.read_text()) == result
+
+
+def test_changelog_combines_local_and_remote(clone):
+    c = clone
+    release(c)
+    release(c, "1.1.0")
+    local = c.repo / "CHANGELOG.md"
+    local.write_text(INITIAL.replace("Initial release", "Local notes"))
+    assert [r["version"] for r in update("changelog")["releases"]] == ["1.0.9", "1.0.0"]
+    assert update("check")["available"]
+    assert update("changelog") == {
+        "current": "1.0.9", "latest": "1.1.0", "releases": [
+            {"version": v, "date": "2026-12-19", "entries": ["Fix café", "Second change"],
+             "new": True, "installed": False} for v in ("1.1.0", "1.0.10")
+        ] + [
+            {"version": "1.0.9", "date": "2026-12-18", "entries": ["Installed release"],
+             "new": False, "installed": True},
+            {"version": "1.0.0", "date": "2026-12-17", "entries": ["Local notes"],
+             "new": False, "installed": False},
+        ]}
+    assert (c.repo / "VERSION").read_text().strip() == "1.0.9"
+    assert not c.calls.exists()
+
+
+def test_changelog_offline(clone):
+    release(clone)
+    update("check")
+    git(clone.repo, "remote", "remove", "origin")
+    notes = update("changelog")
+    assert notes["latest"] == "1.0.10"
+    assert [r["version"] for r in notes["releases"]] == ["1.0.9", "1.0.0"]
+
+
+@pytest.mark.parametrize("state", ["dirty", "staged", "detached", "diverged"])
+def test_apply_refuses_without_installing(clone, state):
+    c = clone
+    release(c)
+    if state == "detached":
+        git(c.repo, "checkout", "--detach")
+        expected = "detached"
+    elif state == "diverged":
+        git(c.repo, "commit", "--allow-empty", "-m", "local commit")
+        expected = "fast-forward"
+    else:
+        (c.repo / "CHANGELOG.md").write_text("my edits")
+        if state == "staged":
+            git(c.repo, "add", "CHANGELOG.md")
+        expected = "uncommitted"
+    head = git(c.repo, "rev-parse", "HEAD")
+    assert expected in update("apply", exit_code=1).lower()
+    assert git(c.repo, "rev-parse", "HEAD") == head
+    assert not c.calls.exists()
+
+
+@pytest.mark.parametrize("mode,bin_enabled,flags,changed", [
+    ("link", False, "--link --no-bin", True), ("copy", True, "", False),
+    ("copy", False, "--no-bin", False), ("link", True, "--link", True),
+])
+def test_apply_fast_forward(clone, mode, bin_enabled, flags, changed):
+    c = clone
+    manifest = json.loads(c.manifest.read_text())
+    c.manifest.write_text(json.dumps({**manifest, "mode": mode, "options": {"bin": bin_enabled}}))
+    if changed:
+        installer = c.seed / "install.sh"
+        installer.write_text(installer.read_text() + "# revised installer\n")
+    release(c)
+    assert update("check")["available"]
+    (c.repo / "untracked").touch()
+    hook = c.repo / ".git/hooks/post-merge"
+    hook.write_text('#!/bin/sh\n[ "$CLAUDEX_NO_AUTO_UPDATE" = 1 ] || ./install.sh --duplicate\n')
+    hook.chmod(0o755)
+    assert update("apply") == {"from": "1.0.9", "to": "1.0.10", "installer_changed": changed,
+                               "restart_lead": True}
+    assert git(c.repo, "rev-parse", "HEAD") == git(c.seed, "rev-parse", "HEAD")
+    assert c.calls.read_text() == flags + "\n"
+    assert (c.repo / "untracked").exists()
+    cache = json.loads(c.cache.read_text())
+    assert cache["current"] == cache["latest"] == "1.0.10"
+    assert cache["available"] is False and cache["error"] is None
+
+
+def test_apply_compares_with_last_install_after_an_earlier_pull(clone, monkeypatch):
+    c = clone
+    installer = c.seed / "install.sh"
+    installer.write_text(installer.read_text() + "# revised installer\n")
+    release(c)
+    git(c.repo, "pull", "--ff-only")
+    # An inherited Git context must not redirect the update to a different repository.
+    monkeypatch.setenv("GIT_DIR", str(c.seed / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(c.seed))
+    assert update("apply")["installer_changed"] is True
+    assert c.calls.read_text() == "\n"
+
+
+def test_apply_reports_installer_failure(clone):
+    c = clone
+    (c.seed / "install.sh").write_text("#!/bin/sh\necho 'install stopped' >&2\nexit 1\n")
+    release(c)
+    assert "install stopped" in update("apply", exit_code=1)
+    assert not c.cache.exists()

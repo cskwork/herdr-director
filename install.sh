@@ -346,7 +346,7 @@ def save():
     except OSError:
         version = ""
     info = {"version": version, "commit": git("rev-parse", "--short", "HEAD"),
-            "commit_date": git("log", "-1", "--format=%cI"),
+            "commit_date": git("log", "-1", "--format=%cI"), "source": str(here),
             "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "mode": "link" if link else "copy", "installed_at": int(time.time()),
             "options": {"bin": tools == "yes"}, "files": list(state.values()), "json": json_state,
