@@ -1,35 +1,55 @@
 #!/usr/bin/env bash
-# A stand-in for Claude Code, Codex or a basic agent inside the UI sandbox (scripts/ui-sandbox).
+# A stand-in for Claude Code, Codex, Antigravity (agy) or a basic agent inside the UI sandbox (scripts/ui-sandbox).
 # It never calls a model: it reports an OSC 7501 state to herdr-core, prints a few plausible lines and
 # writes the files claudex-status reads (a Claude statusline snapshot, a Codex rollout) under the sandbox.
 #
-#   CX_SANDBOX=DIR fake-agent --engine claude|codex|<basic> [--state working|idle|blocked] [--say TEXT] [ignored...]
+#   CX_SANDBOX=DIR fake-agent --engine claude|codex|agy|<basic> [--state working|idle|blocked] [--say TEXT] [ignored...]
+#   CX_SANDBOX=DIR fake-agent --engine agy models | usage [--json] | --version
 #
-# Without --state it acts as the lead: idle until a line arrives, then working for a few seconds.
+# Without --state it acts as the lead: it shows a short demo conversation, then answers each line that arrives
+# (idle, then working for a few seconds). For agy, `models` and `usage` print fixed rows in the CLI's formats,
+# so Settings and the Devs header read a plausible model list and weekly limit without the real CLI or keyring.
 # The sandbox's fakebin/<engine> wrappers are Node scripts named after the engine (claudex-status recognises
 # `node …/claude`), and Node's environment stays readable by `ps eww`, unlike /bin/bash's on macOS.
 set -uo pipefail
 
-engine=claude sandbox=${CX_SANDBOX:-} state= say=
+engine=claude sandbox=${CX_SANDBOX:-} state= say= sub=
 while (($#)); do
   case "$1" in
     --engine) engine=$2; shift 2 ;;
     --state) state=$2; shift 2 ;;
     --say) say=$2; shift 2 ;;
+    models|usage|--version) [[ -z $sub ]] && sub=$1; shift ;;
     *) shift ;; # Claudex's own engine flags (--append-system-prompt, -c ..., --model ...)
   esac
 done
 [[ -n $sandbox && -d $sandbox ]] || { echo "fake-agent: CX_SANDBOX must name the sandbox folder" >&2; exit 2; }
 
+now() { date +%s; }
+iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+if [[ $engine == agy && -n $sub ]]; then # `agy models`, `agy usage --json`, `agy --version`
+  case "$sub" in
+    --version) echo "agy 1.6.1 (UI sandbox stand-in)" ;;
+    models)
+      printf 'gemini-helium-high\tGemini Helium (High)\ngemini-helium-xhigh\tGemini Helium (XHigh)\n'
+      printf 'gemini-helium-medium\tGemini Helium (Medium)\ngemini-helium-low\tGemini Helium (Low)\n'
+      printf 'gemini-4-hydrogen-high\tGemini Hydrogen (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)\n' ;;
+    usage)
+      printf '{"command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 0.62, "reset_time": "%s"}]}]}}}\n' \
+        "$(iso $(( $(now) + 3 * 86400 + 5 * 3600 )))" ;;
+  esac
+  exit 0
+fi
+
 case "$engine" in
   claude) app=claude-code name="Claude Code" ;;
   codex) app=codex name="Codex" ;;
+  agy) app=antigravity name="Antigravity" ;;
   *) app=$engine name=$engine ;;
 esac
 
 report() { printf '\033]7501;state=%s:app=%s\007' "$1" "$app"; }
-now() { date +%s; }
-iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 write_claude_snapshot() { # what claudex-statusline would save for this terminal
   local dir="$sandbox/cache/claudex/claude" t
@@ -67,20 +87,49 @@ write_codex_rollout() { # a rollout in the sandbox CODEX_HOME, matched by cwd
 [[ $engine == claude ]] && write_claude_snapshot
 [[ $engine == codex ]] && write_codex_rollout
 
-printf '\033[1m%s\033[0m \033[2m(UI sandbox stand-in: no model is called)\033[0m\n' "$name"
-printf '\033[2m%s\033[0m\n\n' "$PWD"
+B=$'\033[1m' D=$'\033[2m' R=$'\033[0m' G=$'\033[32m' C=$'\033[36m' Y=$'\033[33m' M=$'\033[35m' U=$'\033[48;5;236m'
 
-if [[ -z $state ]]; then # the lead: answer each line Claudex or the user types
+lead_demo() { # a lead dispatching tickets to devs, in Claude Code's layout (lines fit a 66-column pane)
+  local tool='●' ; tool="$G$tool$R"
+  printf '%s✻ Claude Code%s  %s· acme-shop%s\n\n' "$B" "$R" "$D" "$R"
+  printf '%s> Ship the auth refactor and the search index today, and get %s\n' "$U" "$R"
+  printf '%s  the docs examples fixed. Check the billing export too.     %s\n\n' "$U" "$R"
+  printf '● Three tickets, three devs, one worktree each:\n\n'
+  printf '%s %sBash%s(claudex-dev start auth-refactor --ticket T-6)\n' "$tool" "$B" "$R"
+  printf '  ⎿  Dev #1 · Claude Code · Sonnet 5.5\n'
+  printf '%s %sBash%s(claudex-dev start search-index --ticket T-7)\n' "$tool" "$B" "$R"
+  printf '  ⎿  Dev #2 · Codex · reasoning high\n'
+  printf '%s %sBash%s(claudex-dev start docs-sweep --engine agy --ticket T-8)\n' "$tool" "$B" "$R"
+  printf '  ⎿  Dev #3 · Antigravity · Gemini Helium (High)\n\n'
+  printf '● Dev #4 finished %sT-11 Export invoices as CSV%s. I read the\n' "$B" "$R"
+  printf '  diff and reran the checks: %snpm test%s, 48 passed.\n\n' "$C" "$R"
+  printf '● %sDev #1%s  auth service      60%%  working\n' "$M" "$R"
+  printf '  %sDev #2%s  search index      85%%  working\n' "$M" "$R"
+  printf '  %sDev #3%s  docs sweep        30%%  asks to run a link check: ok\n' "$M" "$R"
+  printf '  %sDev #4%s  billing export   100%%  %sin review%s\n\n' "$M" "$R" "$Y" "$R"
+  printf '  Nothing is merged. Say %smerge billing%s to merge T-11.\n\n' "$B" "$R"
+}
+
+if [[ -z $state ]]; then # the lead: a demo conversation, then answer each line Claudex or the user types
+  stty -echo 2>/dev/null # Claudex types ticket actions here: show each once, as a message
+  lead_demo
   report idle
+  added_re='added (T-[0-9]+): "([^"]*)"'
   while IFS= read -r line; do
-    printf '\033[36m›\033[0m %s\n' "$line"
     report working
     sleep 3
-    printf '  Noted. (sandbox lead: nothing to do)\n\n'
+    if [[ $line =~ $added_re ]]; then # Claudex delivering a ticket the user added
+      printf '● %s %s%s%s: queued for the next free dev.\n\n' "${BASH_REMATCH[1]}" "$B" "${BASH_REMATCH[2]}" "$R"
+    else
+      printf '%s> %s%s\n\n● Noted. %s(sandbox lead: no model is called)%s\n\n' "$U" "$line" "$R" "$D" "$R"
+    fi
     report idle
   done
   exit 0
 fi
+
+printf '%s%s%s %s(UI sandbox stand-in: no model is called)%s\n' "$B" "$name" "$R" "$D" "$R"
+printf '%s%s%s\n\n' "$D" "$PWD" "$R"
 
 # A dev: a fixed state and a few lines of fake work, then wait (stop with scripts/ui-sandbox stop).
 case "$state" in
