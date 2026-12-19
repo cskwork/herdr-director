@@ -57,8 +57,9 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    - **Files**: a 26px line `Git <repo> · <branch>` (`Git` in the accent; a `worktree` tag off the main
      checkout), one chip per worktree (main branch first, then each linked branch without its `claudex/`
      prefix). Each dev has a 6px state dot before the branch name, green `#4ade80` while working. Hover over
-     the chip for the checkout path, branch, devs, tasks and open tickets. Below the chips are
-     `Since <branch>` / `Uncommitted` for a dev worktree, `Changed` / `All`, a total line
+     the chip for the checkout path, branch and each dev's number, slug, task and open tickets. Hover over
+     a dot for one dev's details. Below the chips are `Since <branch>` / `Uncommitted` for a dev worktree,
+     `Changed` / `All`, a total line
      (`12 files · +340 −25`), and the files: name, folder dim, `+n` in `ansi2`, `−n` in `ansi1`, and a status
      letter (M `ansi3`, A `ansi2`, D `ansi1`, R `ansi6`, U conflict in `ansi9`). Outside Git, a plain tree of the folder.
    - **Tickets** shows the open count, **+ New** and **Show done** above a compact list. Each ticket
@@ -74,8 +75,10 @@ The count tracks changes from the default filters. Filtering hides empty groups.
 the ID and title. Its footer shows the owner dot, estimate, nonzero time spent, comment count and
 progress when available. Whole hours read `1h`, `2h`, and so on.
 
-Both ticket views use `ansi1` for `blocked`, `ansi5` for `review` and the accent for `doing`. Hover over
-the owner dot for the assignee and any named dev's activity. A canceled dependency appears in red with
+Both ticket views use `ansi1` for `blocked`, `ansi5` for `review` and the accent for `doing`. When available,
+**Dev #N** appears beside the owner dot and in the editor's **Assign to** row. The live terminal's
+number takes precedence over the number saved on the ticket. Hover over the dot for the assignee,
+dev slug, activity and current task, even without a number. A canceled dependency appears in red with
 instructions on hover. **Show done** includes done and canceled tickets with struck-through titles.
 Board filters also let you select these two statuses separately. The list and Board remember their
 settings independently for each project.

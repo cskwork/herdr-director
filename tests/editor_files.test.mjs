@@ -341,6 +341,7 @@ test("Ticket notification and pause rules take precedence over a missing dev", (
 function files(exec) {
   const view = ui(), opened = [];
   const FilesPart = load("files", "FilesPart", {
+    TicketsPart: load("tickets", "TicketsPart", view.imports),
     ...git, fileState: git.stateOf, ...view.imports, exec, openEditor: path => opened.push(path),
   });
   const part = new FilesPart({ folder: () => "/repo" });
@@ -386,6 +387,37 @@ test("worktree chips show a branch with state dots, keeping dev and ticket detai
   part.select = value => { selected = value; };
   clicks.get("cxf-wt-" + path)({});
   assert.equal(selected, path);
+});
+
+test("Files tracks live dev numbers in worktree tooltips and the Tickets map", () => {
+  const { part, tooltips } = files();
+  const labels = { "claudex.number": "5", "claudex.slug": "auth", "claudex.task": "Fix login" };
+  part.devs = () => [{ address: "t1", name: "cx-auth", cwd: "/repo", status: "working", labels }];
+  part.tickets.open = [{ id: "T-1", dev: "auth", title: "Check sessions", dev_number: 2 }];
+  part.selector({});
+  assert.equal(tooltips.filter(tip => tip.includes("Dev #5 · auth") && tip.includes("Fix login")
+    && tip.includes("T-1 · Check sessions")).length, 2, "both dot and chip");
+  part.view.engineTint = () => "#4E8DEB";
+  part.showTickets = true;
+  let live;
+  part.tickets.render = (_t, _seg, devs) => { live = devs.get("cx-auth"); };
+  part.render();
+  assert.equal(live.number, 5);
+  assert.equal(live.task, "Fix login");
+  const sig = part.devSig();
+  labels["claudex.number"] = "2x";
+  assert.notEqual(part.devSig(), sig);
+  part.render();
+  assert.equal(live.number, null);
+  assert.match(part.devTag({}, part.devs()[0]).tip, /^Dev #2 · auth/);
+});
+
+test("Files keeps the ticket's dev number for review cards after exit", async () => {
+  const { part } = files();
+  part.worktrees.push({ branch: "claudex/auth" });
+  part.tickets.open = [{ id: "T-1", status: "review", dev: "auth", dev_number: 3, title: "Check sessions" }];
+  const { reviews } = await part.constructor.devCards(part, "/repo");
+  assert.equal(reviews[0].dev_number, 3);
 });
 
 test("Files restores the saved worktree on startup, even after a failed initial Git lookup", async () => {

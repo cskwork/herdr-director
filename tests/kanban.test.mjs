@@ -163,7 +163,7 @@ function host() {
   const live = new Map([["cx-fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
     labels, colors, scroll, tips, styles, widths, minimums, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
-    elements,
+    elements, live,
     async open(layout, root = "/repo") {
       h.part = new TicketsPart(root, layout && { layout });
       h.part.poll(cx);
@@ -216,6 +216,52 @@ test("Files always shows the list and replaces it with the editor even with a sa
   await h.click("done");
   assert.ok(h.labels.includes("T-4"));
   assert.ok(!("board" in JSON.parse(h.storage.get(h.part.viewKey))));
+});
+
+test("List, Board and editor prefer the live dev number and keep the ticket number after exit", async () => {
+  for (const layout of ["panel", "board"]) {
+    const h = host();
+    h.items = [ticket(1, "doing", { assignee: "dev", dev: "fix", dev_number: 2, progress: 40, progress_at: today })];
+    const terminal = h.live.get("cx-fix");
+    Object.assign(terminal, { number: "7", task: "Fix login" });
+    await h.open(layout);
+    assert.ok(h.labels.includes("Dev #7"));
+    assert.ok(!h.labels.includes("Dev #2") && !h.labels.includes("fix") && !h.labels.includes("Fix login"));
+    assert.ok(h.tips.includes("Dev #7 · fix · idle\nFix login"));
+    assert.ok(h.tips.includes("Reported by Dev #7 5 min ago"));
+    await h.click(layout === "panel" ? "T-1-edit" : "card-T-1");
+    const copies = layout === "board" ? 2 : 1;
+    assert.equal(h.labels.filter(s => s === "Dev #7").length, copies);
+    assert.equal(h.tips.filter(s => s === "Dev #7 · fix · idle\nFix login").length, copies);
+    terminal.number = "0";
+    await h.render();
+    assert.equal(h.labels.filter(s => s === "Dev #2").length, copies);
+    h.live.clear();
+    await h.render();
+    assert.ok(h.tips.includes("Dev #2 · fix · stopped"));
+    await h.click("cancel");
+    assert.ok(h.labels.includes("Dev #2"));
+    assert.ok(h.tips.includes("Reported by Dev #2 5 min ago"));
+  }
+});
+
+test("Dev numbers preserve other owners and legacy tickets fall back to their slug", async () => {
+  const h = host();
+  h.items = [
+    ticket(1, "review", { assignee: "user", dev: "fix", dev_number: 4 }),
+    ticket(2, "review", { assignee: "dev", dev: "old", dev_number: -1 }),
+    ticket(3, "done", { assignee: "dev", dev: "archive", dev_number: 9 }),
+  ];
+  await h.open();
+  assert.ok(h.tips.includes("You · Dev #4 · fix · idle"));
+  assert.ok(h.tips.includes("Dev · old · stopped"));
+  assert.ok(!h.labels.some(s => s.startsWith("Dev #")));
+  await h.click("done");
+  assert.ok(h.labels.includes("Dev #9"));
+  assert.ok(h.tips.includes("Dev #9 · archive · stopped"));
+  await h.click("T-2-edit");
+  assert.ok(h.labels.includes("Dev"));
+  assert.ok(h.tips.includes("Dev · old · stopped"));
 });
 
 test("Board stacks collapsible groups and switches to five flexible columns at 700 logical px", async () => {

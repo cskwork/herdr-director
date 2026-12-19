@@ -70,7 +70,8 @@ export class FilesPart {
     if (!reviews.length) return { progress, reviews: [] };
     const list = files ? files.worktrees : (await worktreeList(folder)).list;
     const branches = new Set(list.slice(1).map((w) => w.branch));
-    const cards = reviews.map(({ id, title, dev }) => ({ id, title, dev, branch: `claudex/${dev}` }))
+    const cards = reviews.map(({ id, title, dev, dev_number }) =>
+      ({ id, title, dev, dev_number, branch: `claudex/${dev}` }))
       .filter((card) => branches.has(card.branch));
     return { progress, reviews: cards };
   }
@@ -182,7 +183,8 @@ export class FilesPart {
   }
   devSig() {
     return this.devs().map((d) => [d.address, d.name, d.labels?.["claudex.engine"], termState(d),
-      d.cwd || d.foreground?.cwd, d.labels?.["claudex.slug"], d.labels?.["claudex.task"]].join(":")).join("|");
+      d.cwd || d.foreground?.cwd, d.labels?.["claudex.slug"], d.labels?.["claudex.number"],
+      d.labels?.["claudex.task"]].join(":")).join("|");
   }
 
   // ── Watch the selected worktree while Files is visible. ──
@@ -389,8 +391,12 @@ export class FilesPart {
     const slug = d.labels?.["claudex.slug"] || d.name?.replace(/^cx-/, "");
     const tickets = slug && !this.tickets?.error ? (this.tickets?.open || []).filter((ticket) => ticket.dev === slug) : [];
     const task = d.labels?.["claudex.task"];
-    const lines = [`${d.name || d.address} · ${eng ? this.view.engineName(eng) : "dev"} · ${st || "no status"}`];
-    if (task && !tickets.some((ticket) => ticket.title === task)) lines.push(task);
+    const number = TicketsPart.devNumber(d.labels?.["claudex.number"])
+      ?? tickets.map((ticket) => TicketsPart.devNumber(ticket.dev_number)).find(Boolean);
+    const name = number ? `Dev #${number}` : d.name || slug || d.address;
+    const identity = slug && name !== `cx-${slug}` && name !== slug ? `${name} · ${slug}` : name;
+    const lines = [`${identity} · ${eng ? this.view.engineName(eng) : "dev"} · ${st || "no status"}`];
+    if (task && task !== slug && !tickets.some((ticket) => ticket.title === task)) lines.push(task);
     for (const ticket of tickets) lines.push(`${ticket.id} · ${ticket.title}`);
     const tip = lines.join("\n");
     const dot = div().id(`cxf-dev-${d.address}`).size(6).flex_none().rounded_full().tooltip(tip)
@@ -529,7 +535,8 @@ export class FilesPart {
     if (this.showTickets && this.tickets) {
       const live = new Map(this.devs().map((d) => {
         const engine = d.labels?.["claudex.engine"];
-        return [d.name, { state: termState(d), engine, tint: this.view.engineTint(t, engine) }];
+        return [d.name, { state: termState(d), engine, tint: this.view.engineTint(t, engine),
+          number: TicketsPart.devNumber(d.labels?.["claudex.number"]), task: d.labels?.["claudex.task"] }];
       }));
       return root.child(this.tickets.render(t, this.seg, live));
     }

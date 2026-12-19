@@ -3,7 +3,7 @@
  * layout: "panel" (default). root is the project's absolute main checkout or local folder.
  * render(t, seg, live) returns the full tab or a flex child for Files. Pass theme(),
  * FilesPart.prototype.seg (t, id, text, selected, tooltip, action(cx)) and a Map of
- * this project's live devs keyed by terminal name ("cx-…") with { state, engine, tint }.
+ * this project's live devs keyed by terminal name ("cx-…") with { state, engine, tint, number, task }.
  * Call poll(cx) on mount and every 500 ms while visible (reads at most every 2 s).
  * Notify on dev changes, defer project switches during edits and closeForm() on teardown.
  */
@@ -196,11 +196,27 @@ function commentPreview(t, ticket, el) {
   return el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(line));
 }
 
-function ticketFooter(t, ticket, el, live) {
+function ticketDev(ticket, live) {
+  const slug = ticket?.dev;
+  const terminal = slug && live.get(termName(slug));
+  const number = TicketsPart.devNumber(terminal?.number) ?? TicketsPart.devNumber(ticket?.dev_number);
+  const label = number ? `Dev #${number}` : null;
+  const state = terminal ? terminal.state || "idle" : "stopped";
+  const task = terminal?.task;
+  const tip = slug ? `${label || "Dev"} · ${slug} · ${state}` + (task && task !== slug ? `\n${task}` : "") : label;
+  return { terminal, label, tip };
+}
+
+function progressTip(ticket, dev) {
+  const when = age(ticket.progress_at, true);
+  return `Reported by ${dev.label || "the dev"}` + (when ? ` ${when}` : "");
+}
+
+function ticketFooter(t, ticket, el, dev) {
   const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
   const progress = ticketProgress(ticket), count = ticket.comments?.length || 0;
   const line = h_flex().items_center().gap(4).text_size(11).flex_wrap()
-    .child(ownerDot(t, ticket, live))
+    .child(ticketOwner(t, ticket.assignee, dev))
     .when(Boolean(estimate), (row) => row.child(div().child(`est ${estimate}`)))
     .when(Boolean(estimate && spent), (row) => row.child(div().text_color(t.dim).child("·")))
     .when(Boolean(spent), (row) => row.child(div().text_color(overEstimate(ticket) ? t.ansi3 : t.dim)
@@ -208,8 +224,7 @@ function ticketFooter(t, ticket, el, live) {
     .child(div().flex_1())
     .when(count > 0, (row) => row.child(pill(`💬 ${count}`, t.dim).tooltip(count === 1 ? "1 comment" : `${count} comments`)));
   if (progress != null) {
-    const when = age(ticket.progress_at, true);
-    const tip = when ? `Reported by the dev ${when}` : "Reported by the dev";
+    const tip = progressTip(ticket, dev);
     line.child(div().flex_none().text_color(t.accent).tooltip(tip).child(`${progress}%`));
     el.child(div().absolute().bottom(0).left(0).w_full().h(3).bg(t.selected).tooltip(tip)
       .child(div().h_full().w(`${progress}%`).bg(t.accent)));
@@ -217,14 +232,15 @@ function ticketFooter(t, ticket, el, live) {
   return el.child(line);
 }
 
-function ownerDot(t, { assignee, dev }, live) {
+function ticketOwner(t, assignee, { terminal, label, tip }) {
   const owner = OWNERS.find(([key]) => key === assignee)[1];
-  const terminal = dev && live.get(termName(dev));
   const color = assignee === "user" ? t.ansi2 : assignee === "lead" ? t.ansi5 : terminal?.tint || t.accent;
-  const tip = dev ? `${owner} · ${dev} · ${terminal ? terminal.state || "idle" : "stopped"}` : owner;
-  return div().size(8).rounded_full().flex_none().bg(color).tooltip(tip)
+  const dot = div().size(8).rounded_full().flex_none().bg(color)
     .when(assignee === "dev" && terminal?.state === "working",
       (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
+  if (assignee !== "dev") return dot.tooltip(tip ? `${owner} · ${tip}` : owner);
+  if (!label) return dot.tooltip(tip || owner);
+  return h_flex().flex_none().items_center().gap(4).text_size(11).tooltip(tip).child(dot).child(label);
 }
 
 // A pending notification the user did not make in this Herdr (it came with the project files): never sent.
@@ -254,6 +270,12 @@ export function dispatching(ticket, live) {
 }
 
 export class TicketsPart {
+  // Terminal labels are strings, ticket numbers are integers.
+  static devNumber(value) {
+    if (typeof value === "string" && /^[1-9]\d*$/.test(value)) value = Number(value);
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+
   constructor(root, { layout = "panel" } = {}) {
     this.root = root;
     this.layout = layout;
@@ -490,10 +512,12 @@ export class TicketsPart {
             .child(div().child(text))))));
   }
 
-  editor(t, seg) {
+  editor(t, seg, live) {
     const form = this.form, ticket = form.ticket, id = ticket?.id;
-    // Read the live thread without replacing the snapshot used to diff the user's edits.
-    const comments = this.byId.get(id)?.comments ?? ticket?.comments ?? [];
+    // Read live details without replacing the snapshot used to diff the user's edits.
+    const current = this.byId.get(id) ?? ticket;
+    const comments = current?.comments ?? [];
+    const dev = ticketDev(current, live);
     const required = commentRequired(ticket?.status, form.status);
     const { comment, error } = formComment(form);
     const dependencies = new Set(form.dependsOn.value().split(",").map((s) => s.trim()).filter((s) => s && s !== "none"));
@@ -520,7 +544,7 @@ export class TicketsPart {
         .child(error ? disabledButton(t, "cxt-save", "Save", error)
           : seg(t, "cxt-save", "Save", true, "Save (Enter in title)", (cx) => this.submit(cx)))))
       .when(form.confirmClose, (el) => el.child(h_flex().flex_none().items_center().flex_wrap().gap(4)
-        .child(div().text_size(11.5).text_color(t.ansi3).child(`Close ${id}? Its dev keeps running`))
+        .child(div().text_size(11.5).text_color(t.ansi3).child(`Close ${id}? ${dev.label || "Its dev"} keeps running`))
         .child(seg(t, "cxt-confirm", "Confirm", true, null, (cx) => this.submit(cx, true)))
         .child(seg(t, "cxt-keep", "Cancel", false, null, (cx) => {
           form.confirmClose = false; form.status = ticket.status; cx.notify();
@@ -549,8 +573,9 @@ export class TicketsPart {
         .child(div().w(110).child(this.statusSelect(t))))
       .child(h_flex().flex_none().gap(4).items_center()
         .child(div().text_size(11).text_color(t.dim).child("Assign to"))
-        .children(OWNERS.map(([value, label]) => seg(t, `cxt-form-${value}`, label, form.assignee === value,
-          null, (cx) => { form.assignee = value; cx.notify(); }))))
+        .children(OWNERS.map(([value, label]) => seg(t, `cxt-form-${value}`,
+          value === "dev" && dev.label ? dev.label : label, form.assignee === value,
+          value === "dev" ? dev.tip : null, (cx) => { form.assignee = value; cx.notify(); }))))
       .when((canPause || canForce) && form.status === ticket.status, (el) =>
         el.child(h_flex().flex_none().gap(4).items_center()
           .child(div().text_size(11).text_color(t.dim).child("On save"))
@@ -598,6 +623,7 @@ export class TicketsPart {
 
   row(t, ticket, live) {
     const { id, status, title, detail, updated_at, paused_at } = ticket;
+    const dev = ticketDev(ticket, live);
     const badge = this.activityBadge(t, ticket, live, Boolean(ticket.waiting_on?.length));
     const progress = ticketProgress(ticket);
     const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
@@ -617,9 +643,9 @@ export class TicketsPart {
       .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)))
       .when(Boolean(badge), (el) => el.child(badge))
       .child(pill(status, statusColor(t, status)))
-      .child(ownerDot(t, ticket, live))
+      .child(ticketOwner(t, ticket.assignee, dev))
       .when(progress != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.accent)
-        .tooltip(ticket.progress_at ? `Reported by the dev ${age(ticket.progress_at, true)}` : "Reported by the dev")
+        .tooltip(progressTip(ticket, dev))
         .child(`${progress}%`)))
       .when(progress == null && Boolean(estimate || spent), (el) => el.child(div().flex_none().text_size(11)
         .text_color(overEstimate(ticket) ? t.ansi3 : t.dim).tooltip(info).child(estimate ? `est ${estimate}` : spent)));
@@ -646,8 +672,8 @@ export class TicketsPart {
   }
 
   card(t, ticket, live) {
-    const { id, title, detail, dev, status } = ticket;
-    const tint = dev && live.get(termName(dev))?.tint;
+    const { id, title, detail, status } = ticket;
+    const dev = ticketDev(ticket, live), tint = dev.terminal?.tint;
     const badge = this.activityBadge(t, ticket, live);
     const card = v_flex().id(`cxt-card-${id}`).relative().overflow_hidden().flex_none().p(7).gap(4).rounded(6).border_1()
       .border_color(this.form?.ticket?.id === id ? t.accent : t.border)
@@ -667,7 +693,7 @@ export class TicketsPart {
           .when(Boolean(ticket.waiting_on?.length), (row) => row.child(this.waitingBadge(t, ticket)))
           .when(Boolean(badge), (row) => row.child(badge))));
     commentPreview(t, ticket, card);
-    return ticketFooter(t, ticket, card, live);
+    return ticketFooter(t, ticket, card, dev);
   }
 
   emptyMessage() {
@@ -741,7 +767,7 @@ export class TicketsPart {
     else root.flex_1();
     const note = (text, color) => div().p(10).text_size(12).text_color(color || t.dim).child(text);
     const editing = this.saving || this.form;
-    const editor = () => this.saving ? note("Saving…") : this.editor(t, seg);
+    const editor = () => this.saving ? note("Saving…") : this.editor(t, seg, live);
     if (!board && editing) return root.child(editor());
     if (!editing && this.saveError) root.child(note(this.saveError, t.ansi1));
     if (this.error && !editing) return root.child(note(this.error, t.ansi1));
