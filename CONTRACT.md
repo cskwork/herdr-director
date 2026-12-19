@@ -403,6 +403,7 @@ The launcher passes the space folder as `props.folder` to the main copy. In a Gi
 successful lead-side ticket writes (`add`, `set`, `done`) and dev launches or reuse (`start`, `run`)
 best-effort label `$HC_TERMINAL_ID` with `claudex.project=<main checkout>`. Reads, view actions,
 automatic review updates and dry runs do not select a project. A failed label never fails the command.
+Both CLIs require a `claudex.marker` starting with `claudex-lead-` and always skip terminals with `claudex.role=dev`.
 Only the verified local lead's latest label selects the project for the bar, headers, devs, Files,
 Tickets, notifications and newly opened Settings. An open Settings dialog stays bound to its
 original project. Files waits for an open ticket edit to finish before changing boards.

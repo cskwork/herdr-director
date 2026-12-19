@@ -528,13 +528,15 @@ def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypa
     git("-C", repo, "commit", "-qm", "base", "--allow-empty")
     git("-C", repo, "worktree", "add", "-q", "--detach", work)
     hc = tmp_path / "hc"
-    hc.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\necho noise\nexit 1\n')
+    hc.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\n'
+                  'if [ "$1" = get ]; then echo "$HC_INFO"; exit 0; fi\necho noise\nexit 1\n')
     hc.chmod(0o700)
     log = tmp_path / "labels"
     monkeypatch.setenv("LOG", str(log))
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     ticket(repo, "add", "No terminal")
     monkeypatch.setenv("HC_TERMINAL_ID", "t7")
+    monkeypatch.setenv("HC_INFO", '{"labels":{"claudex.marker":"claudex-lead-1"}}')
     ticket(work, "list")
     ticket(work, "board")
     ticket(work, "add", "View", "--by", "user")
@@ -544,7 +546,18 @@ def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypa
     assert ticket(tmp_path, "add", "Lead", "--root", work) == "T-3\n"
     ticket(work, "set", "T-3", "--status", "doing")
     assert json.loads(ticket(repo, "done", "T-3", "--json"))["changed"]
-    assert log.read_text().splitlines() == ["label", "t7", f"claudex.project={repo.resolve()}"] * 3
+    lookup = ["get", "t7", "--json"]
+    assert log.read_text().splitlines() == (lookup + ["label", "t7", f"claudex.project={repo.resolve()}"]) * 3
+
+    log.unlink()
+    monkeypatch.setenv("HC_INFO", '{"labels":{"claudex.role":"dev","claudex.marker":"claudex-lead-1"}}')
+    assert ticket(tmp_path, "add", "Scratch", "--root", work) == "T-4\n"
+    ticket(work, "progress", "50", "--ticket", "T-4")
+    monkeypatch.setenv("HC_INFO", '{"labels":{}}')
+    ticket(work, "set", "T-4", "--status", "doing")
+    monkeypatch.setenv("HC_INFO", "invalid json")
+    ticket(work, "done", "T-4")
+    assert log.read_text().splitlines() == lookup * 3
 
 
 def test_separate_git_dir_and_submodule_use_their_own_checkout(tmp_path):

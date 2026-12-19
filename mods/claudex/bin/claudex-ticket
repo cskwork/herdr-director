@@ -753,7 +753,15 @@ def label_project(root: str) -> None:
     """Tell the panel about a lead action, without making tickets depend on hc."""
     terminal = os.environ.get("HC_TERMINAL_ID")
     try:
-        if terminal and (Path(root) / ".git").exists():
+        if not terminal or not (Path(root) / ".git").exists():
+            return
+        result = subprocess.run(["hc", "get", terminal, "--json"], capture_output=True, timeout=1, check=True)
+        info = json.loads(result.stdout)
+        labels = info.get("labels") if isinstance(info, dict) else None
+        if not isinstance(labels, dict) or labels.get("claudex.role") == "dev":
+            return
+        marker = labels.get("claudex.marker")
+        if isinstance(marker, str) and marker.startswith("claudex-lead-"):
             subprocess.run(["hc", "label", terminal, f"claudex.project={root}"], capture_output=True, timeout=2)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
