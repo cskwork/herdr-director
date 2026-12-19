@@ -348,7 +348,7 @@ test("an Antigravity dev and its team badge show its weekly limit, effort and pe
   const profiles = { agy: { profile: { engine: "agy", account: session.account, limits: [agyWeek, agyDay] }, account: "" } };
   const both = team(1200, true, { engines: ["agy"], agents: [...catalog.slice(0, 2), { key: "agy", name: "Antigravity", installed: true }],
     profiles, devRole: { agents: { agy: { account: "", mode: "yolo" } } } });
-  assert.match(badge(both, "Antigravity").attrs.tooltip, /\nPlan usage\nDay ▓{8}░░ 80% used · resets .+\nWeek ▓{4}░{6} 40% used · resets .+\nGetting high$/);
+  assert.match(badge(both, "Antigravity").attrs.tooltip, /\nPlan usage\nDay ▓{8}░░ 80% used · resets .+\nWeek ▓{4}░{6} 40% used · resets .+\nDay: Getting high$/);
   for (const label of ["day", "week"]) assert.ok(labels(both).includes(label), label);
   const rows = render("feed", 1200, true, { status: lead, profiles }).view.planUsage();
   const agyRow = rows.find(r => r.engine === "agy");
