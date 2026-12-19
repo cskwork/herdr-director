@@ -106,7 +106,7 @@ print(json.dumps({"args":sys.argv[1:], "t":{"engine":"codex","session_id":"test-
       writeFileSync(file, sandbox(text));
     },
     shared: (key) => pub[key], setShared: (key, val) => { pub[key] = val; }, Date: { now: () => now },
-    panes: () => [pane], terminals: () => [term], run() {} };
+    panes: () => [pane], terminals: () => [term], localStorage: { setItem() {} }, run() {} };
   const { Claudex, live } = Function(...Object.keys(stubs), source)(...Object.values(stubs));
   const view = (part = "main") => {
     const data = { bar: { tab: "tab" } };
@@ -125,8 +125,33 @@ print(json.dumps({"args":sys.argv[1:], "t":{"engine":"codex","session_id":"test-
   };
   const save = (roles) => writeFileSync(state, JSON.stringify({ projects: { [root]: roles } }));
   const records = () => read(log)?.trim().split("\n").map((line) => JSON.parse(line)) || [];
-  return { root, folder, mod, app, data, config, state, account, env, pane, pub, sent, view, cx, ok, save, records, restart, probe };
+  return { root, folder, mod, app, data, config, state, account, env, pane, term, pub, sent, view, cx, ok, save, records, restart, probe };
 }
+
+test("Start lead before the reboot timer resumes once and falls back when Codex exits with an error", async (t) => {
+  const f = fixture(t), original = f.view();
+  f.save({ lead: { engine: "codex", account: f.account } });
+  f.pane.program = { key: "codex" };
+  assert.ok(await original.loadSettings());
+  original.poll(f.cx, []);
+  await f.cx.task;
+
+  f.pane.program = { shell: true };
+  f.term.labels = { "claudex.marker": "lead-marker" };
+  f.term.argv = f.term.foreground.argv = ["/bin/bash", "-l"];
+  const restored = f.view();
+  await restored.loadPrompts();
+  restored.startLead(f.cx);
+  await f.cx.task;
+  assert.deepEqual(f.sent.map(a => a[0]), ["send"]);
+  assert.doesNotMatch(JSON.stringify(f.sent), /test-session/);
+  const fresh = [`Start ${f.folder} ${f.mod}/lead/LEAD.md`];
+  assert.deepEqual(f.records().map(r => r.args.slice(-1)), [["test-session"], fresh]);
+  // A later click in the same shell after quitting is an ordinary fresh start.
+  restored.startLead(f.cx);
+  await f.cx.task;
+  assert.deepEqual(f.records().map(r => r.args.slice(-1)), [["test-session"], fresh, fresh]);
+});
 
 test("worktree, quoted env, safe Codex on first launch, Start, resume and fallback", async (t) => {
   const f = fixture(t), v = f.view();

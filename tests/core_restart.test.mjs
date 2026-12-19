@@ -9,6 +9,8 @@ const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url),
   .replace(/^import .*$/gm, "").replace("export default class", "class");
 const engine = { key: "claude", shell: false }, shell = { key: "shell", shell: true };
 const space = { space: "s", folder: "/project" };
+const data = "/app/data/claudex", script = "/tmp/claudex.0000000000/lead";
+const session = { engine: "claude", account: { dir: "/home/test/.claude" }, session_id: "last-session" };
 
 // The mod types text as no terminal: env -u HC_TERMINAL_ID -u HC_SCOPE hc <args>, never with Herdr's inherited id.
 const anonHc = (args, hc) => {
@@ -20,7 +22,7 @@ function host() {
   const timers = [], tasks = [], calls = [], keys = [], execs = [], storage = {}, shared = {};
   const files = { "/app/mods/claudex/lead/LEAD.md": "playbook" };
   const h = {
-    now: 10000, calls, keys, execs, storage, timers,
+    now: 10000, calls, keys, execs, storage, timers, files, writes: [],
     spaces: [{ id: "s", active: true, folder: space.folder, tabs: [{ id: "tab", active: true }] }],
     panes: [{ pane: "bar", tab: "tab", mod: "claudex" }], terms: [],
     async drain() { while (tasks.length) await tasks.shift(); },
@@ -60,17 +62,17 @@ function host() {
         pane.program = shell;
       }
     },
-    async reboot() {
-      const { lead, feed } = await h.built();
+    async reboot(beforeShutdown) {
+      const { view: original, lead, feed } = await h.built();
       h.tick(1500); // label both terminals before shutdown
       await h.drain();
+      await beforeShutdown?.(original, lead);
       h.restartCore(lead, feed);
       for (const { term } of [lead, feed]) {
         term.labels["herdr.tab"] = "tab";
         term.argv = term.foreground.argv = ["/bin/bash", "-l"];
       }
-      delete storage["claudex.panes"];
-      delete storage["claudex.layout"];
+      for (const key of Object.keys(storage)) delete storage[key];
       const view = h.init({ folder: space.folder, space: space.space });
       await h.drain();
       return { view, lead, feed };
@@ -100,8 +102,14 @@ function host() {
       if (cmd === "env" && args[4] === "hc") return anonHc(args, (a) => { keys.push(a); return { code: 0 }; });
       execs.push([cmd, ...args]);
       if (cmd === "env") return { code: 0, stdout: "/project/.git\n" };
-      if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], "", []]) };
-      if (cmd === "mktemp") return { code: 0, stdout: "/tmp/claudex.0000000000" };
+      if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], args[5], []]) };
+      if (cmd === "python3" && args[0].endsWith("/claudex-status") && args[1] === "t-lead")
+        return { code: 0, stdout: JSON.stringify({ "t-lead": h.status }) };
+      if (cmd === "test" && args[1] === "-ef") return { code: (h.alias || args[0]) === args[2] ? 0 : 1 };
+      if (cmd === "mktemp") {
+        delete files[script]; // each launch gets a new empty directory
+        return { code: 0, stdout: "/tmp/claudex.0000000000" };
+      }
       if (cmd === "hc" && args[0] === "label") {
         if (h.labelFails) return { code: 1 };
         const term = h.terms.find((t) => t.address === args[1]);
@@ -116,7 +124,11 @@ function host() {
       return { code: 0, stdout: "{}" };
     },
     async readTextFile(path) { return files[path] ?? null; },
-    async writeTextFile(path, text) { files[path] = text; },
+    async writeTextFile(path, text, expected) {
+      if ((files[path] ?? null) !== expected) throw new Error("stale write");
+      h.writes.push(path);
+      files[path] = text;
+    },
   });
   h.init = (props) => {
     for (const t of timers) t.done = true; // a reload replaces the previous copy
@@ -131,8 +143,8 @@ const labels = (h) => h.execs.filter(([cmd, verb]) => cmd === "hc" && verb === "
 const splits = (h) => h.calls.filter(([cmd]) => cmd === "pane.split");
 const sends = (h) => h.keys.filter(([verb]) => verb === "send");
 
-test("after a reboot with empty storage the labelled login shells recover in place once", async () => {
-  const h = host(), { view, lead, feed } = await h.reboot();
+async function recover(h, beforeShutdown) {
+  const { view, lead, feed } = await h.reboot(beforeShutdown);
   h.tick(150);
   h.tick(1500);
   // With the layout stamp gone too, let the real sizing steps finish.
@@ -145,6 +157,18 @@ test("after a reboot with empty storage the labelled login shells recover in pla
   assert.equal(splits(h).length, 0);
   assert.equal(view.leadOf(view.inTab()), lead.pane);
   assert.equal(view.feedOf(view.inTab()), feed.pane);
+  h.tick(1500);
+  await h.drain();
+  assert.equal(splits(h).length, 0);
+  assert.deepEqual(sends(h).filter(a => a[1] === lead.term.address).map(a => a[1]), ["t-lead"]);
+  assert.doesNotMatch(JSON.stringify(sends(h)), /last-session|first-session/);
+  assert.match(h.files[script], /You are the Claudex tech lead of \/project/);
+  return { lead, feed };
+}
+
+test("after a reboot with empty storage the labelled login shells recover in place once", async () => {
+  const h = host(), { lead, feed } = await recover(h);
+  assert.doesNotMatch(h.files[script], /resume/);
   for (let i = 0; i < 2; i++) {
     h.tick(1500);
     await h.drain();
@@ -160,6 +184,53 @@ test("after a reboot with empty storage the labelled login shells recover in pla
     await h.drain();
   }
   assert.equal(splits(h).length, 0);
+});
+
+test("a reboot resumes the latest verified lead session with a fresh fallback in the same pane", async () => {
+  for (const key of ["claude", "codex"]) {
+    const h = host();
+    await recover(h, async (view, lead) => {
+      lead.pane.program = { key, shell: false };
+      h.files[data + "/state.json"] = JSON.stringify({ projects: { "/project": { lead: { engine: key } } } });
+      h.alias = "/resolved/" + key; // the default account directory is a symlink
+      for (const id of ["first-session", "last-session", "last-session", null]) {
+        h.status = { engine: key, account: { dir: h.alias, label: "private" }, session_id: id };
+        view.poll(h.cx);
+        await h.drain();
+      }
+      assert.equal(h.writes.length, 2);
+      assert.doesNotMatch(h.files[h.writes[0]], /private/);
+      h.status = null;
+    });
+    assert.deepEqual(h.execs.filter(([cmd, , op]) => cmd === "test" && op === "-ef"),
+      [["test", "/home/test/." + key, "-ef", h.alias]]);
+    assert.match(h.files[script], key === "claude"
+      ? /'claude'.*'--resume' 'last-session' \|\| .*'claude'.*'--append-system-prompt'/
+      : /'codex'.*'resume' 'last-session' \|\| .*'codex'.*'You are the Claudex tech lead/);
+    assert.doesNotMatch(h.files[script], /first-session/);
+  }
+});
+
+test("changed settings, a replacement terminal or unreadable session data start fresh in place", async () => {
+  for (const change of ["engine", "account", "marker", "created", "corrupt"]) {
+    const h = host();
+    await recover(h, async (view, lead) => {
+      h.status = session;
+      view.poll(h.cx);
+      await h.drain();
+      assert.equal(h.writes.length, 1);
+      if (change === "marker") lead.term.labels["claudex.marker"] = "claudex-lead-2";
+      if (change === "created") lead.term.created_ms++;
+      if (change === "corrupt") h.files[h.writes[0]] = "{";
+      if (change === "engine" || change === "account") {
+        const settings = change === "engine" ? { engine: "codex" } : { account: "/other" };
+        h.files[data + "/state.json"] = JSON.stringify({ projects: { "/project": { lead: settings } } });
+      }
+    });
+    assert.doesNotMatch(h.files[script], /resume|last-session/, change);
+    if (change === "account") assert.match(h.files[script], /CLAUDE_CONFIG_DIR=\/other/);
+    if (change === "engine") assert.match(h.files[script], /'codex'/);
+  }
 });
 
 test("label adoption waits for a complete snapshot and refuses two matches even on Layout", async () => {

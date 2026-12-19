@@ -176,6 +176,11 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
   when the engine and account are unchanged. Devs pick up new settings at their next start.
 - **Changelog** lists the releases and has the same **Update** button as the bar.
 
+After a reboot or a Herdr core restart, reopen the Claudex tab. Claudex reuses the lead and feed panes and
+tries to resume the lead's last conversation with the same engine and account. If the engine or account changed,
+the session ID is unavailable, or the resume command fails, the lead starts a new conversation in the same pane.
+Outside Git, click **Start anyway** to allow recovery.
+
 [CONTRACT.md](CONTRACT.md) covers account discovery, custom commands, model lists and `config.json` defaults.
 
 ### Usage limits

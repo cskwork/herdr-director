@@ -1393,8 +1393,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       });
     }
   }
-  // After a core restart the owned lead pane holds a plain shell. Start the lead there once per relaunched shell,
-  // as on first open. A shell left by the lead's own launcher (the marker still in argv) waits for Start lead.
+  // Resume once per relaunched shell. The original launcher's shell (marker still in argv) waits for Start lead.
   recoverLead(cx) {
     if (this.needsConsent() || this.recovering || this.launching || this.restarting || this.restartPending || this.building || !this.onScreen()) return;
     const id = this.owned.lead, pane = this.currentLead(id);
@@ -1409,10 +1408,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         // Recorded before trying: a failed start leaves its notice and Start lead, and is never retried on its own.
         id.recovered = pid;
         localStorage.setItem("claudex.panes", JSON.stringify(this.owned));
-        this.launching = true;
-        try {
-          if (await this.loadSettings()) await this.launchLead(id, null, cx);
-        } finally { this.launching = false; cx.notify(); }
+        this.startInShell(id, true, cx);
       } catch {} finally { this.recovering = false; }
     });
   }
@@ -1578,7 +1574,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   // One claudex-status call for the lead and all live project devs, including those in the overview.
   poll(cx, devs = this.devs(terminals())) {
     if (this.polling) return;
-    const lead = this.leadOf(this.inTab()), folder = this.folder();
+    const lead = this.leadOf(this.inTab()), folder = this.folder(), target = this.owned.lead;
     const addrs = [lead?.terminal, ...devs.map((d) => d.address)].filter(Boolean);
     const roles = this.ready && !this.settingsError ? this.roles() : null;
     // The Dev Team header shows each allowed full engine's account usage, except with multiple account devs.
@@ -1600,10 +1596,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         };
         const [got, ...profiles] = await Promise.all([addrs.length ? ask(addrs) : {}, ...team.map(profile)]);
         if (got === null) throw new Error("claudex-status failed");
-        if (live.get(this.spaceId) !== this.live || this.folder() !== folder || this.leadOf(this.inTab())?.terminal !== lead?.terminal) return;
+        if (live.get(this.spaceId) !== this.live || this.folder() !== folder) return;
+        const current = this.leadOf(this.inTab());
+        if (current?.terminal !== lead?.terminal) return;
         this.live.batch = { lead: lead?.terminal, status: got, profiles: Object.fromEntries(profiles) };
         redraw();
         this.statusMissing = false;
+        const st = got[lead?.terminal];
+        if (target?.marker && target === this.owned.lead && engineIn(current) === st?.engine)
+          await this.saveLeadSession(target, st);
       } catch { this.statusMissing = true; }
       finally { this.polling = false; }
       cx.notify();
@@ -1760,17 +1761,27 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         this.allowedFolder = allowFolder;
       }
       const target = this.owned.lead;
-      this.launching = true;
-      cx.spawn(async (cx) => {
-        try {
-          if (await this.loadSettings()) await this.launchLead(target, null, cx);
-        } finally { this.launching = false; cx.notify(); }
-      });
+      // Start anyway (or a click before the repair timer) can be the first launch after a reboot.
+      const term = terminals().find(t => t.address === l.terminal);
+      const recover = target.marker && term?.labels?.[MARKER] === target.marker && this.shellArgv(term.argv)
+        && (!target.recovered || target.recovered !== term.pid);
+      this.startInShell(target, recover, cx);
     } else if (!engineIn(l) && !shell) {
       this.notice = "Return to the lead shell before using Start lead.";
       cx.notify();
     }
     run("pane.focus", { pane: l.pane });
+  }
+  startInShell(target, recover, cx) {
+    this.launching = true;
+    cx.spawn(async (cx) => {
+      try {
+        if (!await this.loadSettings()) return;
+        const prepared = this.leadBase;
+        const resume = recover ? await this.savedLeadSession(target) : null;
+        await this.launchLead(target, prepared === this.leadBase ? resume : null, cx);
+      } finally { this.launching = false; cx.notify(); }
+    });
   }
   async launchLead(target, resume, cx) {
     const prepared = this.leadBase;
@@ -1805,17 +1816,41 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (dir) await exec("bash", ["-c", '[[ -O "$1" && ! -L "$1" ]] && rm -f -- "$1/lead" && rmdir -- "$1"', "--", dir]).catch(() => {});
     this.notice = failure;
   }
+  // One private record per space, independent of Herdr's props-based localStorage key.
+  sessionPath() { return `${settingsDir()}/lead-sessions/${encodeURIComponent(this.spaceId)}.json`; }
+  async saveLeadSession({ terminal, marker, created }, st) {
+    if (!leadEngine(st?.engine) || !validText(st.session_id) || !validText(st.account?.dir)) return;
+    const text = JSON.stringify({ folder: this.folder(), terminal, marker, created,
+      engine: st.engine, account: { dir: st.account.dir }, session_id: st.session_id }) + "\n";
+    if (text === this.lastSessionText) return;
+    try {
+      const path = this.sessionPath(), old = await readTextFile(path);
+      if (old === null) await exec("mkdir", ["-p", "-m", "700", `${settingsDir()}/lead-sessions`]);
+      if (old !== text) await writeTextFile(path, text, old);
+      this.lastSessionText = text;
+    } catch {} // Keep the header working and retry on the next status poll.
+  }
+  async savedLeadSession(target) {
+    try {
+      const st = JSON.parse(await readTextFile(this.sessionPath()));
+      if (st?.folder !== this.folder() || st.terminal !== target.terminal || st.marker !== target.marker
+          || st.created !== target.created) return null;
+      return await this.matchingSession(st, this.roles().lead.engine);
+    } catch { return null; }
+  }
+  async matchingSession(st, engine) {
+    if (st?.engine !== engine || !validText(st.session_id) || !validText(st.account?.dir)) return null;
+    const dir = this.leadDir || `${home()}/.${engine}`;
+    // test -ef follows symlinks, including a symlinked default folder.
+    const same = await exec("test", [dir, "-ef", st.account.dir], { timeout: 500 });
+    return same.code === 0 ? st.session_id : null;
+  }
   async leadSession(terminal, roles) {
     // The header can still describe a previous process in this same pane. Sample before quitting.
     try {
       const r = await tool("claudex-status", [terminal], 1200);
       if (r.code !== 0) return null;
-      const st = JSON.parse(r.stdout)[terminal], engine = roles.lead.engine;
-      if (st?.engine !== engine || !st.session_id || !st.account?.dir) return null;
-      const dir = this.leadDir || `${home()}/.${engine}`;
-      // test -ef follows symlinks, including a symlinked default folder.
-      const same = await exec("test", [dir, "-ef", st.account.dir], { timeout: 500 });
-      return same.code === 0 ? st.session_id : null;
+      return await this.matchingSession(JSON.parse(r.stdout)[terminal], roles.lead.engine);
     } catch { return null; }
   }
   currentLead(target) {
