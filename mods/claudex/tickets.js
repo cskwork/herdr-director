@@ -704,7 +704,9 @@ export class TicketsPart {
     const { id, title, detail, status } = ticket;
     const dev = ticketDev(ticket, live), tint = dev.terminal?.tint;
     const badge = this.activityBadge(t, ticket, live);
-    const card = v_flex().id(`cxt-card-${id}`).relative().overflow_hidden().flex_none().p(7).gap(4).rounded(6).border_1()
+    // Auto columns can get very narrow: keep titles on one line; the tooltip has the full text.
+    const fit = this.view.boardWidth === "auto" && this.wide;
+    const card = v_flex().id(`cxt-card-${id}`).relative().overflow_hidden().flex_none().min_w(0).p(7).gap(4).rounded(6).border_1()
       .border_color(this.form?.ticket?.id === id ? t.accent : t.border)
       .bg(/^#[0-9a-f]{6}$/i.test(tint || "") ? tint + "14" : t.chrome)
       .tooltip(detail ? `${title}\n${detail}` : title)
@@ -712,7 +714,7 @@ export class TicketsPart {
         .on_click((_e, cx) => this.startForm(ticket, cx)))
       .child(h_flex().gap(4).items_start()
         .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
-        .child(div().flex_1().min_w(0).font_semibold().overflow_hidden()
+        .child(div().flex_1().min_w(0).font_semibold().overflow_hidden().when(fit, (el) => el.truncate())
           .when(Boolean(ticket.paused_at) || closed(status), (el) => el.text_color(t.dim))
           .when(closed(status), (el) => el.line_through()).child(title))
         .when(ticket.priority === "now", (el) => el.child(nowBadge(t))))
@@ -737,9 +739,11 @@ export class TicketsPart {
   board(t, live) {
     const groups = ticketColumns(this.items, this.view);
     const list = this.view.boardView === "list", stacked = list || !this.wide;
-    // Auto shares the width left by the drawer; flex recomputes it on every resize.
+    // Auto splits the width left by the drawer between the columns, with no minimum and no
+    // horizontal scroll: a scroller would size the row by its content and stop flex from shrinking.
     const auto = this.view.boardWidth === "auto";
     const board = (stacked ? v_flex().id(list ? "cxt-board-list" : "cxt-stack").overflow_y_scrollbar()
+      : auto ? h_flex().id("cxt-board").w_full().overflow_hidden()
       : h_flex().id("cxt-board").overflow_x_scrollbar()).flex_1().min_h(0).min_w(0).items_stretch();
     if (list) board.w_full().when(!auto, (el) => el.max_w(1060));
     for (const [status, tickets] of groups) {
@@ -753,17 +757,18 @@ export class TicketsPart {
             cx.notify();
           }))
         .when(stacked, (el) => el.child(div().text_color(t.dim).child(folded ? "▸" : "▾")))
-        .child(div().when(!list, (el) => el.flex_1()).font_semibold().text_color(statusColor(t, status)).child(status))
+        .child(div().when(!list, (el) => el.flex_1()).when(auto && !stacked, (el) => el.min_w(0).truncate())
+          .font_semibold().text_color(statusColor(t, status)).child(status))
         .child(div().text_color(t.dim).child(String(tickets.length)));
       const group = v_flex().border_color(t.border).child(header);
       if (list) group.flex_none().items_stretch();
       else if (stacked) group.flex_none().border_b_1();
-      else if (auto) group.flex_1().min_w(220).min_h(0).border_r_1();
+      else if (auto) group.flex_1().flex_basis(0).min_w(0).min_h(0).overflow_hidden().border_r_1();
       else group.flex_none().w(300).min_h(0).border_r_1();
       if (!folded && list) group.children(tickets.map((ticket) => this.row(t, ticket, live)));
       else if (!folded) group.child(v_flex().id(`cxt-column-${status}`).px(6).pb(10).gap(6).items_stretch()
         .when(stacked, (el) => el.flex_none())
-        .when(!stacked, (el) => el.flex_1().min_h(0).overflow_y_scrollbar())
+        .when(!stacked, (el) => el.flex_1().min_h(0).min_w(0).overflow_y_scrollbar())
         .children(tickets.map((ticket) => this.card(t, ticket, live))));
       board.child(group);
     }
@@ -801,7 +806,8 @@ export class TicketsPart {
         .cursor_pointer().tooltip(doneTip).text_size(11).text_color(showDone ? t.accent : t.dim)
         .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => toggleDone(cx))
         .child(showDone ? "✓ Show done" : "Show done"))
-      .when(board, (el) => el.child(h_flex().id("cxt-width").flex_1().min_w(0).justify_end()
+      .when(board, (el) => el.child(h_flex().id("cxt-width").flex_1().min_w(0).justify_end().items_center().gap(5)
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Board layout"))
         .child(h_flex().flex_none().rounded(6).bg(t.chrome).p(2)
           .children([["default", "Default", "Fixed-width columns"], ["auto", "Auto", "Fit columns to the window"]]
             .map(([boardWidth, label, tip]) => {

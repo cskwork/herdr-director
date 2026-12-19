@@ -120,6 +120,9 @@ function host() {
       if (method === "on_size_change") sizes.set(id, args[0]);
       if (method === "max_w") node.maxWidth = args[0];
       if (method === "min_w") node.minWidth = args[0];
+      if (method === "flex_basis") node.basis = args[0];
+      if (method === "truncate") node.truncate = true;
+      if (method === "overflow_hidden" || method === "overflow_x_scrollbar") node.overflowX = method;
       if (method === "flex_none" || method === "flex_1") node.flex = method;
       if (method === "text_color" && state?.placeholder) fields.set(state.placeholder, color);
       if (method === "w") { widths.push(args[0]); node.width = args[0]; }
@@ -361,8 +364,9 @@ test("Board List keeps the same groups, counts and filters and restores the mode
 test("Board width Auto fits columns and the list to the space left by the drawer and is remembered per project", async () => {
   const h = host();
   await h.open("board");
-  const header = h.labels.slice(0, 9);
-  assert.deepEqual(header.slice(-3), ["Show done", "Default", "Auto"]);
+  const header = h.labels.slice(0, 10);
+  assert.deepEqual(header.slice(-4), ["Show done", "Board layout", "Default", "Auto"]);
+  assert.ok(h.styles.some(([s, color]) => s === "Board layout" && color === "dim"));
   assert.ok(h.tips.includes("Fixed-width columns") && h.tips.includes("Fit columns to the window"));
   assert.equal(h.elements.get("cxt-header").children.at(-1), h.elements.get("cxt-width"));
   assert.equal(h.elements.get("cxt-width").flex, "flex_1");
@@ -374,11 +378,12 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   assert.ok(!("boardWidth" in JSON.parse(h.storage.get(h.part.viewKey) || "{}")));
   await h.click("width-auto");
   assert.equal(JSON.parse(h.storage.get(h.part.viewKey)).boardWidth, "auto");
-  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 220]));
-  assert.equal(h.scroll[0].join(), "cxt-board,overflow_x_scrollbar");
+  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
+  assert.ok(!h.scroll.some(([, method]) => method === "overflow_x_scrollbar"));
+  assert.equal(h.elements.get("cxt-board").overflowX, "overflow_hidden");
   await h.click("new");
   assert.equal(h.elements.get("cxt-drawer").width, 420);
-  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 220]));
+  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
   await h.click("cancel");
   await h.click("view-list");
   assert.equal(h.elements.get("cxt-board-list").maxWidth, undefined);
@@ -392,12 +397,73 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
   await h.open("board");
   await h.resize({ width: 2400 });
-  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 220]));
+  assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
   await h.click("width-default");
   assert.deepEqual(columns(), Array(5).fill([300, "flex_none", undefined]));
   await h.open("board");
   await h.click("view-list");
   assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
+});
+
+// A small flex solver for one row: fixed children keep their width (within min and max), flex_1 children
+// share what is left from their basis and never go below their minimum, which is their content width
+// (taken as a 300 px card) unless min_w is set. A horizontal scroller does not constrain its content.
+const CONTENT_WIDTH = 300;
+function rowWidths(row, width) {
+  const percent = (value) => typeof value === "string" ? width * parseFloat(value) / 100 : value;
+  const fixed = row.children.map(child => child.flex === "flex_none"
+    ? Math.max(child.minWidth ?? 0, Math.min(child.width, percent(child.maxWidth) ?? Infinity)) : null);
+  const grow = row.children.filter((_, i) => fixed[i] == null);
+  const floor = child => child.minWidth ?? CONTENT_WIDTH, basis = child => child.basis ?? floor(child);
+  const free = width - fixed.reduce((sum, w) => sum + (w ?? 0), 0) - grow.reduce((sum, c) => sum + basis(c), 0);
+  return row.children.map((child, i) => fixed[i] ?? Math.max(floor(child), basis(child) + free / grow.length));
+}
+
+test("Board width Auto fits 3, 5 and 7 columns in the window at 1280 and 900 px, beside the drawer too", async () => {
+  const h = host();
+  const STATUSES = ["backlog", "todo", "doing", "blocked", "review", "done", "canceled"];
+  h.items = STATUSES.map((status, i) => ticket(i + 1, status,
+    { title: "A long ticket title that cannot fit in a narrow column " + i }));
+  await h.open("board");
+  await h.click("width-auto");
+  for (const editing of [false, true]) {
+    for (const window of [1280, 900]) {
+      for (const count of [3, 5, 7]) {
+        h.part.setView({ columns: STATUSES.slice(0, count) }, { notify() {} });
+        await h.render();
+        if (editing) await h.click("new");
+        const body = h.elements.get("cxt-panel").children.at(-1);
+        const [viewport, drawer = 0] = rowWidths(body, window);
+        assert.equal(viewport + drawer, window);
+        await h.resize({ width: viewport });
+        const where = `${count} columns at ${window} px${editing ? " with the drawer" : ""}`;
+        if (viewport < 700) {
+          assert.ok(h.elements.has("cxt-stack"), where);
+          assert.ok(!h.scroll.some(([, method]) => method === "overflow_x_scrollbar"), where);
+        } else {
+          const board = h.elements.get("cxt-board");
+          assert.equal(board.overflowX, "overflow_hidden", where);
+          assert.equal(board.children.length, count, where);
+          const widths = rowWidths(board, viewport), sum = widths.reduce((a, b) => a + b, 0);
+          assert.ok(sum <= window - drawer + 1e-9, `${where}: ${sum} > ${window - drawer}`);
+          assert.ok(widths.every(w => Math.abs(w - viewport / count) < 1e-9), where);
+          const titles = h.part.items.filter(item => h.cards().includes(item.id));
+          assert.equal(titles.length, count, where);
+          for (const item of titles) {
+            const title = h.elements.get(`cxt-card-${item.id}`).children[0].children[1];
+            assert.ok(title.truncate && title.minWidth === 0, where);
+          }
+        }
+        if (editing) await h.click("cancel");
+      }
+    }
+  }
+  // The same solver shows why Default overflows: fixed 300 px columns in a horizontal scroller.
+  await h.click("width-default");
+  await h.resize({ width: 1280 });
+  const board = h.elements.get("cxt-board");
+  assert.equal(board.overflowX, "overflow_x_scrollbar");
+  assert.ok(rowWidths(board, 1280).reduce((a, b) => a + b, 0) > 1280);
 });
 
 test("Board List shows timing alongside progress, comments, owners and dependency warnings", async () => {
