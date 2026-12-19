@@ -108,6 +108,9 @@ PREFIX = "cx-"
 READY_S = 90
 POLL_S = 3.0
 QUIET_S = 60  # an idle dev whose turn counter did not move is taken as finished after this
+SEND_TIMEOUT_S = 5.0  # hc send waits for the agent's screen to settle: one attempt may take this long
+SEND_CHECK_WAITS = (2.0, 3.0, 3.0)  # after each timed-out send, the pause before checking whether it landed
+SEND_TAIL_LINES = 12  # the bottom of the screen, where an agent's prompt shows pasted text
 HISTORY_LINES = 20000  # history kept by --log
 FULL_ENGINES = {"codex": "Codex", "claude": "Claude Code"}
 MODES = ("yolo", "safe")
@@ -639,17 +642,21 @@ def term_name(name: str) -> str:
     return (PREFIX + base)[:32].rstrip("-")
 
 
-def hc_call(*args: str) -> subprocess.CompletedProcess:
+class HcTimeout(RuntimeError):
+    """hc did not answer in time: what it was asked to do may still have happened."""
+
+
+def hc_call(*args: str, timeout: float = 2) -> subprocess.CompletedProcess:
     """Bound hc calls and keep potentially sensitive argv out of timeout errors."""
     try:
-        return subprocess.run(["hc", *args], capture_output=True, text=True, check=False, timeout=2)
+        return subprocess.run(["hc", *args], capture_output=True, text=True, check=False, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"hc {args[0]} timed out") from exc
+        raise HcTimeout(f"hc {args[0]} timed out") from exc
 
 
-def hc(*args: str, strict: bool = True) -> dict:
+def hc(*args: str, strict: bool = True, timeout: float = 2) -> dict:
     """Run an hc command and return its JSON answer ({} when it printed nothing)."""
-    res = hc_call(args[0], "--json", *args[1:])
+    res = hc_call(args[0], "--json", *args[1:], timeout=timeout)
     if strict and res.returncode != 0:
         # hc may echo argv, environment assignments and prompt contents in either stream.
         reason = "still starting" if "still starting" in (res.stderr or res.stdout) else f"exit {res.returncode}"
@@ -840,17 +847,74 @@ def dispatch_turn(expect: str, send: Callable[[], None], finish: Callable[[], in
                 log.warning("previous report kept at %s", Path(expect).with_name(backup))
 
 
-def send_line(term: str, text: str, force: bool = False) -> None:
-    """Paste text into the dev and press enter, retrying while hc says it is still starting."""
+def send_outcome(term: str, text: str, seen: dict) -> str:
+    """After a timed-out send to a dev seen idle: reacted, shown (the text is in its prompt), absent or unknown."""
+    try:
+        info = get(term)
+        st = state(info)
+        if st == "gone":
+            return "reacted"  # the wait that follows reports the exit
+        if ((info or {}).get("turn") or 0) != (seen.get("turn") or 0) or st not in IDLE:
+            return "unknown" if st == "starting" else "reacted"
+        res = hc_call("read", term)
+    except RuntimeError:
+        return "unknown"
+    if res.returncode or not res.stdout.strip():
+        return "unknown"
+    tail = re.sub(r"\s+", "", "".join(res.stdout.rstrip().splitlines()[-SEND_TAIL_LINES:]))
+    marker = re.sub(r"\s+", "", text)[:24]
+    return "shown" if marker in tail or "[Pastedtext" in tail else "absent"
+
+
+def send_line(term: str, text: str, force: bool = False, seen: dict | None = None) -> None:
+    """Paste text into the dev and press enter, retrying while hc says it is still starting.
+
+    A send that timed out may still land. For a dev `seen` idle before the first send, the text is sent again
+    (3 attempts in all) only after a pause shows the dev with the same state and turn and without the text at the
+    bottom of its screen. Anything else stops the retries: a reaction means the text landed, the rest is an error.
+    """
     args = ["send", term, *(["--force"] if force else []), text]
-    for attempt in range(30):  # agents report idle before their screen settles: hc refuses until then
+    checks = list(SEND_CHECK_WAITS) if seen is not None and state(seen) in IDLE else []
+    timeouts = starting = 0
+    pasted = False
+    while True:
         try:
-            hc(*args)
+            hc(*args, timeout=SEND_TIMEOUT_S)
             return
+        except HcTimeout:
+            timeouts += 1
+            if not checks:
+                raise HcTimeout(f"hc send timed out: read {term}'s screen (hc read {term}) before sending again")
         except RuntimeError as exc:
-            if "still starting" not in str(exc) or attempt == 29:
+            # agents report idle before their screen settles: hc refuses until then, without typing
+            if "still starting" not in str(exc) or starting == 29:
                 raise
+            starting += 1
             time.sleep(1)
+            continue
+        outcome = "unknown"
+        while checks:
+            time.sleep(checks.pop(0))
+            outcome = send_outcome(term, text, seen or {})
+            if outcome == "absent" and pasted:
+                outcome = "unknown"  # seen pasted, then gone without a reaction: never paste it twice
+            if outcome != "shown":  # pasted but not yet taken: look again rather than paste twice
+                break
+            pasted = True
+        if outcome == "reacted":
+            log.info("hc send timed out but %s took the text", term)
+            return
+        if outcome == "absent" and checks:
+            log.warning("hc send timed out and %s's prompt is still empty: sending again (attempt %d of %d)",
+                        term, timeouts + 1, len(SEND_CHECK_WAITS))
+            continue
+        if outcome == "absent":
+            raise HcTimeout(f"hc send timed out {timeouts} times: {term} never received the text")
+        if outcome == "shown":
+            raise HcTimeout(f"hc send timed out: the text is in {term}'s prompt but its agent has not started; "
+                            f"read its screen (hc read {term}) before sending anything else")
+        raise HcTimeout(f"hc send timed out and {term} cannot be checked: read its screen (hc read {term}) "
+                        f"before sending again")
 
 
 def stuck(dev: DevTerminal, st: str, log_path: str) -> int:
@@ -1339,7 +1403,7 @@ def ask(name: str, prompt_file: str, expect: str = "", log_path: str = "", timeo
 
     def send():
         send_line(term, f"Read the file {prompt} and follow it exactly: it is your complete brief "
-                        f"(ignore its first line if it is an HTML comment).")
+                        f"(ignore its first line if it is an HTML comment).", seen=info)
 
     def finish():
         try:
@@ -1399,7 +1463,7 @@ def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = No
         if keys:
             hc("keys", term, *keys)
         else:
-            send_line(term, text, force=st in STUCK)
+            send_line(term, text, force=st in STUCK, seen=info)
 
     def finish():
         code = await_turn(dev, info.get("turn") or 0, timeout, log_path)

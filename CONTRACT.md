@@ -379,8 +379,10 @@ engine, working directory and launch settings.
   tab-separated terminal name, address, state, engine, task, cwd and number (`Dev #N`, or `-`
   for an older terminal without a number).
 - `ask` accepts only idle or done devs. A busy or starting dev receives no input and keeps its report.
-  For every engine, `hc send` submits a single line pointing to the brief with Enter. Herdr reports state
-  via OSC 7501. Without a status the terminal stays starting, startup times out after 90 seconds and
+  For every engine, `hc send` submits a single line pointing to the brief with Enter. A timed-out send to an
+  idle dev is repeated (3 attempts, under 30 s) only while it stays idle on the same turn without the text on
+  its last screen lines; a reaction counts as delivery, anything else exits 1. Herdr reports state via OSC 7501.
+  Without a status the terminal stays starting, startup times out after 90 seconds and
   `wait` exits 2 at `--timeout` (default 3600 seconds). After a send, an idle or done report can finish
   the wait after 60 seconds even if the turn counter never advances. Silence alone cannot confirm completion.
   Basic status includes the engine key, `engine_name` and state. Account and limits stay null.

@@ -623,6 +623,8 @@ class FakeHC:
         self.fail_read = False
         self.calls = []
         self.fail_send = []  # stderr texts of failing sends, consumed in order
+        self.slow_send = []  # sends that time out, consumed in order: True, or a callable run first (it landed)
+        self.send_timeouts = []
 
     def info(self):
         if self.states:
@@ -660,8 +662,15 @@ class FakeHC:
             self.launched(argv)
         elif argv[1] == "read":
             out, code = ("", 1) if self.fail_read else (self.screen, 0)
-        elif argv[1] == "send" and self.fail_send:
-            code, err = 9, self.fail_send.pop(0)
+        elif argv[1] == "send":
+            self.send_timeouts.append(_kw.get("timeout"))
+            if self.slow_send:
+                effect = self.slow_send.pop(0)
+                if callable(effect):
+                    effect()
+                raise subprocess.TimeoutExpired(argv, _kw.get("timeout"))
+            if self.fail_send:
+                code, err = 9, self.fail_send.pop(0)
         return subprocess.CompletedProcess(argv, code, out, err)
 
     def sent(self, cmd):
@@ -843,6 +852,100 @@ def test_ask_retries_while_starting(fake, tmp_path):
     hc.fail_send = ["error: still starting", "error: still starting"]
     assert cd.ask("x", _brief(tmp_path)) == 0
     assert len(hc.sent("send")) == 3
+
+
+EMPTY_PROMPT = "OpenAI Codex\n\n› \n\n  ? for shortcuts"
+
+
+def test_send_timeout_resends_to_an_empty_prompt(fake, tmp_path):
+    """A timed-out send to a dev that stays idle on the same turn with an empty prompt is sent again."""
+    hc = fake([("idle", 0), ("idle", 0), ("idle", 1)], screen=EMPTY_PROMPT)
+    hc.slow_send = [True]
+    assert cd.ask("x", _brief(tmp_path)) == 0
+    first, second = hc.sent("send")
+    assert first == second and "brief.md" in first[-1]
+    assert hc.send_timeouts == [cd.SEND_TIMEOUT_S] * 2 and len(hc.sent("read")) == 1
+
+
+def test_send_timeout_that_landed_is_not_resent(fake, tmp_path):
+    """The dev started working (or its turn moved) after the timed-out send: the brief arrived."""
+    for after in [("working", 0), ("idle", 1), ("blocked", 0)]:
+        hc = fake([("idle", 0), after, after if after[0] == "blocked" else ("idle", 1)], screen=EMPTY_PROMPT)
+        hc.slow_send = [True]
+        assert cd.ask("x", _brief(tmp_path)) == (3 if after[0] == "blocked" else 0)
+        assert len(hc.sent("send")) == 1
+
+
+def test_send_timeout_with_text_in_prompt_is_not_resent(fake, tmp_path, caplog):
+    """The pasted brief is visible but the agent never started: no second paste, a clear error, exit 1."""
+    hc = fake([("idle", 0)], screen=EMPTY_PROMPT)
+    brief = _brief(tmp_path)
+    hc.slow_send = [lambda: setattr(hc, "screen", hc.screen.replace("› ", f"› Read the file {brief} and follow"))]
+    assert cd.main(["ask", "x", "--file", brief]) == 1
+    assert len(hc.sent("send")) == 1 and len(hc.sent("read")) == len(cd.SEND_CHECK_WAITS)
+    assert "the text is in t9's prompt" in caplog.text
+
+
+def test_send_timeout_seen_pasted_then_gone_is_not_resent(fake, tmp_path, monkeypatch):
+    hc = fake([("idle", 0)], screen=EMPTY_PROMPT)
+    brief = _brief(tmp_path)
+    screens = iter([f"› Read the file {brief}", EMPTY_PROMPT])
+    run = cd.subprocess.run
+
+    def reads(argv, **kw):
+        if argv[1] == "read":
+            hc.screen = next(screens)
+        return run(argv, **kw)
+    monkeypatch.setattr(cd.subprocess, "run", reads)
+    hc.slow_send = [True]
+    assert cd.main(["ask", "x", "--file", brief]) == 1
+    assert len(hc.sent("send")) == 1
+
+
+def test_send_timeouts_are_bounded(fake, tmp_path, caplog):
+    """Three timed-out sends to an empty prompt: exit 1 with a clear error, in under 30 seconds."""
+    hc = fake([("idle", 0)], screen=EMPTY_PROMPT)
+    hc.slow_send = [True] * 5
+    began = cd.time.monotonic()
+    assert cd.main(["ask", "x", "--file", _brief(tmp_path)]) == 1
+    assert len(hc.sent("send")) == len(cd.SEND_CHECK_WAITS) == 3
+    assert cd.time.monotonic() - began + 3 * cd.SEND_TIMEOUT_S < 30
+    assert "hc send timed out 3 times: t9 never received the text" in caplog.text
+
+
+@pytest.mark.parametrize("trouble", ["read", "empty", "starting"])
+def test_send_timeout_unverifiable_is_not_resent(fake, tmp_path, caplog, trouble):
+    hc = fake([("idle", 0), "starting" if trouble == "starting" else ("idle", 0)], screen=EMPTY_PROMPT)
+    hc.fail_read = trouble == "read"
+    if trouble == "empty":
+        hc.screen = ""
+    hc.slow_send = [True]
+    assert cd.main(["ask", "x", "--file", _brief(tmp_path)]) == 1
+    assert len(hc.sent("send")) == 1
+    assert "t9 cannot be checked" in caplog.text
+
+
+def test_run_retries_its_first_brief(fake, settings, tmp_path):
+    """run: Codex reported ready but did not take the first paste in time."""
+    hc = fake([None, ("idle", 0), ("idle", 0), ("idle", 0), ("done", 1)], screen=EMPTY_PROMPT)
+    hc.slow_send = [True]
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path), "--keep"]) == 0
+    assert len(hc.sent("send")) == 2
+
+
+def test_reply_file_retries_but_forced_reply_does_not(fake, tmp_path, caplog):
+    """reply --file to an idle dev shares the retry; typing into a blocked dev is never repeated."""
+    answer = tmp_path / "answer.md"
+    answer.write_text("use B")
+    hc = fake([("idle", 0), ("idle", 0), ("idle", 1)], screen=EMPTY_PROMPT)
+    hc.slow_send = [True]
+    assert cd.main(["reply", "x", "--file", str(answer)]) == 0
+    assert len(hc.sent("send")) == 2
+    hc = fake([("blocked", 0)], screen=EMPTY_PROMPT)
+    hc.slow_send = [True]
+    assert cd.main(["reply", "x", "y"]) == 1
+    assert hc.sent("send") == [["hc", "send", "--json", "t9", "--force", "y"]] and not hc.sent("read")
+    assert "read t9's screen" in caplog.text
 
 
 def test_wait_flows(fake, tmp_path):
@@ -1564,7 +1667,7 @@ def test_run_moves_only_matching_doing_tickets_to_review(fake, settings, tmp_pat
     report = tmp_path / "report.json"
     fake([None, ("idle", 0), ("idle", 0), None if outcome == "gone" else ("done", 1)])
     if outcome == "report":
-        monkeypatch.setattr(cd, "send_line", lambda *_: report.write_text("{}"))
+        monkeypatch.setattr(cd, "send_line", lambda *_, **__: report.write_text("{}"))
     assert cd.main(["run", name, "--cwd", str(work), "--file", _brief(tmp_path), "--expect", str(report)]) == code
     result = json.loads(store.read_text())["tickets"]
     assert result[1:5] == [tickets[1], dict(tickets[2], dev_number=1), dict(tickets[3], dev_number=1), tickets[4]]
