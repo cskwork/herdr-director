@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.16] - 2026-12-19
+
+- Resume the last verified lead session after a core restart (c3bee5f)
+- Recover the lead and feed in their own panes after a reboot (6faa208)
+
 ## [0.1.15] - 2026-12-19
 
 - Note extra Codex prompts through symlinked folders in Ask first mode (9e31186)
