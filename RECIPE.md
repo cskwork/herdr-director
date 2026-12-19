@@ -45,10 +45,8 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    (Settings → Devs), the default first with a ring, then Settings order. A badge counts the devs running
    on it (`Codex 2`); an agent that is not installed is dimmed; a dev still running on an agent removed
    from the list keeps its badge. The count highlights waiting devs first, then working devs. Hover for
-   both counts. Each full engine (Claude Code, Codex, Antigravity) shows its account's last known usage beside its
-   badge (`5h` and `week` for Claude, `week` for Codex, `day` and `week` for Antigravity) and its account pill from 320px. As the header
-   narrows, account pills go first, then bars become percentages, then `5h` limits, then the other
-   engines' limits, then all of them. Hovering a badge shows its stats, from data already polled (no process
+   both counts. From 320px wide, account pills appear beside the badges if they all fit. Plan usage appears
+   only in the badge tooltips. Hovering a badge shows its stats, from data already polled (no process
    per hover): name and default or allowed status, the devs running on it (`Running now: 2 devs (Dev #3,
    Dev #5)`), the account (`default account` when none is set), model and effort defaults, the mode, then
    **Plan usage** with one text bar per window (`5h ▓▓▓░░░░░░░ 31% used · resets 15:40`, then `Day …` and
@@ -96,8 +94,8 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      own when it is another one), generic over engines: the engine name in its tint, the account label dim
      (`default` when unknown) and the short verdict on the right (dim while ok, `ansi3` for **Getting high** or
      **Burning fast**, `ansi1` for **Nearly out**); below, its first two windows (`5h`, `Day`, then `wk`) with a
-     56×4px bar and the percentage, colored `ansi2`, `ansi3` or `ansi1` by that window's verdict level, pace included
-     (header limit chips too). Hover over a bar for its window, share used and reset time, over a row for the engine,
+     56×4px bar and the percentage, colored `ansi2`, `ansi3` or `ansi1` by that window's verdict level, pace included.
+     Hover over a bar for its window, share used and reset time, over a row for the engine,
      who uses the account (Lead, Devs or both), the account and every window. Before the first poll it reads
      "Waiting for the first usage report…"; with no data, "No usage reported yet: it shows after each agent's
      first session". **▾** in its header hides it to a small **Usage ▴** chip, which brings it back; the choice

@@ -37,8 +37,8 @@ It is not a hands-off autopilot. You still review what the lead reports and appr
 ### What it costs
 
 Claudex itself is free and open source. Every lead and dev is a real agent session on your own plan,
-so three devs working at once use roughly three times the usage. The lead and dev headers show how
-much of your five-hour and weekly limits you have used.
+so three devs working at once use roughly three times the usage. The lead header and individual dev cards
+show how much of your plan limits you have used. In the Dev Team header, hover over an agent badge to see usage.
 
 > [!IMPORTANT]
 > **By default, agents run commands without approval prompts or a sandbox.** Use Claudex on projects you trust.
@@ -99,8 +99,8 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 - **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
   above the lead's own terminal. This is where you type.
 - **Devs**, in the middle: a header listing every agent allowed for new devs (the default ringed, missing ones
-  dimmed) with live counts and each Claude Code, Codex or Antigravity account's usage. Hover a badge for its
-  stats: devs running on it, account, model and effort, usage per window (5h, day, week) with reset times, and a
+  dimmed) with live counts and account pills when space allows. Hover over a badge to see the devs running
+  on that agent, its account, model and effort, plan usage per window (5h, day, week) with reset times, and a
   plain verdict judged by your pace in the window (**Plenty left**, **On track**, **Getting high**,
   **Burning fast**, **Nearly out**). Then one live card per dev,
   newest first, with its number, task, state and usage.
@@ -175,10 +175,11 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
 
 ### Usage limits
 
-The bars in the lead and dev headers and on each dev card show how much of each plan limit is **used**: five
+The bars in the lead header and on each dev card show how much of each plan limit is **used**: five
 hours and one week for Claude Code and Codex, the weekly limit (and a daily one when Google reports it) for
 Antigravity. In narrow panes they shrink to `5h 41%` and `wk 63%`. Hover for exact figures, reset times and a
-verdict on your pace. The **Plan usage** card at the bottom of the side panel lists every account in use.
+verdict on your pace. In the Dev Team header, usage appears only when you hover over an agent badge.
+The **Plan usage** card at the bottom of the side panel lists every account in use.
 
 ## Safety and control
 

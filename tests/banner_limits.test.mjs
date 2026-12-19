@@ -61,7 +61,8 @@ for (const stacked of [true, false]) for (const width of [300, 380, 440]) {
     const feed = render("feed", width, stacked);
     const opened = render("feed", width, stacked, { opened: true })("claudex-dev-t2");
     assert.ok(labels(opened).includes("← Devs"));
-    for (const banner of [header, feed("claudex-head-feed"), feed("claudex-dev-t2"), opened]) {
+    assert.ok(!labels(feed("claudex-head-feed")).includes("wk 54%"));
+    for (const banner of [header, feed("claudex-dev-t2"), opened]) {
       const chip = banner.find(el => el.kids.includes("wk 54%"));
       assert.ok(chip);
       assert.equal(chip.attrs.flex_none, true);
@@ -140,7 +141,7 @@ test("dev title, state, slug, mode and progress have distinct space at 320px and
   }
 });
 
-// The Dev Team header: every allowed agent, the default first, with each full engine's usage beside its badge.
+// The Dev Team header: every allowed agent, the default first, with usage in badge tooltips.
 const catalog = [{ key: "claude", name: "Claude", installed: true }, { key: "codex", name: "Codex", installed: true },
   { key: "agy", name: "Antigravity", installed: false }, { key: "pi", name: "Pi", installed: true }];
 const claudeProfile = { engine: "claude", account: { label: "b@example.org", dir: "/claude-b" }, limits: [five, week] };
@@ -177,36 +178,37 @@ test("legacy settings allow the lead engine, and a dev on a removed agent still 
 });
 
 // roles() keeps Claude's saved /claude-b, but without the lead on that account claudex-dev starts it on the default one.
-test("each full engine shows its own limits and account, collapsing to badges when narrow", () => {
-  const wide = team(1200, true);
-  const text = labels(wide);
-  for (const label of ["Devs", "1 · 1 working", "b@example.org", "c@example.org", "5h", "week"]) assert.ok(text.includes(label), label);
-  assert.equal(text.filter(l => l === "week").length, 2);
-  const compact = labels(team(700, true));
-  for (const label of ["5h 13%", "wk 54%", "wk 30%", "b@example.org"]) assert.ok(compact.includes(label), label);
-  const noAccounts = labels(team(440, true));
-  assert.ok(noAccounts.includes("5h 13%") && !noAccounts.includes("b@example.org"));
-  const weeks = labels(team(380, true));
-  assert.ok(weeks.includes("wk 30%") && weeks.includes("wk 54%") && !weeks.includes("5h 13%"));
-  const main = labels(team(340, true));
-  assert.ok(main.includes("wk 30%") && !main.includes("wk 54%"));
-  assert.ok(!labels(team(300, true)).some(l => /%$/.test(l)));
-  for (const stacked of [true, false]) {
-    const narrow = team(stacked ? 200 : 300, stacked);
-    const shown = labels(narrow);
+test("the team header keeps plan usage in badge tooltips at every width", () => {
+  for (const stacked of [true, false]) for (const width of [200, 380, 700, 1200]) {
+    const header = team(width, stacked);
+    const shown = labels(header);
     assert.ok(shown.includes("Devs") && shown.includes("1 · 1 working") && shown.includes("⚙"));
-    assert.ok(!shown.some(l => /%$/.test(l)));
-    assert.match(badge(narrow, "Claude").attrs.tooltip, /\nPlan usage\n5h ▓░{9} 13% used · resets .+\nWeek ▓{5}░{5} 54% used · resets .+\nWeek: On track$/);
-    assert.match(badge(narrow, "Codex").attrs.tooltip, /\nWeek ▓▓▓░{7} 30% used/);
-    assert.match(badge(narrow, "Pi").attrs.tooltip, /\nPlan usage\nBasic agent: no usage data$/);
+    assert.ok(!shown.some(l => /%|^(5h|day|wk|week|n\/a)$/.test(l)));
+    assert.match(badge(header, "Claude").attrs.tooltip, /\nPlan usage\n5h ▓░{9} 13% used · resets .+\nWeek ▓{5}░{5} 54% used · resets .+\nWeek: On track$/);
+    assert.match(badge(header, "Codex").attrs.tooltip, /\nWeek ▓▓▓░{7} 30% used/);
+    assert.match(badge(header, "Pi").attrs.tooltip, /\nPlan usage\nBasic agent: no usage data$/);
   }
-  const devs = narrow => narrow.find(el => el.kids.includes("Devs"));
-  assert.equal(devs(team(120, false)).attrs.flex_none, true);
+  assert.equal(team(120, false).find(el => el.kids.includes("Devs")).attrs.flex_none, true);
+});
+
+test("team account pills appear from 320px when all badges and accounts fit", () => {
+  for (const stacked of [true, false]) {
+    const single = width => labels(team(width, stacked, { engines: ["codex"] }));
+    assert.ok(!single(319).includes("c@example.org"));
+    assert.equal(single(320).includes("c@example.org"), stacked, "only the second line has enough room");
+    assert.ok(single(380).includes("c@example.org"));
+    const narrow = labels(team(440, stacked)), wide = labels(team(700, stacked));
+    for (const account of ["b@example.org", "c@example.org"]) {
+      assert.ok(!narrow.includes(account));
+      assert.ok(wide.includes(account));
+    }
+  }
 });
 
 test("a profile for another account is ignored, multiple accounts keep the warning and hide usage", () => {
-  const stale = labels(team(1200, true, { profiles: { claude: { profile: claudeProfile, account: "/other" } } }));
-  assert.ok(!stale.includes("b@example.org") && !stale.includes("5h"));
+  const stale = team(1200, true, { profiles: { claude: { profile: claudeProfile, account: "/other" } } });
+  assert.ok(!labels(stale).includes("b@example.org"));
+  assert.match(badge(stale, "Claude").attrs.tooltip, /\nPlan usage\nNo usage report yet$/);
   const multi = team(1200, true, { multi: true });
   const text = labels(multi);
   assert.ok(text.includes("⚠ MULTI") && text.includes("multi user"));
@@ -302,7 +304,10 @@ test("a badge tooltip names its devs, warns as usage climbs and says why usage i
   const out = { ...codexProfile, limits: [{ ...week, percent: 95 }] };
   assert.match(tip({ profiles: { codex: { profile: out, account: "default" } } }), /\nNearly out$/);
   assert.match(tip({ profiles: {} }), /\nAccount: default account\n[\s\S]*\nPlan usage\nNo usage report yet$/);
-  assert.match(tip({ profiles: { codex: { profile: { ...codexProfile, limits: null }, account: "default" } } }),
+  const missing = team(1200, true, { profiles: { codex: { profile: { ...codexProfile, limits: null }, account: "default" } } });
+  assert.ok(!labels(missing).includes("n/a"));
+  assert.ok(labels(missing).includes("c@example.org"));
+  assert.match(badge(missing, "Codex").attrs.tooltip,
     /\nPlan usage\nNo usage report yet for this account: it shows after its first session$/);
   assert.match(tip({ multi: true }), /\nPlan usage\nMultiple account devs: each dev's header shows its own usage$/);
   assert.ok(!tip({ multi: true }).includes("Account:"));
@@ -325,7 +330,7 @@ test("planUsage lists each polled account with usage once, then the lead's own a
   assert.equal(usage({ status: { ...lead, limits: null }, profiles: {} }).length, 0);
 });
 
-test("an Antigravity dev and its team badge show its weekly limit, effort and permission mode", () => {
+test("an Antigravity dev and its team badge tooltip show its weekly limit, effort and permission mode", () => {
   const agyWeek = { label: "week", percent: 40, resets_at: 1893459600, group: "Gemini Models" };
   const session = { engine: "agy", engine_name: "Antigravity", model: "model-a-low", model_label: "Model A (Low)",
     effort: "low", mode: "yolo", limits: [agyWeek], account: { label: "user@example.org", dir: "/home/u/.gemini/antigravity-cli", default: true } };
@@ -342,14 +347,14 @@ test("an Antigravity dev and its team badge show its weekly limit, effort and pe
     devRole: { agents: { codex: { account: "default", mode: "yolo" }, agy: { account: "", mode: "safe" } } } });
   assert.match(badge(header, "Antigravity").attrs.tooltip,
     /^Antigravity · Allowed for new devs\n[\s\S]*\nAccount: user@example.org \(default account\)\n[\s\S]*\nMode: Agent mode\n\nPlan usage\nWeek ▓{4}░{6} 40% used · resets .+\nPlenty left$/);
-  assert.ok(labels(header).includes("week"));
+  assert.ok(!labels(header).includes("week"));
   // A day window, when agy reports one, shows before the week in the tooltip and the side panel's Plan usage card.
   const agyDay = { label: "day", percent: 80, resets_at: 1893459600 };
   const profiles = { agy: { profile: { engine: "agy", account: session.account, limits: [agyWeek, agyDay] }, account: "" } };
   const both = team(1200, true, { engines: ["agy"], agents: [...catalog.slice(0, 2), { key: "agy", name: "Antigravity", installed: true }],
     profiles, devRole: { agents: { agy: { account: "", mode: "yolo" } } } });
   assert.match(badge(both, "Antigravity").attrs.tooltip, /\nPlan usage\nDay ▓{8}░░ 80% used · resets .+\nWeek ▓{4}░{6} 40% used · resets .+\nDay: Getting high$/);
-  for (const label of ["day", "week"]) assert.ok(labels(both).includes(label), label);
+  for (const label of ["day", "week"]) assert.ok(!labels(both).includes(label), label);
   const rows = render("feed", 1200, true, { status: lead, profiles }).view.planUsage();
   const agyRow = rows.find(r => r.engine === "agy");
   assert.equal(agyRow.name, "Antigravity");

@@ -2592,7 +2592,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     else if (a.allowed && !a.multi && (fullEngine(a.key) || a.accountSetting)) lines.push(`Account: ${a.accountSetting ? a.accountSetting : "default account"}`);
     if (a.model) lines.push(a.model);
     if (a.access) lines.push(a.access);
-    const limits = usageLimits(a.allLimits);
+    const limits = usageLimits(a.limits);
     lines.push("", "Plan usage");
     if (limits.length) lines.push(...limits.map((l) => usageLine(l)), usageVerdict(limits));
     else lines.push(a.why || "No usage report yet");
@@ -2606,8 +2606,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .when(a.count > 0, (el) => el.child(div().flex_none().pl(4).child(String(a.count))))
       .tooltip(this.teamTip(a));
   }
-  // Devs and the counts never shrink. Each agent keeps its usage beside its badge while it fits; narrower,
-  // account pills go first, then bars become percentages, then 5h limits, then all limits (left in tooltips).
+  // Devs and the counts never shrink. Plan usage stays in the badge tooltips.
   teamHead(t, root, roles, devs, pub, cx) {
     const counts = devCounts(devs);
     const row = bannerLine()
@@ -2621,8 +2620,6 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const setting = a.allowed ? this.teamAccount(a.key, roles) : "";
       const entry = !multi && a.allowed ? pub.profiles?.[a.key] : null;
       const prof = entry && entry.account === setting && entry.profile?.engine === a.key ? entry.profile : null;
-      const limits = limitLabels(a.key)
-        .map((label) => prof?.limits?.find((l) => l.label === label && Number.isFinite(l.percent))).filter(Boolean);
       // Basic agents outside roles() read their saved mode, as the dev cards do.
       const saved = this.stateFile?.projects?.[this.stateKey]?.dev;
       const mode = roles.dev.agents?.[a.key]?.mode ?? saved?.agents?.[a.key]?.mode ?? saved?.mode ?? "yolo";
@@ -2631,8 +2628,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         : !fullEngine(a.key) && !prof?.limits ? "Basic agent: no usage data"
         : !a.allowed ? "No usage report: not allowed for new devs"
         : prof ? "No usage report yet for this account: it shows after its first session" : "No usage report yet";
-      return { ...a, account: prof?.account, limits, allLimits: prof?.limits || [], why, multi,
-        unknown: Boolean(prof) && prof.limits == null && fullEngine(a.key),
+      return { ...a, account: prof?.account, limits: prof?.limits || [], why, multi,
         accountSetting: setting && setting !== "default" ? setting : "",
         model: fullEngine(a.key) ? this.teamModel(a.key, roles, setting, cx) : "",
         access: access && `${fullEngine(a.key) ? "Mode" : "Configured mode"}: ${access}` };
@@ -2640,24 +2636,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const width = this.headW ?? Infinity, stacked = this.stacked !== false, gap = 6;
     const chars = (text) => Math.ceil(String(text).length * 6.5);
     const badgeW = (a) => Math.min(160, 14 + chars(this.engineName(a.key)) + (a.count ? 4 + chars(a.count) : 0));
-    // Plans from the richest to the plainest. Bars and account pills keep the one-engine thresholds (540px, 320px).
-    const wide = (stacked ? width : width - 270) >= 540, accounts = width >= 320;
-    const plans = [{ bars: wide, five: true, accounts }, { five: true, accounts }, { five: true }, {}, { main: true }, null];
-    const usage = (a, p) => Boolean(p && (!p.main || a.default));
-    const shown = (a, p) => usage(a, p) ? a.limits.filter((l) => p.five || l.label !== "5h") : [];
-    const groupW = (a, p) => badgeW(a) + shown(a, p).length * ((p?.bars ? 70 : 48) + gap)
-      + (p?.accounts && a.account ? Math.min(210, Math.max(52, 14 + chars(a.account.label))) + gap : 0)
-      + (usage(a, p) && a.unknown ? 28 + gap : 0);
+    const accountW = (a) => a.account ? Math.min(210, Math.max(52, 14 + chars(a.account.label))) + gap : 0;
     // Padding, then on one line also Devs, the counts, the MULTI badge and pill, and the Settings control.
     const used = stacked ? 16 : 16 + 26 + chars(counts.label) + 24 + 3 * gap + (multi ? 140 : 0);
-    const plan = plans.find((p) => !p || agents.reduce((sum, a) => sum + groupW(a, p) + 10, -10) <= width - used);
+    const showAccounts = width >= 320 && agents.reduce((sum, a) => sum + badgeW(a) + accountW(a) + 10, -10) <= width - used;
     const groups = h_flex().min_w(0).overflow_hidden().gap(10).items_center()
       .children(agents.map((a) => h_flex().flex_none().gap(4).items_center()
         .child(this.teamBadge(t, a))
-        .children(shown(a, plan).map((l) => this.limitChip(t, l, !plan.bars)))
-        .when(usage(a, plan) && a.unknown, (el) => el.child(div().flex_none().text_color(t.dim)
-          .tooltip("No usage recorded yet for this account: it shows after its first session").child("n/a")))
-        .when(Boolean(plan?.accounts && a.account), (el) => el.child(this.accountPill(t, a.account)))));
+        .when(Boolean(showAccounts && a.account), (el) => el.child(this.accountPill(t, a.account)))));
     if (stacked) return root.child(row.child(div().flex_1()).child(this.gear(t, "feed")))
       .child(bannerLine().min_h(18).child(groups));
     return root.child(row.child(groups.flex_1()).child(this.gear(t, "feed")));
