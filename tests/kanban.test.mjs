@@ -158,6 +158,7 @@ function host() {
   const imports = {
     h_flex: () => element(null, "row"), v_flex: () => element(null, "column"), div: element,
     InputState: input, TextareaState: input,
+    props: () => ({ space: "s" }), openEditor: (path, ctx) => { h.editor = { path, ctx }; },
     Input: { new: element }, NumberInput: { new: element }, Textarea: { new: element }, appHome: () => "/app",
     Popup: { new: element }, Select: { new: element },
     ScrollHandle: { new: () => ({ scroll_to_item: i => jumps.push(i), release() {} }) },
@@ -170,6 +171,9 @@ function host() {
       if (args[1] === "set" && args.includes("--paused") && args.includes("yes")) return { code: 0,
         stdout: JSON.stringify({ notify: { kind: "pause", revision: 3 }, root: "/repo", dev: "fix" }) };
       if (args[1] !== "board" && h.saveError) return { code: 2, stderr: h.saveError };
+      if (args[1] === "report") return { code: 0, stdout: JSON.stringify({
+        root: "/repo", report: "/repo/.claudex/runs/fix/audit.md", token: "snapshot"
+      }) };
       return { code: 0, stdout: JSON.stringify(args[1] === "board"
         ? { tickets: h.items, omitted_dependencies: h.omitted } : {}) };
     },
@@ -1141,4 +1145,56 @@ test("the Board can ask a linked decision without the CLI terminal", async () =>
   for (const flag of ["--link=T-3", "--wait", "--recommend=JSON", "external_wait", "T-2", "Format?"])
     assert.ok(args.includes(flag), flag);
   assert.equal(h.part.decisionDraft, null);
+});
+
+test("Board and panel let the user create and edit the ticket kind", async () => {
+  for (const layout of ["board", "panel"]) {
+    const h = host();
+    await h.open(layout);
+    await h.click("new");
+    assert.equal(h.part.form.kind, "change");
+    h.part.form.title.set_value("Diagnose");
+    await h.click("kind-investigation");
+    await h.click("save");
+    assert.ok(h.commands.find(args => args[2] === "add").includes("--kind=investigation"));
+    await h.click(layout === "board" ? "card-T-2" : "T-2-edit");
+    await h.click("kind-investigation");
+    await h.click("save");
+    assert.ok(h.commands.find(args => args[2] === "set").includes("--kind=investigation"));
+  }
+});
+
+test("investigation review opens the report and requires a separate go in the Board or panel", async () => {
+  for (const layout of ["board", "panel"]) {
+    const h = host();
+    h.items = [ticket(1, "review", { kind: "investigation", dev: "fix" })];
+    await h.open(layout);
+    if (layout === "panel") {
+      await h.click("T-1-edit");
+      assert.ok(!h.clicks.has("cxt-kind-change"));
+    }
+    await h.click("T-1-report");
+    assert.deepEqual(h.editor, { path: "/repo/.claudex/runs/fix/audit.md", ctx: { root: "/repo", folder: "/repo", space: "s" } });
+    await h.click("T-1-implement");
+    assert.ok(h.labels.includes("Implement T-1 as a change?"));
+    await h.click("T-1-cancel-implement");
+    assert.ok(!h.commands.some(args => args[2] === "implement"));
+    await h.click("T-1-implement");
+    await h.click("T-1-confirm-implement");
+    assert.deepEqual(h.commands.filter(args => args[2] === "implement").map(args => args.slice(3)),
+      [["T-1", "--root", "/repo", "--confirm", "snapshot", "--queue", "/app/data/claudex/ticket-queue.json"]]);
+  }
+});
+
+test("missing report cannot trigger implementation and a paused investigation stays readable", async () => {
+  const h = host();
+  h.items = [ticket(1, "review", { kind: "investigation", dev: "fix" })];
+  await h.open("board");
+  h.saveError = "Missing report";
+  await h.click("T-1-implement");
+  assert.ok(h.labels.includes("Missing report"));
+  assert.ok(!h.clicks.has("cxt-T-1-confirm-implement"));
+  h.items[0].paused_at = today;
+  await h.open("board");
+  assert.ok(!h.clicks.has("cxt-T-1-implement") && h.clicks.has("cxt-T-1-report"));
 });

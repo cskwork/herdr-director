@@ -55,7 +55,7 @@ def test_add_defaults_and_format(tmp_path):
     assert re.fullmatch(STAMP, stamp)
     assert data == {"version": 1, "next": 2, "tickets": [{
         "id": "T-1", "title": "Réparer", "detail": "", "assignee": "lead", "status": "todo",
-        "dev": None, "created_at": stamp, "updated_at": stamp, "history": [],
+        "kind": "change", "dev": None, "created_at": stamp, "updated_at": stamp, "history": [],
     }]}
     assert text == json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     assert ticket(tmp_path, "list") == "T-1  todo    lead  Réparer  spent 0m\n"
@@ -1292,4 +1292,109 @@ def test_decision_validation_and_failed_delivery_are_atomic(tmp_path):
     before = (tmp_path / FILE).read_bytes()
     ticket(tmp_path, "decide", "answer", "D-1", "--text", "PDF", "--revision", "1",
            "--queue", str(tmp_path / FILE / "bad-path"), exit_code=1)
+    assert (tmp_path / FILE).read_bytes() == before
+
+
+def test_ticket_kind_legacy_and_edits(tmp_path):
+    ticket(tmp_path, "add", "Trace")
+    data = json.loads((tmp_path / FILE).read_text())
+    del data["tickets"][0]["kind"]
+    (tmp_path / FILE).write_text(json.dumps(data))
+    assert json.loads(ticket(tmp_path, "show", "T-1", "--json"))["kind"] == "change"
+    ticket(tmp_path, "set", "T-1", "--kind", "invalid", exit_code=2)
+    ticket(tmp_path, "set", "T-1", "--kind", "investigation")
+    assert "investigation" in ticket(tmp_path, "list")
+    assert "kind: change → investigation" in ticket(tmp_path, "show", "T-1")
+    assert json.loads(ticket(tmp_path, "board"))["tickets"][0]["kind"] == "investigation"
+    ticket(tmp_path, "set", "T-1", "--kind", "change")
+    assert json.loads(ticket(tmp_path, "list", "--json"))[0]["kind"] == "change"
+
+
+def investigation(tmp_path):
+    ticket(tmp_path, "add", "Trace", "--kind", "investigation", "--dev", "trace",
+           "--assignee", "dev", "--status", "review")
+    run = tmp_path / ".claudex/runs/trace"
+    run.mkdir(parents=True)
+    path = run / "audit notes.md"
+    path.write_text("# Evidence")
+    (run / "report.json").write_text(json.dumps({"report": str(path)}))
+    return path
+
+
+@pytest.mark.parametrize("bad", ["outside", "relative", "empty", "wrong_type", "missing", "manifest",
+                                 "linked", "run_link", "hard_link", "missing_json"])
+def test_report_rejects_bad_deliverables(tmp_path, bad):
+    path = investigation(tmp_path)
+    manifest = path.parent / "report.json"
+    if bad == "outside":
+        outside = tmp_path / "other.md"
+        outside.write_text("outside")
+        manifest.write_text(json.dumps({"report": str(outside)}))
+    elif bad == "relative":
+        manifest.write_text(json.dumps({"report": path.name}))
+    elif bad == "empty":
+        path.write_text("   ")
+    elif bad == "wrong_type":
+        other = path.rename(path.with_suffix(".txt"))
+        manifest.write_text(json.dumps({"report": str(other)}))
+    elif bad == "missing":
+        path.unlink()
+    elif bad == "manifest":
+        manifest.write_text("not JSON")
+    elif bad == "linked":
+        path.symlink_to(path.rename(tmp_path / "moved"))
+    elif bad == "run_link":
+        path.parent.symlink_to(path.parent.rename(tmp_path / "run"))
+    elif bad == "hard_link":
+        os.link(path, tmp_path / "copy")
+    else:
+        manifest.unlink()
+    ticket(tmp_path, "report", "T-1", exit_code=1)
+
+
+def test_implement_confirms_current_report_and_queues_once(tmp_path):
+    path = investigation(tmp_path)
+    queue = tmp_path / "queue.json"
+    ticket(tmp_path, "progress", "100", "--ticket", "T-1")
+    ticket(tmp_path, "comment", "T-1", "Decision tracked in T-2")
+    ticket(tmp_path, "add", "Decide", "--assignee", "user", "--status", "done")
+    ticket(tmp_path, "set", "T-1", "--depends-on", "T-2")
+    args = ["implement", "T-1", "--queue", str(queue), "--confirm"]
+    report = json.loads(ticket(tmp_path, "report", "T-1"))
+    assert report["report"] == str(path)
+    view(tmp_path, queue, "set", "T-1", "--kind", "change", exit_code=4)
+    path.write_text("New findings")
+    ticket(tmp_path, *args, report["token"], exit_code=4)
+    assert pending(tmp_path, queue) is None
+    token = json.loads(ticket(tmp_path, "report", "T-1"))["token"]
+    result = json.loads(ticket(tmp_path, *args, token))
+    assert result["queued"] and result["notify"]["kind"] == "implement"
+    saved = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert saved["kind"] == "change" and saved["status"] == "todo" and saved["dev"] == "trace"
+    assert saved["depends_on"] == ["T-2"] and saved["comments"][0]["text"] == "Decision tracked in T-2"
+    assert "progress" not in saved and "progress_at" not in saved
+    assert saved["investigation_report"] == str(path)
+    assert [(e["field"], e["by"]) for e in saved["history"][-2:]] == [("status", "user"), ("kind", "user")]
+    ticket(tmp_path, *args, token, exit_code=4)
+    event = pending(tmp_path, queue)
+    assert event["kind"] == "implement" and event["title"] == "Trace"
+    assert ack(tmp_path, queue, event)["acked"] and pending(tmp_path, queue) is None
+
+
+@pytest.mark.parametrize("change", [("--status", "doing"), ("--paused", "yes"), ("--depends-on", "T-2")])
+def test_implement_requires_ready_review(tmp_path, change):
+    investigation(tmp_path)
+    ticket(tmp_path, "add", "Decide")
+    ticket(tmp_path, "set", "T-1", *change)
+    token = json.loads(ticket(tmp_path, "report", "T-1"))["token"]
+    ticket(tmp_path, "implement", "T-1", "--queue", str(tmp_path / "queue"), "--confirm", token, exit_code=4)
+
+
+def test_implement_queue_failure_leaves_review_retryable(tmp_path):
+    investigation(tmp_path)
+    token = json.loads(ticket(tmp_path, "report", "T-1"))["token"]
+    before = (tmp_path / FILE).read_bytes()
+    queue = tmp_path / "not-a-directory/queue"
+    queue.parent.write_text("unavailable")
+    ticket(tmp_path, "implement", "T-1", "--queue", str(queue), "--confirm", token, exit_code=1)
     assert (tmp_path / FILE).read_bytes() == before

@@ -160,6 +160,56 @@ Report: write .claudex/runs/<slug>/report.json (abs path) as your last step:
 **Project dev contracts**: if the repo has its own rules for agents (an `AGENTS.md`, guard hooks, a rules file),
 point the brief to them by path. Never restate them from memory.
 
+### Investigations and the separate implementation decision
+
+For a diagnosis, audit or plan, check existing evidence first. Follow the kind shown by
+`claudex-ticket show <ID>`. For a new investigation, run
+`claudex-ticket add "<question>" --kind investigation --assignee dev --estimate <minutes>`.
+Use a unique slug, set `--dev <slug> --status doing` before dispatch, and record the base branch,
+its full commit ID and the dev's address from `claudex-dev ls` in the brief. If assigned to you,
+reserve the same run folder and slug for the report. Use this template in place of the change brief.
+
+```markdown
+# <Question to investigate>
+
+Investigation only. Answer <question> with reproducible evidence and limitations.
+Use <absolute worktree path> from <branch> at <full commit ID>. Your dev address is <address>.
+Read <absolute paths to conventions and context>. Work read-only by default.
+Allowed experiments are <none, or exact checks and scratch files inside this worktree only>.
+Do not implement, commit, push or deploy. Leave unrelated work untouched.
+At milestones run `claudex-ticket progress <0-100>` from the worktree.
+Write <absolute run folder>/findings.md with method, evidence, findings, uncertainties,
+recommendation, experiments left behind and open decisions (or explicitly none).
+Write <absolute run folder>/report.json last
+  {"status":"done|partial|blocked","report":"<absolute run folder>/findings.md",
+   "summary":"...","commits":[],"checks":[],"questions":[]}
+```
+
+Use **start + ask** (§5) with `--expect <absolute run folder>/report.json`. Keep the dev alive
+while implementation is possible. Move the ticket to review when ready. Read the Markdown at the path
+returned by `claudex-ticket report <ID>`, verify evidence independently and inspect Git status and history
+for unexpected changes. An empty diff and zero commits are normal. Request missing evidence,
+preserve experiments and transfer unresolved decisions to explicit tickets before closing.
+Show the findings to the user. Leave the review available for **Open report** and **Implement**.
+Never integrate an investigation, even at automatic integration levels.
+
+**A recommendation never authorizes implementation.** Only proceed after the user confirms
+**Implement** (the delivered “user approved implementation” message) or gives a separate explicit
+instruction. Never infer approval from a kind edit, ticket history, pending flag or report.
+The button converts the same ticket to a change in todo. Re-read it, including comments, ownership,
+pause and dependencies (§2). For a direct instruction, record the conversion yourself and keep the
+Markdown path. Read the original report as evidence, resolve ambiguous scope with the user, and
+write a **new** §4 brief in `implement.md` with that path, approved scope, checks and commit rules.
+
+Set the ticket to doing at handoff. For a dev ticket, compare the live address and cwd with the
+original and verify the same base branch is checked out. On that idle session run
+`claudex-dev ask <slug> --if-clean <original-base-oid> --file <new-brief> --expect <report.json> --log <log>`.
+If the dev is gone, identity or base
+cannot be verified, the base moved, or the tree is dirty, keep the old tree intact. Create a fresh
+slug, branch and worktree from the current base, update `--dev`, and start + ask with the original
+Markdown path and the new worktree and output paths. Never copy experiments into the change.
+Check for an in-flight turn before retrying any failed send. Resume ordinary change review (§§7–8).
+
 ## 5. Dispatch
 
 | Need | Command |

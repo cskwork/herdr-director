@@ -388,6 +388,7 @@ function ticketMessage(event, status) {
     blocked: `Claudex: the user marked ${id} blocked: "${title}". ${dev}.${comment} Stop dispatching it and leave its dev idle; read claudex-ticket show ${id}.`,
     close: `Claudex: the user closed ${id}: "${title}". Stop working on it: stop its dev, remove its worktree once its work is merged; ask the user before dropping unmerged work.`,
     resume: `Claudex: the user resumed ${id}: "${title}". Continue it (claudex-ticket show ${id}); its dev keeps its context.${comment}`,
+    implement: `Claudex: the user approved implementation of ${id}: "${title}". Read claudex-ticket show ${id} and the investigation report. Write a new brief. Reuse its idle dev only with ask --if-clean at the original base, otherwise restart from the report in a fresh worktree.`,
     reopen: `Claudex: the user reopened ${id}: "${title}". Pick it up again (claudex-ticket show ${id}).${comment}`,
     comment: `Claudex: the user commented on ${id}: "${title}".${comment} Read claudex-ticket show ${id}, then act on it or answer with claudex-ticket comment ${id} --by lead.`,
     new: `Claudex: the user added ${id}: "${title}" (assignee ${assignee}). Pick it up (claudex-ticket show ${id}).${comment}`,
@@ -1495,13 +1496,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           // Share the Devs poll with the bar when Files is closed. Even --done 0 includes pending closures.
           const { tickets } = JSON.parse(await ticketCommand(["board", "--root", folder, "--done", "0"]));
           const open = tickets.filter(t => t.status !== "done" && t.status !== "canceled");
-          const worktrees = open.some(t => t.status === "review" && t.dev)
+          const worktrees = open.some(t => t.status === "review" && t.dev && t.kind !== "investigation")
             ? await projectWorktrees(folder).catch(() => []) : [];
           files = { tickets: { open, items: tickets }, worktrees };
         }
         count = openCount(files.tickets);
         decisions = decisionCount(files.tickets);
         cards = await FilesPart.devCards(files, folder);
+        if (!files.tickets?.error) TicketsPart.addInvestigations(cards, files.tickets?.open || []);
         cards.numbers = Object.create(null);
         // Older terminals have no number label. Reuse the board that already supplies progress.
         if (!files.tickets?.error) for (const { dev, dev_number } of files.tickets?.open || []) {
@@ -2675,7 +2677,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return root.child(card(dev, true));
     }
     const running = new Set(devs.map(devSlug));
-    const reviews = (cards?.reviews || []).filter((item) => !running.has(item.dev));
+    const reviews = (cards?.reviews || []).filter((item) => item.kind === "investigation" || !running.has(item.dev));
     if (!devs.length && !reviews.length) return root.child(v_flex().p(16).gap(6)
       .child(div().font_semibold().child("No dev running."))
       .child(div().text_color(t.dim).child("Ask the lead (left) to hand work to devs with claudex-dev. They show up here, live.")));
@@ -2687,16 +2689,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       list.child(card(d, false).border_b_1().border_color(t.border).tooltip(tip.filter(Boolean).join("\n"))
         .when(!taken, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.pickDev(d.address))));
     }
-    for (const { id, title, branch, dev_number } of reviews) {
+    for (const review of reviews) {
+      const { id, title, branch, dev_number } = review;
       const label = numberedTitle(TicketsPart.devNumber(dev_number), id);
       list.child(banner(t, `claudex-review-${id}`).w_full().flex_none().py(6).border_b_1().border_color(t.border)
-        .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${label} · ${title}\nShow ${branch} in Files`)
-        .on_click(() => this.pickReview(branch))
+        .when(Boolean(branch), el => el.cursor_pointer().hover((s) => s.bg(t.hover))
+          .tooltip(`${label} · ${title}\nShow ${branch} in Files`).on_click(() => this.pickReview(branch)))
         .child(bannerLine().max_w(CARD_W)
           .child(div().flex_none().text_color(t.muted).child(label))
           .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
           .child(div().flex_none().text_color(t.ansi3).child("in review")))
-        .child(div().min_w(0).max_w(CARD_W).truncate().text_color(t.dim).child(branch)));
+        .child(review.kind === "investigation"
+          ? TicketsPart.reportActions(t, this, this.folder(), review, cx => this.pollDevCards(cx))
+          : div().min_w(0).max_w(CARD_W).truncate().text_color(t.dim).child(branch)));
     }
     return root.child(list);
   }

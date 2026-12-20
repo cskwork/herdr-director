@@ -35,7 +35,7 @@ function host() {
     return el;
   }
   const cx = {
-    spawn(fn) { tasks.push(fn(cx)); }, notify() {},
+    spawn(fn) { tasks.push(fn(cx)); }, notify() {}, stop_propagation() {},
     timer: { every(ms, fn) { timers.push({ ms, fn }); } },
   };
   const h = {
@@ -62,7 +62,7 @@ function host() {
     },
   };
   const imports = {
-    ...terms,
+    ...terms, openEditor: (path, ctx) => { h.editor = { path, ctx }; },
     View: class {}, div: element, h_flex: element, v_flex: element,
     props: () => ({ space: "s", folder: "/repo/sub", part: "head", slot: "feed" }),
     spaces: () => [{ id: "s", active: true, tabs: [{ id: "tab", active: true }] }],
@@ -72,6 +72,9 @@ function host() {
     localStorage: { getItem: key => storage.get(key), setItem: (key, val) => storage.set(key, val) },
     async exec(cmd, args) {
       h.commands.push([cmd, ...args]);
+      if (args[1] === "report") return { code: 0, stdout: JSON.stringify({
+        root: "/repo", report: "/repo/.claudex/runs/readme-overview/audit.md", token: "token"
+      }) };
       if (cmd === "env") return { code: 0, stdout: h.git };
       if (args[1] === "board" && !h.error) return { code: 0, stdout: JSON.stringify({ tickets: h.tickets }) };
       return { code: 1, stderr: "unreadable" };
@@ -79,9 +82,10 @@ function host() {
   };
   const tickets = load("tickets", "({ TicketsPart, ticketCommand })", imports);
   const FilesPart = load("files", "FilesPart", { ...imports, ...tickets, ...git });
-  const { Claudex, live, devCounts } = load("main", "({ Claudex, live, devCounts })",
+  const { Claudex, live, devCounts, ticketMessage } = load("main", "({ Claudex, live, devCounts, ticketMessage })",
     { ...imports, ...tickets, READ: git.READ, parseWorktrees: git.parseWorktrees, FilesPart });
   const newView = () => Object.assign(new Claudex(), { spaceId: "s", project: "/repo", settingsError: true });
+  h.ticketMessage = ticketMessage;
   h.main = newView();
   h.main.live = {};
   live.set("s", h.main.live);
@@ -330,4 +334,32 @@ test("the bar counts open decisions even on closed tickets and jumps to To decid
   await h.openFiles();
   h.main.decisionButton({});
   assert.equal(h.labels.at(-1), "To decide · 1");
+});
+
+test("report actions survive live devs, absent branches and hidden Files without showing a diff", async () => {
+  const h = host();
+  h.tickets = [{ ...ticket, kind: "investigation" }];
+  h.git = main;
+  h.terms = [liveDev(ticket.dev)];
+  await h.tick(2000);
+  assert.deepEqual(h.commands.map(args => args[2]), ["board"]);
+  assert.ok(h.render().includes("Open report") && h.labels.includes("Implement"));
+  assert.ok(!h.labels.includes(branch));
+  h.click("cxt-T-1-report");
+  await h.drain();
+  assert.equal(h.editor.path, "/repo/.claudex/runs/readme-overview/audit.md");
+  assert.equal(h.editor.ctx.root, "/repo");
+  h.terms = [];
+  h.git = main + linked;
+  await h.openFiles();
+  await h.tick(2000);
+  assert.equal(h.render().filter(x => x === "in review").length, 1);
+  assert.ok(!h.labels.includes(branch));
+  h.click("cxt-T-1-implement");
+  await h.drain();
+  assert.ok(h.render().includes("Confirm"));
+  assert.ok(!h.commands.some(args => args[2] === "implement"));
+  const message = h.ticketMessage({ kind: "implement", id: ticket.id, title: "Trace\nissue" });
+  assert.match(message, /user approved implementation of T-1/);
+  assert.ok(message.includes("--if-clean") && !message.includes("\n"));
 });

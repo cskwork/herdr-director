@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import errno
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -25,9 +26,10 @@ ASSIGNEES = ("lead", "dev", "user")
 STATUSES = ("backlog", "todo", "doing", "blocked", "review", "done", "canceled")
 CLOSED = ("done", "canceled")
 REASON_KINDS = {"blocked": "blocked", "canceled": "cancel"}  # statuses that require a comment
-TRACKED = ("assignee", "status", "dev", "priority", "estimate_min", "depends_on")
+TICKET_KINDS = ("change", "investigation")
+TRACKED = ("assignee", "status", "dev", "priority", "estimate_min", "depends_on", "kind")
 # Delivery order of the user's notifications, most urgent first.
-KINDS = ("now", "cancel", "pause", "blocked", "close", "resume", "reopen", "comment", "new")
+KINDS = ("now", "cancel", "pause", "blocked", "close", "resume", "reopen", "implement", "comment", "new")
 DECISION_EVENTS = {"answer": "answered", "drop": "dropped"}
 DECISION_KINDS = ("user_choice", "external_wait")
 OUTCOMES = ("interrupted", "not-working", "not-running", "unverified", "failed")
@@ -101,7 +103,7 @@ class Folder:
         """Released when the folder is closed."""
         fcntl.flock(self.fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
 
-    def read(self, name: str) -> str | None:
+    def read(self, name: str, *, limit: int | None = None) -> str | None:
         """A regular file's text, or None if missing. Links, FIFOs and devices are refused."""
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
@@ -112,9 +114,17 @@ class Folder:
                 raise ValueError(f"{name} is a link: refusing to read it") from exc
             raise
         with os.fdopen(fd, "rb") as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode):
                 raise ValueError(f"{name} is not a regular file")
-            return f.read().decode("utf-8")
+            if limit is None:
+                return f.read().decode("utf-8")
+            if info.st_nlink != 1:
+                raise ValueError(f"{name} has extra hard links")
+            data = f.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError(f"{name} exceeds {limit} bytes")
+            return data.decode("utf-8")
 
     def write(self, name: str, text: str) -> None:
         """Replace the whole file so readers always see a complete snapshot."""
@@ -141,6 +151,8 @@ def parse_tickets(text: str | None, where: str) -> dict:
             or not all(isinstance(t, dict) for t in data["tickets"])):
         raise ValueError(f"invalid or unsupported ticket file: {where}")
     for ticket in data["tickets"]:
+        if ticket.get("kind", "change") not in TICKET_KINDS:
+            raise ValueError(f"invalid kind for {ticket.get('id')} in {where}")
         deps = ticket.get("depends_on", [])
         if not isinstance(deps, list) or not all(isinstance(dep, str) for dep in deps):
             raise ValueError(f"invalid depends_on for {ticket.get('id')} in {where}")
@@ -327,7 +339,7 @@ def add_ticket(data: dict, args: argparse.Namespace) -> tuple[dict, dict | None]
     ticket = {
         "id": f'T-{data["next"]}', "title": args.title.strip() if args.by == "user" else args.title,
         "detail": args.detail or "", "assignee": args.assignee or "lead", "status": args.status or "todo",
-        "dev": args.dev, "created_at": stamp, "updated_at": stamp, "history": [],
+        "kind": args.kind or "change", "dev": args.dev, "created_at": stamp, "updated_at": stamp, "history": [],
     }
     append_comment(ticket, args, stamp)
     if args.estimate_min is not None and args.estimate_min != "none":
@@ -391,6 +403,9 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
     force = getattr(args, "priority", None) == "now"
     paused = getattr(args, "paused", None)
     previous_status = ticket.get("status")
+    if (user and args.cmd == "set" and args.kind == "change" and ticket.get("kind") == "investigation"
+            and previous_status == "review"):
+        raise Refused("Use Implement to approve this investigation")
     append_comment(ticket, args, stamp)
     if previous_status in CLOSED and (force or paused == "yes" or (user and paused is not None)):
         raise Refused("Only open tickets can be forced now, paused or resumed")
@@ -416,7 +431,7 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
             continue
         if field in ("dev", "priority", "estimate_min") and value == "none":
             value = None
-        previous = ticket.get(field, {"detail": "", "depends_on": []}.get(field))
+        previous = ticket.get(field, {"detail": "", "depends_on": [], "kind": "change"}.get(field))
         if previous == value:
             continue
         if field in TRACKED or user:
@@ -433,7 +448,9 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
     changed = bool(changes) or pause_changed or args.comment is not None
     event = None
     if user:
-        if status_to == "backlog":
+        if args.cmd == "implement":
+            event = notify(ticket, "implement")
+        elif status_to == "backlog":
             event = notify(ticket, "pause")  # Leave it alone without interrupting the dev.
         elif status_to in REASON_KINDS:
             event = notify(ticket, REASON_KINDS[status_to])
@@ -481,6 +498,8 @@ def summary(ticket: dict, index: TicketIndex) -> str:
     details = [f'spent {ticket["spent_min"]}m']
     if ticket.get("estimate_min") is not None:
         details.insert(0, f'est {ticket["estimate_min"]}m')
+    if ticket.get("kind") == "investigation":
+        details.insert(0, "investigation")
     if ticket.get("progress") is not None:
         details.append(f'progress {ticket["progress"]}%')
     if ticket["waiting_on"]:
@@ -500,7 +519,7 @@ def show(ticket: dict, index: TicketIndex) -> None:
     if ticket["detail"]:
         print(ticket["detail"])
     print(f'Created: {ticket["created_at"]}  Updated: {ticket["updated_at"]}')
-    for field in ("created_by", "priority", "paused_at", "notified_at"):
+    for field in ("created_by", "priority", "paused_at", "notified_at", "investigation_report"):
         if ticket.get(field) is not None:
             print(f"{field}: {ticket[field]}")
     for entry in ticket["history"]:
@@ -565,6 +584,8 @@ def matches(event: dict, ticket: dict | None) -> bool:
         return False
     status = ticket.get("status")
     kind = event.get("kind")
+    if kind == "implement":
+        return ticket.get("kind") == "change" and status == "todo" and not ticket.get("paused_at")
     if status == "backlog":
         return kind == "pause"
     if status in REASON_KINDS:
@@ -680,6 +701,48 @@ def ack_decision(queue: Queue, root: str, data: dict, args: argparse.Namespace) 
 # ---------------------------------------------------------------- commands
 
 
+def investigation_report(meta: Folder, root: str, ticket: dict) -> dict:
+    """Resolve the deliverable on demand, never opening an arbitrary path from a checkout."""
+    dev = ticket.get("dev")
+    if ticket.get("kind") != "investigation" or not isinstance(dev, str) or not re.fullmatch(r"[a-z0-9_-]+", dev):
+        raise Refused("Expected an investigation with a run slug")
+    directory = Path(root) / ".claudex" / "runs" / dev
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        runs = Folder(os.open("runs", flags, dir_fd=meta.fd))
+        try:
+            run = Folder(os.open(dev, flags, dir_fd=runs.fd))
+        finally:
+            runs.close()
+        try:
+            manifest = json.loads(run.read("report.json", limit=1_000_000) or "{}")
+            path = manifest.get("report") if isinstance(manifest, dict) else None
+            if (not isinstance(path, str) or Path(path).suffix.lower() != ".md"
+                    or path != str(directory / Path(path).name)):
+                raise ValueError("report.json must reference an absolute Markdown path in the run folder")
+            text = run.read(Path(path).name, limit=1_000_000)
+            if not text or not text.strip() or "\0" in text:
+                raise ValueError("Missing or empty Markdown report")
+        finally:
+            run.close()
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError(f"Cannot open investigation report: {exc}") from exc
+    token = hashlib.sha256(json.dumps([ticket, manifest, text], sort_keys=True).encode()).hexdigest()
+    return {"root": root, "report": path, "token": token}
+
+
+def approve_implementation(meta: Folder, root: str, data: dict, ticket: dict, token: str) -> None:
+    waiting = TicketIndex(data["tickets"], now()).computed(ticket)["waiting_on"]
+    if ticket.get("status") != "review" or ticket.get("paused_at") or waiting:
+        raise Refused("Implementation needs an unpaused review with no waiting dependencies")
+    report = investigation_report(meta, root, ticket)
+    if report["token"] != token:
+        raise Refused("Ticket or report changed. Review it again before confirming")
+    ticket["investigation_report"] = report["report"]
+    ticket.pop("progress", None)
+    ticket.pop("progress_at", None)
+
+
 def progress(meta: Folder, data: dict, args: argparse.Namespace) -> int:
     """Update a dev's tickets together without reordering the board."""
     if args.id is not None:
@@ -733,7 +796,23 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     if ticket is None:
         log.error("unknown ticket: %s", args.id)
         return 3
+    if args.cmd == "implement":
+        approve_implementation(meta, root, data, ticket, args.confirm)
+        changed, event, _ = update_ticket(ticket, args)
+        # A queue failure must leave the approval retryable. next takes the same locks in this order.
+        with queue as q:
+            previous = q.events()
+            enqueue(q, root, ticket, event, None)
+            try:
+                meta.write("tickets.json", dump(data))
+            except OSError:
+                q.save(previous)
+                raise
+        print(json.dumps(result(root, data, ticket, changed, event, queue)))
+        return 0
     if args.cmd == "enqueue":
+        if args.kind == "implement":
+            raise Refused("Use implement to approve an investigation")
         event = {"kind": args.kind, "revision": args.revision}
         if not matches(event, ticket):
             raise Refused(f"{args.id} no longer waits for this {args.kind} notification")
@@ -826,6 +905,7 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
         if ticket["id"] in dropped:
             continue
         item = {k: v for k, v in ticket.items() if k != "history"}
+        item.setdefault("kind", "change")
         item.update(index.computed(ticket))
         if "decisions" in item:
             item["decisions"] = [current_decision(d) for d in item["decisions"]]
@@ -945,6 +1025,7 @@ def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> in
             tickets = [t for t in tickets if t["status"] not in hidden]
         tickets = sorted(tickets, key=lambda t: t.get("priority") != "now")
         for ticket in tickets:
+            ticket.setdefault("kind", "change")
             ticket.update(index.computed(ticket))
         if args.json:
             print(json.dumps(tickets, ensure_ascii=False))
@@ -956,6 +1037,10 @@ def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> in
     if ticket is None:
         log.error("unknown ticket: %s", args.id)
         return 3
+    if args.cmd == "report":
+        print(json.dumps(investigation_report(meta, root, ticket)))
+        return 0
+    ticket.setdefault("kind", "change")
     ticket.update(index.computed(ticket))
     if args.json:
         print(json.dumps(ticket, ensure_ascii=False))
@@ -1025,15 +1110,19 @@ def parser() -> argparse.ArgumentParser:
                 p.add_argument("--text")
                 p.add_argument("--defer-until", metavar="YYYY-MM-DD")
     for cmd in ("add", "list", "show", "set", "done", "comment", "progress", "stats",
-                "learned", "board", "next", "enqueue", "ack", "_dev-number"):
+                "learned", "board", "next", "enqueue", "ack", "_dev-number", "report", "implement"):
         p = sub.add_parser(cmd)
         p.add_argument("--root", type=Path, default=argparse.SUPPRESS, metavar="DIR")
         if cmd == "_dev-number":
             p.add_argument("--dev", required=True)
             p.add_argument("number", type=dev_number)
-        if cmd in ("show", "set", "done", "comment", "enqueue", "ack"):
+        if cmd in ("show", "set", "done", "comment", "enqueue", "ack", "report", "implement"):
             p.add_argument("id", metavar="ID")
+        if cmd == "implement":
+            p.add_argument("--confirm", required=True, help="token from report ID after explicit user approval")
+            p.set_defaults(by="user", kind="change", status="todo", comment=None, json=True)
         if cmd in ("add", "set"):
+            p.add_argument("--kind", choices=TICKET_KINDS)
             p.add_argument("title" if cmd == "add" else "--title")
             p.add_argument("--detail")
             p.add_argument("--assignee", choices=ASSIGNEES)
@@ -1060,7 +1149,7 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--json", action="store_true")
         if cmd in ("add", "set", "done", "comment", "board"):
             p.add_argument("--queue", type=Path, metavar="FILE", help="the user's private delivery queue")
-        if cmd in ("next", "enqueue", "ack"):
+        if cmd in ("next", "enqueue", "ack", "implement"):
             p.add_argument("--queue", type=Path, metavar="FILE", required=True)
         if cmd in ("enqueue", "ack"):
             p.add_argument("--kind", choices=(*KINDS, *DECISION_EVENTS) if cmd == "ack" else KINDS, required=True)
@@ -1118,7 +1207,7 @@ def main(argv: list[str]) -> int:
             return 0
         if args.cmd == "decide" and args.action == "list":
             return read_command(meta, root, args)
-        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack", "_dev-number", "decide"):
+        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack", "_dev-number", "decide", "implement"):
             if meta is None:  # nothing to change: every ticket is unknown
                 if args.cmd == "_dev-number":
                     return 0

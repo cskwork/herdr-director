@@ -9,7 +9,8 @@
  */
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, NumberInput, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
-import { exec, appHome, settings, terminals } from "herdr";
+import { exec, appHome, props, settings, terminals } from "herdr";
+import { openEditor } from "./editor.js";
 
 const OWNERS = [["lead", "Lead"], ["dev", "Dev"], ["user", "You"]];
 const STATUSES = ["backlog", "todo", "doing", "blocked", "review", "done", "canceled"];
@@ -119,6 +120,7 @@ export async function ticketCommand(args, run = exec) {
 // The CLI arguments for the user's change. A pause is queued only once its interrupt is settled.
 export function saveArgs(root, id, changes, queue) {
   const by = ["--root", root, "--by", "user", "--json"];
+  if (changes.kind) by.push(`--kind=${changes.kind}`);
   if (changes.estimate_min !== undefined) by.push("--estimate", String(changes.estimate_min ?? "none"));
   if (changes.depends_on !== undefined) by.push(`--depends-on=${changes.depends_on || "none"}`);
   if (changes.comment) by.push(`--comment=${changes.comment}`);
@@ -275,7 +277,7 @@ export function dispatching(ticket, live) {
   const queued = ticket.notify_lead && !notSent(ticket);
   if (closed(ticket.status)) return pendingClose(ticket) ? "Waiting for the lead to wrap it up" : null;
   if (ticket.paused_at) return null;
-  if (queued && ["new", "now", "reopen"].includes(ticket.notify_lead)) return "Waiting for the lead to pick it up";
+  if (queued && ["new", "now", "reopen", "implement"].includes(ticket.notify_lead)) return "Waiting for the lead to pick it up";
   if (missingDev(ticket, live)) {
     const elapsed = Date.now() - Date.parse(ticket.updated_at);
     if (elapsed >= 0 && elapsed < DEV_START_MS) return WAIT_DEV;
@@ -283,7 +285,57 @@ export function dispatching(ticket, live) {
   return null;
 }
 
+const investigationReview = ticket => ticket?.kind === "investigation" && ticket.status === "review";
+
 export class TicketsPart {
+  // A report survives worktree cleanup and remains reviewable while its dev waits for another brief.
+  static addInvestigations(cards, tickets) {
+    const reports = tickets.filter(item => investigationReview(item) && /^T-\d+$/.test(item.id));
+    if (!reports.length) return;
+    const ids = new Set(reports.map(item => item.id));
+    cards.reviews = cards.reviews.filter(item => !ids.has(item.id)).concat(reports);
+  }
+
+  static reportActions(t, host, root, ticket, onDone, disabled = "") {
+    const id = ticket.id, key = JSON.stringify([root, id, ticket.dev, ticket.updated_at]);
+    const action = host.reportAction?.key === key ? host.reportAction : {};
+    const row = h_flex().flex_none().items_center().flex_wrap().gap(4).text_size(11);
+    const button = (name, label, click, primary = false) => h_flex().id(`cxt-${id}-${name}`)
+      .h(21).px(7).flex_none().items_center().rounded(5).cursor_pointer().text_size(11)
+      .border_1().border_color(primary ? t.accent : t.border).text_color(primary ? t.accent : t.foreground)
+      .hover(s => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); click(cx); }).child(label);
+    const request = (cmd, cx) => {
+      if (host.reportAction?.busy) return;
+      const state = host.reportAction = { key, busy: true };
+      cx.notify();
+      cx.spawn(async cx => {
+        try {
+          if (cmd === "confirm") {
+            await ticketCommand(["implement", id, "--root", root, "--confirm", action.token, "--queue", ticketQueue()]);
+            state.sent = true;
+            onDone(cx);
+          } else {
+            const result = JSON.parse(await ticketCommand(["report", id, "--root", root]));
+            if (cmd === "open") openEditor(result.report, { root: result.root, folder: root, space: props()?.space });
+            else state.token = result.token;
+          }
+        } catch (e) { state.error = message(e); }
+        finally { state.busy = false; cx.notify(); }
+      });
+    };
+    if (action.busy || action.sent) return row.child(action.busy ? "Checking…" : "Implementation requested");
+    const reason = disabled || (ticket.paused_at ? "Resume this ticket first"
+      : ticket.waiting_on?.length ? "Waiting for dependencies" : "");
+    if (action.token && !reason) return row
+      .child(div().text_color(t.ansi3).child(`Implement ${id} as a change?`))
+      .child(button("confirm-implement", "Confirm", cx => request("confirm", cx), true))
+      .child(button("cancel-implement", "Cancel", cx => { host.reportAction = null; cx.notify(); }));
+    return row.child(button("report", "Open report", cx => request("open", cx)))
+      .child(reason ? disabledButton(t, `cxt-${id}-implement`, "Implement", reason)
+        : button("implement", "Implement", cx => request("prepare", cx), true))
+      .when(Boolean(action.error), el => el.child(div().text_color(t.ansi1).child(action.error)));
+  }
+
   // Terminal labels are strings, ticket numbers are integers.
   static devNumber(value) {
     if (typeof value === "string" && /^[1-9]\d*$/.test(value)) value = Number(value);
@@ -353,7 +405,7 @@ export class TicketsPart {
     if (this.saving || this.form) return;
     this.saveError = null;
     const form = this.form = {
-      ticket, assignee: ticket?.assignee ?? "dev", status: ticket?.status ?? "todo", focus: cx.focus_handle(),
+      kind: ticket?.kind ?? "change", ticket, assignee: ticket?.assignee ?? "dev", status: ticket?.status ?? "todo", focus: cx.focus_handle(),
       trigger: cx.focus_handle(), menu: cx.focus_handle(), thread: ticket ? ScrollHandle.new() : null,
       title: InputState.new({ placeholder: "Title (required)", value: ticket?.title ?? "" }),
       detail: TextareaState.new({ placeholder: "Detail", value: ticket?.detail ?? "", rows: 3 }),
@@ -390,6 +442,7 @@ export class TicketsPart {
     this.form.thread?.release();
     this.form.focus.release();
     this.form = null;
+    this.reportAction = null;
     this.saveError = null;
   }
 
@@ -411,6 +464,7 @@ export class TicketsPart {
       (this.form.comment ?? this.form.detail).focus(); cx.notify(); return;
     }
     const changes = {};
+    if (this.form.kind !== (ticket?.kind ?? "change")) changes.kind = this.form.kind;
     if (estimate !== (ticket?.estimate_min ?? null)) changes.estimate_min = estimate;
     const dependsOn = this.form.dependsOn.value().trim();
     if (dependsOn !== (ticket?.depends_on?.join(", ") ?? "")) changes.depends_on = dependsOn;
@@ -731,6 +785,22 @@ export class TicketsPart {
         .tooltip(pending.map(d => d.question).join("\n"))
         .child(`Closing leaves these decisions unresolved in Board → To decide · ${pending.map(d => d.id).join(", ")}`)))
       .child(field("title", form.title, Input.new(form.title), 26))
+      .child(h_flex().flex_none().items_center().gap(4)
+        .child(div().text_size(11).text_color(t.dim).child("Kind"))
+        .children([["change", "Change", "Deliver code for review"], ["investigation", "Investigation", "Deliver a Markdown report"]]
+          .map(([value, label, tip]) => value === "change" && investigationReview(current)
+            ? disabledButton(t, "cxt-kind-change", label, "Use Implement to approve a change")
+            : seg(t, `cxt-kind-${value}`, label, form.kind === value, tip, cx => { form.kind = value; cx.notify(); }))))
+      .when(investigationReview(current), el => {
+        const dirty = () => form.action || form.status !== ticket.status || form.assignee !== ticket.assignee
+          || form.kind !== ticket.kind || form.comment.value() || form.title.value() !== ticket.title
+          || form.detail.value() !== (ticket.detail ?? "") || form.estimate.value() !== String(ticket.estimate_min ?? "")
+          || form.dependsOn.value() !== (ticket.depends_on?.join(", ") ?? "");
+        return el.child(TicketsPart.reportActions(t, this, this.root, current, cx => {
+          if (this.form === form && !dirty()) this.closeForm();
+          this.refresh(cx);
+        }, dirty() ? "Save or cancel your edits first" : ""));
+      })
       .when(!id && required, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi3)
         .child("Detail is required and will also be posted as the reason.")))
       .child(field("detail", form.detail, Textarea.new(form.detail), 58))
@@ -823,6 +893,8 @@ export class TicketsPart {
     heading
       .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
+      .when(ticket.kind === "investigation", el => el.child(pill(grouped ? "Investigation" : "INV", t.ansi5)
+        .tooltip("Investigation · Markdown report")))
       .child(div().flex_1().min_w(0).truncate().tooltip(tip)
         .when(Boolean(paused_at) || closed(status), (el) => el.text_color(t.dim))
         .when(closed(status), (el) => el.line_through()).child(title))
@@ -900,6 +972,9 @@ export class TicketsPart {
           .when(Boolean(ticket.paused_at), (row) => row.child(pill("PAUSED", t.ansi3)))
           .when(Boolean(ticket.waiting_on?.length), (row) => row.child(this.waitingBadge(t, ticket)))
           .when(Boolean(badge), (row) => row.child(badge))));
+    if (ticket.kind === "investigation") card.child(h_flex().child(pill("Investigation", t.ansi5)));
+    if (investigationReview(ticket) && !this.form && !this.saving)
+      card.child(TicketsPart.reportActions(t, this, this.root, ticket, cx => this.refresh(cx)));
     commentPreview(t, ticket, card);
     return ticketFooter(t, ticket, card, dev);
   }

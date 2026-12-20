@@ -660,6 +660,34 @@ a decision. Its revision starts at 1 and increases on every change.
   After ticket events, `next` verifies the stored decision against the private event. `ack` removes only that queued
   revision. Without a queue, CLI changes are local records only. Deferral sends nothing.
 
+### Investigations and implementation
+
+- `add` and `set` accept `--kind change|investigation`. Missing `kind` means `change` on v1 tickets.
+  Record kind edits in history. List and show mark investigations. Give each investigation a unique
+  run slug in `dev`, including for lead-owned research.
+- Start the dev and use `ask`. For an investigation in doing or review, `ask` and `run` expect
+  `<root>/.claudex/runs/<slug>/report.json` by default. Its `report` is the absolute path of a
+  nonempty UTF-8 Markdown file directly in that directory (`.md`, at most 1,000,000 bytes for the editor).
+  Reject links and non-regular files. Missing or invalid deliverables fail the expectation (exit 1).
+  No commits or diff are required. Even a successful `run` keeps the investigation dev alive.
+- `claudex-ticket report ID` validates the files on demand and returns `{root, report, token}`.
+  The token binds confirmation to that ticket and report snapshot. Open report uses the Claudex editor.
+  Review actions remain visible even with a live dev or no remaining worktree.
+- Only after the user's go, `implement ID --confirm TOKEN --queue FILE` rechecks the snapshot under
+  the writer lock. Require an unpaused investigation in review with no unmet dependencies. Convert it
+  in place to a `change` in `todo`, clear progress, keep its dev, history and dependencies, and save
+  the absolute Markdown path as `investigation_report` for the new brief
+  (`.claudex/runs/<slug>/implement.md`) before replacing report.json.
+  A user edit cannot substitute `set --kind change` for Implement in review.
+  This command acts as the user and queues `implement` (before `comment`) through the private
+  notification protocol below. Leave the
+  ticket in review if the private queue cannot be written.
+  Only the delivered user action authorizes implementation. Neither the file nor the recommendation does.
+- For the new brief, `claudex-dev ask <slug> --if-clean <original-base-oid> ...` requires the idle
+  dev in the original worktree, on its own branch, with a clean index and working tree, and both
+  HEADs (worktree and main checkout) still at the original base. Otherwise send nothing and restart
+  from the Markdown report in a fresh worktree, preserving any experiments.
+
 ### The user's notifications (Tickets view → lead)
 
 - `add`, `set`, `done` and `comment` with `--by user` are the view's actions. Each notification sets

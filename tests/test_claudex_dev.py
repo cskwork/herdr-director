@@ -2133,3 +2133,48 @@ def test_agy_trust_requires_matching_terminal_and_screen(settings):
                          cwd, {"cwd": cwd}) is None
     home = str(Path.home().resolve())
     assert cd.agy_dialog(_agy_trust(home), home, {"cwd": home}) is None
+
+
+@pytest.mark.parametrize("deliverable,code", [("report", 0), ("missing", 1), ("bad_json", 1)])
+def test_investigation_run_expects_markdown_and_keeps_dev(fake, settings, tmp_path, monkeypatch, deliverable, code):
+    run = tmp_path / ".claudex/runs/x"
+    run.mkdir(parents=True)
+    store = tmp_path / ".claudex/tickets.json"
+    store.write_text(json.dumps({"version": 1, "next": 2, "tickets": [
+        {"id": "T-1", "dev": "x", "kind": "investigation", "status": "doing", "history": []}]}))
+    hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
+
+    def send(*args, **kwargs):
+        path = run / "audit.md"
+        if deliverable == "report":
+            path.write_text("## Findings")
+        (run / "report.json").write_text("{}" if deliverable == "bad_json" else json.dumps({"report": str(path)}))
+
+    monkeypatch.setattr(cd, "send_line", send)
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == code
+    assert not hc.sent("kill") and not hc.sent("rm")
+    assert json.loads(store.read_text())["tickets"][0]["status"] == "review"
+
+
+@pytest.mark.parametrize("case", ["clean", "moved", "untracked", "staged", "committed", "wrong_cwd", "gone"])
+def test_implementation_ask_reuses_only_clean_original_base(fake, tmp_path, case):
+    work = tmp_path / ".claudex/worktrees/x"
+    _git("init", "-q", "-b", "main", cwd=tmp_path)
+    commit = ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base", "--allow-empty"]
+    _git(*commit, cwd=tmp_path)
+    _git("worktree", "add", "-q", "-b", "claudex/x", str(work), cwd=tmp_path)
+    oid = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    if case in ("moved", "committed"):
+        _git(*commit, cwd=tmp_path if case == "moved" else work)
+    if case in ("untracked", "staged"):
+        (work / "experiment").write_text("keep this")
+        if case == "staged":
+            _git("add", "experiment", cwd=work)
+    hc = fake([None] if case == "gone" else [("idle", 1), ("done", 2)])
+    if case != "wrong_cwd":
+        hc.cwd = str(work)
+    code = cd.main(["ask", "x", "--file", _brief(tmp_path), "--if-clean", oid])
+    assert code == (0 if case == "clean" else 4 if case == "gone" else 1)
+    assert bool(hc.sent("send")) == (case == "clean")
+    if case in ("untracked", "staged"):
+        assert (work / "experiment").read_text() == "keep this"

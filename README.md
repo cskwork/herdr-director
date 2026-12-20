@@ -177,6 +177,19 @@ the recommendation and explain why. Select **External wait** when work depends o
 With **Wait for answer** selected, each linked ticket shows a wait until the question is answered or
 dropped. Other waits, pauses and manual blocks stay in place.
 
+#### Investigations
+
+Choose **Kind → Investigation** in **+ New** on the Board or in **Tickets** for a diagnosis, audit or plan.
+**Change** is the default. The lead asks for a Markdown report with evidence and recommendations.
+An investigation can finish without any commits.
+
+In review, click **Open report** on the Board card, in the ticket editor or in **Dev Team**.
+The report opens in the built-in editor even after the dev has stopped. Close the ticket if the
+report answers your question. To request code, click **Implement** and **Confirm**. This returns the
+same ticket to `todo` as a change, keeping its discussion and dependencies. The lead writes a new brief
+and reuses the idle dev if its worktree is clean and the base unchanged. Otherwise a fresh dev starts
+from the report. A recommendation alone never starts implementation.
+
 ### Settings
 
 Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.

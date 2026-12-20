@@ -8,7 +8,7 @@ is the source of truth for settings, commands and labels.
 
     claudex-dev start <name> --cwd DIR [--task T] [--engine KEY] [--model M] [--effort E]
                       [--mode yolo|safe|auto] [--account DIR|default] [--dry-run]
-    claudex-dev ask   <name> --file PROMPT.md [--expect OUT] [--log LOG] [--timeout S]
+    claudex-dev ask   <name> --file PROMPT.md [--if-clean BASE_OID] [--expect OUT] [--log LOG] [--timeout S]
     claudex-dev run   <name> --cwd DIR --file PROMPT.md [start options] [--expect OUT] [--log LOG]
                       [--timeout S] [--keep]
     claudex-dev wait  <name> [--expect OUT] [--log LOG] [--timeout S]
@@ -20,9 +20,10 @@ is the source of truth for settings, commands and labels.
     claudex-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
 
 run    uses --task or the first Markdown heading in the brief, then the slug. Separate start needs --task
-       for a title. Only a new dev that finishes successfully is stopped, unless --keep or paused.
+       for a title. Only a new dev that finishes successfully is stopped, unless --keep, paused or investigating.
 ask    requires an idle or done dev. Sends one short line pointing at the prompt file, waits for the turn
-       to end, and fails if the expected output file is missing.
+       to end, and fails if the expected output file is missing. For investigations, ask and run
+       expect report.json pointing to a Markdown report. Use --if-clean for the implementation brief.
 wait   waits for the dev's current turn to end (returns at once when it is already idle).
 reply  answers a dev that is blocked or idle (the lead is the user's only interlocutor), then waits like `wait`.
        <text> is pasted as is; --file sends a line pointing at the file; --keys presses keys (a dialog: `enter`,
@@ -868,6 +869,7 @@ class DevTerminal:
     instance: str = ""
     fresh: bool = False
     number: int | None = None
+    investigation: str | None = None
 
     def display(self) -> str:
         return f"(Dev #{self.number} · {self.name})" if self.number else self.name
@@ -1583,12 +1585,54 @@ def review_tickets(dev: DevTerminal) -> None:
             log.warning("cannot move %s to review: %s", ticket_id, exc)
 
 
+def investigation_expect(dev: DevTerminal, expect: str) -> str:
+    """Bind the expectation to the investigation before the turn can change ticket state."""
+    if not (Path(dev.root) / ".claudex/tickets.json").exists():
+        return expect
+    for item in open_tickets(dev):
+        if item.get("kind") == "investigation" and item.get("status") in ("doing", "review"):
+            if not re.fullmatch(r"[a-z0-9_-]+", dev.name) or not re.fullmatch(r"T-\d+", str(item.get("id"))):
+                raise ValueError("invalid investigation ticket")
+            dev.investigation = item["id"]
+            manifest = str(Path(dev.root) / ".claudex" / "runs" / dev.name / "report.json")
+            if expect and os.path.abspath(expect) != manifest:
+                raise ValueError(f"an investigation expects {manifest}")
+            return manifest
+    return expect
+
+
+def require_clean_base(dev: DevTerminal, info: dict, base: str) -> None:
+    """Before reuse, refuse changes to either tip or stray experiments in the dev checkout."""
+    work = Path(dev.root) / ".claudex" / "worktrees" / dev.name
+
+    def git(folder, *args):
+        result = subprocess.run(["git", "--no-optional-locks", "-C", str(folder), *args],
+                                capture_output=True, text=True, check=False)
+        if result.returncode:
+            raise ValueError("cannot verify the investigation worktree")
+        return result.stdout.strip()
+
+    if (not re.fullmatch(r"[a-z0-9_-]+", dev.name) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base)
+            or not info.get("cwd") or Path(info["cwd"]).resolve() != work or work.resolve() != work
+            or project_root(str(work)) != dev.root or git(work, "rev-parse", "--show-toplevel") != str(work)
+            or git(work, "branch", "--show-current") != f"claudex/{dev.name}"
+            or git(work, "rev-parse", "HEAD") != base or git(dev.root, "rev-parse", "HEAD") != base
+            or git(work, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")):
+        raise ValueError("investigation base changed or worktree is dirty; restart from the report")
+
+
 def check_expect(dev: DevTerminal, expect: str, info: dict, cwd: str = "") -> int:
     """After a completed turn, distinguish a paused ticket from a missing report."""
     if not expect:
         return 0
     with output_file(expect) as (_, _, report):
         if report:
+            if dev.investigation:
+                try:
+                    ticket(dev.root, "report", dev.investigation)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    log.error("Invalid investigation report for %s: %s", dev.investigation, getattr(exc, "stderr", None) or exc)
+                    return 1
             return 0
     if ticket_id := paused_ticket(dev.name, info, cwd):
         print(f"claudex-dev: {dev.display()} paused by the user ({ticket_id}); the dev is kept", file=sys.stderr)
@@ -1598,7 +1642,7 @@ def check_expect(dev: DevTerminal, expect: str, info: dict, cwd: str = "") -> in
 
 
 def ask(name: str, prompt_file: str, expect: str = "", log_path: str = "", timeout: float = 3600,
-        cwd: str = "", run_dev: DevTerminal | None = None) -> int:
+        cwd: str = "", run_dev: DevTerminal | None = None, if_clean: str | None = None) -> int:
     """Send the prompt file to the dev, wait for its turn to end, check the expected output."""
     dev = run_dev or DevTerminal(name, project_root(cwd or os.getcwd()))
     info = dev.lookup()
@@ -1616,7 +1660,10 @@ def ask(name: str, prompt_file: str, expect: str = "", log_path: str = "", timeo
     if not prompt.is_file() or not prompt.read_text(encoding="utf-8").strip():
         log.error("prompt %s is missing or empty", prompt)
         return 1
+    expect = investigation_expect(dev, expect)
     validate_outputs(prompt_file, expect, log_path)
+    if if_clean is not None:
+        require_clean_base(dev, info, if_clean)
 
     def send():
         send_line(term, f"Read the file {prompt} and follow it exactly: it is your complete brief "
@@ -1642,6 +1689,8 @@ def wait(name: str, expect: str = "", log_path: str = "", timeout: float = 3600)
     if st == "gone":
         log.error("%s is not running", term)
         return 4
+    if expect:
+        expect = investigation_expect(dev, expect)
     validate_outputs("", expect, log_path)
     if st in STUCK:
         return stuck(dev, st, log_path)
@@ -1674,6 +1723,8 @@ def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = No
     if not text.strip() and not keys:
         log.error("nothing to send: give a text, --file or --keys")
         return 1
+    if expect:
+        expect = investigation_expect(dev, expect)
     validate_outputs(file, expect, log_path)
 
     def send():
@@ -1753,6 +1804,8 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--dry-run", action="store_true", help="preview hc run with redacted environment values, start nothing")
         if cmd in {"ask", "run"}:
             p.add_argument("--file", required=True)
+        if cmd == "ask":
+            p.add_argument("--if-clean", metavar="BASE_OID", help="reuse only at the clean investigation base")
         if cmd == "reply":
             p.add_argument("text", nargs="*", help="the answer, pasted as is")
             p.add_argument("--file", default="", help="send a line pointing at this file instead")
@@ -1796,11 +1849,11 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
                 print(dev if isinstance(dev, str) else term_name(a.name))
                 return 0
             code = ask(a.name, a.file, a.expect, a.log, a.timeout, a.cwd, dev)
-            if not a.keep and code == 0 and dev.fresh:
+            if not a.keep and code == 0 and dev.fresh and not dev.investigation:
                 stop(a.name, finished=dev)
             return code
         if a.cmd == "ask":
-            return ask(a.name, a.file, a.expect, a.log, a.timeout)
+            return ask(a.name, a.file, a.expect, a.log, a.timeout, if_clean=a.if_clean)
         if a.cmd == "wait":
             return wait(a.name, a.expect, a.log, a.timeout)
         if a.cmd == "reply":
