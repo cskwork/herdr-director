@@ -87,6 +87,7 @@ def test_state_more(info, expected):
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     """Isolated config.json / state.json, no env overrides, no claudex-statusline."""
+    monkeypatch.delenv("HERDR_APP_HOME", raising=False)
     monkeypatch.setattr(cd, "CONFIG", tmp_path / "config.json")
     monkeypatch.setattr(cd, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(cd, "AGENTS", tmp_path / "agents.json")
@@ -2192,3 +2193,211 @@ def test_short_dev_turn_is_recorded_before_cleanup(fake, tmp_path, monkeypatch):
     queue = next((tmp_path / "private/events").glob("*.json"))
     event, = json.loads(queue.read_text())["events"]
     assert (event["kind"], event["instance"]) == ("dev-ended", "new-launch")
+
+
+# ---------------------------------------------------------------- private dev inbox
+
+
+def test_inbox_worktree_lifecycle(tmp_path, monkeypatch, capsys):
+    root, work = tmp_path / "main", tmp_path / "work"
+    _git("init", "-q", "-b", "main", str(root), cwd=tmp_path)
+    _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x", cwd=root)
+    _git("worktree", "add", "-q", str(work), "-b", "claudex/one", cwd=root)
+    monkeypatch.setattr(cd, "SETTINGS_DIR", tmp_path / "data")
+    monkeypatch.chdir(root)
+
+    def cli(*args):
+        assert cd.main([*args, "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    message = tmp_path / "file"
+    message.write_text("  first line\nmore!\n")
+    assert cli("note", "one", "--file", str(message))["text"] == "first line\nmore!"
+    assert cli("note", "one", "second")["id"] == 2
+    assert cli("note", "one", "--cancel", "2")["state"] == "cancelled"
+    assert cd.main(["inbox", "--mine"]) == 1
+    assert cd.main(["note", "../one", "wrong"]) == 1
+    assert cd.main(["note", "one", " "]) == 1
+    assert cd.main(["note", "one", "x" * 4001]) == 1
+    assert cd.main(["inbox", "one", "--done", "1"]) == 1
+    assert cli("inbox", "two") == []
+    assert cli("inbox", "one")[0]["state"] == "pending"
+    (work / "src").mkdir()
+    monkeypatch.chdir(work / "src")
+    assert [n["state"] for n in cli("inbox", "--mine")] == ["read", "cancelled"]
+    assert cli("note", "one", "third")["id"] == 3
+    assert cli("inbox", "--mine", "--done", "1")["state"] == "done"
+    assert cd.main(["inbox", "--mine", "--done", "2"]) == 1
+    assert cd.main(["note", "one", "--cancel", "1"]) == 1
+    assert [n["state"] for n in cli("inbox", "one")] == ["done", "cancelled", "pending"]
+    assert cd.main(["inbox", "--mine"]) == 0
+    assert capsys.readouterr().out == "#3 [read] third\n"
+    assert cli("note", "one", "--cancel", "3")["state"] == "cancelled"
+    assert cd.main(["inbox", "--mine", "--done", "3"]) == 1
+    monkeypatch.chdir(tmp_path)
+    assert cli("inbox", "one") == []
+
+
+def test_inbox_concurrent_writers_and_corruption(tmp_path):
+    root, data = tmp_path / "project", tmp_path / "private"
+    root.mkdir()
+
+    def add(i):
+        return json.loads(subprocess.check_output([sys.executable, _PATH, "note", "--data", data,
+                                                   "--json", "one", "--", f"--{i}"], cwd=root))
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(add, range(10)))
+    assert sorted(n["id"] for n in results) == list(range(1, 11))
+    path = next(data.glob("inboxes/*/one.json"))
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert sorted(json.loads(path.read_text())["notes"], key=lambda n: n["text"]) == results
+    assert not list(root.iterdir())
+    broken = json.loads(path.read_text())
+    broken["notes"][0]["id"] = 2
+    path.write_text(json.dumps(broken))
+    with pytest.raises(subprocess.CalledProcessError):
+        add(11)
+    assert json.loads(path.read_text()) == broken
+    other = path.rename(tmp_path / "other")
+    path.symlink_to(other)
+    with pytest.raises(subprocess.CalledProcessError):
+        add(12)
+    assert path.is_symlink() and json.loads(other.read_text()) == broken
+
+
+@pytest.fixture
+def inbox_dev(fake, tmp_path, monkeypatch):
+    hc = fake([("idle", 3)])
+    hc.labels["claudex.instance"] = "launch"
+    info = hc.info
+    monkeypatch.setattr(hc, "info", lambda: dict(info(), created_ms=100, foreground={"pid": 42}))
+    box = cd.Inbox(cd.SETTINGS_DIR, str(tmp_path), "x")
+    target = dict(instance="launch", address=hc.address, created_ms=100, turn=3, pid=42)
+    assert cd.main(["note", "x", "sensitive\n/command"]) == 0
+    assert not hc.calls
+    return box, target, hc
+
+
+def test_inbox_reminder_once_without_ack_or_pasting(inbox_dev):
+    box, target, hc = inbox_dev
+    assert cd.main(["note", "x", "another"]) == 0
+    assert cd.main(["note", "x", "withdrawn"]) == 0
+    assert cd.main(["note", "x", "--cancel", "3"]) == 0
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert sum(pool.map(box.deliver, [target] * 3)) == 1
+    send, = hc.sent("send")
+    assert send[:4] == ["hc", "send", "--json", "t9"]
+    assert send[4:6] == ["--if", "idle"]
+    assert len(send) == 7 and "inbox --mine" in send[6]
+    assert not any(word in send[6] for word in ("sensitive", "another", "withdrawn", "\n"))
+    with box.edit() as data:
+        assert [n["state"] for n in data["notes"]] == ["pending", "pending", "cancelled"]
+        assert [n.get("reminded") for n in data["notes"]] == [True, True, None]
+    assert cd.main(["note", "x", "late"]) == 0
+    assert not box.deliver(target)
+    target["turn"] = 4
+    hc.current = ("idle", 4)
+    assert box.deliver(target)
+    assert not box.deliver(dict(target, turn=5))
+    assert len(hc.sent("send")) == 2
+
+
+@pytest.mark.parametrize("change", ["working", "blocked", "starting", "error", "done", "turn", "pid", "created_ms",
+                                     "instance", "address", "project", "remote", "shell", "read", "cancelled"])
+def test_inbox_rechecks_identity_and_state(inbox_dev, change, monkeypatch):
+    box, target, hc = inbox_dev
+    if change in ("turn", "pid", "created_ms"):
+        target[change] += 1
+    elif change in ("instance", "address"):
+        target[change] = "other"
+    elif change == "project":
+        hc.labels["claudex.project"] = "/foreign"
+    elif change in ("remote", "shell"):
+        info = hc.info
+        extra = {"machine": "remote"} if change == "remote" else {"program": {"shell": True}}
+        monkeypatch.setattr(hc, "info", lambda: dict(info(), **extra))
+    elif change == "cancelled":
+        assert cd.main(["note", "x", "--cancel", "1"]) == 0
+    elif change == "read":
+        assert cd.main(["inbox", "x", "--read", "1"]) == 0
+    else:
+        hc.states = [(change, 3)]
+    if change in ("instance", "address", "project"):
+        with pytest.raises(RuntimeError, match="identity mismatch"):
+            box.deliver(target)
+    else:
+        assert not box.deliver(target)
+    assert not hc.sent("send")
+    with box.edit() as data:
+        assert not data["notes"][0].get("reminded")
+
+
+def test_inbox_paused_waiting_or_older_launch(inbox_dev, tmp_path):
+    box, target, hc = inbox_dev
+    folder = tmp_path / ".claudex"
+    folder.mkdir()
+    item = dict(id="T-1", dev="x", assignee="dev", status="doing")
+    for patch in (dict(paused_at="today"), dict(depends_on=["T-2"]), dict(status="blocked"),
+                  dict(status="done"), dict(status="backlog"), dict(assignee="lead")):
+        (folder / "tickets.json").write_text(json.dumps(dict(version=1, next=2, tickets=[dict(item, **patch)])))
+        assert not box.deliver(target)
+    (folder / "tickets.json").unlink()
+    with box.edit() as data:
+        data["notes"][0]["at"] = 99
+    assert not box.deliver(target)
+    assert not hc.sent("send")
+
+
+def test_inbox_timeout_never_replays_and_failure_is_bounded(inbox_dev):
+    box, target, hc = inbox_dev
+    hc.slow_send = [True]
+    with pytest.raises(cd.HcTimeout):
+        box.deliver(target)
+    assert not box.deliver(dict(target, turn=4))
+    assert cd.main(["note", "x", "next"]) == 0
+    hc.current = ("idle", 4)
+    target["turn"] = 4
+    hc.fail_send = ["status_mismatch"] + ["rejected"] * 4
+    for _ in range(4):
+        assert not box.deliver(target)
+    assert not box.deliver(target)
+    assert len(hc.sent("send")) == 5
+
+
+def test_inbox_cancel_and_append_during_failed_send(inbox_dev, monkeypatch):
+    box, target, hc = inbox_dev
+    send = cd.hc_call
+
+    def fail(*args, **kwargs):
+        if args[0] != "send":
+            return send(*args, **kwargs)
+        assert cd.main(["note", "x", "--cancel", "1"]) == 0
+        assert cd.main(["note", "x", "later"]) == 0
+        return subprocess.CompletedProcess(args, 9, "", "rejected")
+
+    monkeypatch.setattr(cd, "hc_call", fail)
+    assert not box.deliver(target)
+    monkeypatch.setattr(cd, "hc_call", send)
+    assert box.deliver(target)
+    with box.edit() as data:
+        assert [n["state"] for n in data["notes"]] == ["cancelled", "pending"]
+        assert data["notes"][1]["reminded"]
+
+
+def test_inbox_keeps_one_shot_dev_open(fake, settings, tmp_path):
+    hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
+    assert cd.main(["note", "x", "Still to do"]) == 0
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 0
+    assert not hc.sent("kill") and not hc.sent("rm")
+
+
+def test_inbox_dev_feed_can_find_tools_and_custom_home(settings, monkeypatch, tmp_path):
+    home = str(tmp_path / "another app")
+    monkeypatch.setenv("HERDR_APP_HOME", home)
+    args = cd.run_args("x", str(tmp_path), _spec("codex"), "Task", str(tmp_path))
+    launch = args[args.index("--") + 1:]
+    assert launch[:2] == ["env", "HERDR_APP_HOME=" + home]
+    probe = "import os,shutil; print(os.environ['HERDR_APP_HOME']); print(shutil.which('claudex-dev'))"
+    output = subprocess.check_output([*launch[:6], sys.executable, "-c", probe], text=True)
+    assert output.splitlines() == [home, str(_PATH.resolve())]

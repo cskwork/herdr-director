@@ -478,6 +478,44 @@ engine, working directory and launch settings.
   failed delivery unless a concurrent writer has taken the path. On a failed turn, keep the previous
   report under the reported `.claudex-previous-*` name so `wait` cannot accept stale output.
 
+### Per-dev inbox
+
+Each task has a private `<appHome>/data/claudex/inboxes/<key>/<slug>.json`. Use the events
+key (SHA-256 of the UTF-8 main checkout path) and the full ticket slug (`[a-z0-9_-]+`).
+Never import notes from a checkout. Use a fresh slug for a different task. The inbox survives
+restarts. Writers flock the project inbox directory across read, change and atomic replace (0600).
+
+```json
+{"version":1,"root":"/abs/root","slug":"auth","notes":[
+  {"id":1,"text":"Test expired sessions","state":"pending","at":1797497030000,
+   "attempts":1,"reminded":true}
+],"last_send":{"instance":"f29c","turn":3,"at":1797497035000}}
+```
+
+- `claudex-dev note SLUG TEXT` or `note SLUG --file F` appends 1–4000 trimmed characters.
+  IDs start at 1 in each inbox, in order, never removed. Times are Unix milliseconds.
+  `inbox SLUG [--json]` lists all notes in order (JSON array), without acknowledging them.
+  `inbox --mine` uses the current `claudex/<slug>` branch and marks pending notes read.
+  `inbox --mine --done N` completes a read note without acknowledging any others.
+  `note SLUG --cancel N` cancels a pending or read note. Done and cancelled are final.
+  A single change returns the note. Repeating the same transition is harmless.
+- Dev cards show pending and read counts. Opening the list leaves the states intact.
+  The dialog can append, mark read (`inbox SLUG --read N`), mark done (`--done N`) or cancel.
+  The mod supplies `--root ROOT --data DIR` and resolves the private folder with `inbox --path`.
+- With the tab open, independently of lead wakes, observe a live local dev idle for
+  1.5 s on the same turn and launch. `inbox SLUG --deliver JSON` takes the observed
+  `{address,instance,created_ms,turn,pid}`, checks tickets and verifies identity and readiness
+  again with hc. Skip notes predating this launch, pauses, blocked, parked, waiting or closed work.
+  A successful `run` keeps a dev with outstanding notes open. The feed launcher adds its own
+  bin directory to PATH and forwards a non-default HERDR_APP_HOME so the dev sees the same inbox.
+- Send one fixed, unforced message pointing to `inbox --mine` for the pending batch. Never
+  paste note text. Use `hc send --if idle` so a new turn during delivery prevents input.
+  A `done` status waits for `idle` because hc cannot condition a send on `done`.
+  Only reading acknowledges it. Reserve before sending (`reminded` defaults
+  false, `attempts` defaults 0), allowing another batch on a new turn or after 30 seconds.
+  Retry definite failures up to three attempts. A timeout or crash after reservation can lose
+  the reminder. Keep the notes pending for milestone pickup without risking a duplicate send.
+
 ## Claudex tabs and panes
 
 Claudex runs in local spaces only. The launcher and restored copies reject remote spaces before opening

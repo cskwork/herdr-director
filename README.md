@@ -116,6 +116,24 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 Claudex follows the project the lead works on. When the lead creates a ticket or starts a dev in another
 Git repository, the bar, devs, the side panel and Settings switch to that repository.
 
+### Leave a note for a busy dev
+
+On a dev card, click **+ Note** or the note count. Type an instruction and click **Add note**.
+The dev keeps working and checks its inbox at each milestone. With the Claudex tab open,
+an idle dev gets one reminder for a batch of new notes, even with **Wake on events** off.
+The reminder contains no note text. A stopped dev can pick up notes when it resumes the same task.
+
+**2 notes pending / 1 read** means two instructions still need acknowledgement and one is
+in progress. Opening the list leaves them unchanged. **Cancel** withdraws an unfinished note
+without interrupting work or undoing edits. **Mark read** acknowledges it for the dev and stops
+reminders. **Mark done** records completion. The history stays in Herdr's private data for that
+project and task, outside Git.
+
+The lead can also run `claudex-dev note <slug> "Check the empty result"` or use `--file F`.
+Use `claudex-dev inbox <slug> --json` to check progress and `claudex-dev note <slug> --cancel N`
+to withdraw a note. In its worktree the dev runs `claudex-dev inbox --mine` to read open notes
+and `claudex-dev inbox --mine --done N` after handling each one.
+
 ### Tickets and the Board
 
 The lead opens a ticket for each change. You can add your own with **+ New** in the side panel's **Tickets** tab or on the Board.

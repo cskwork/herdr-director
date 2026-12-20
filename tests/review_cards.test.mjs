@@ -62,9 +62,12 @@ function host() {
     },
   };
   const imports = {
+    openOverlay: overlay => { h.overlay = overlay; },
+    readTextFile: async path => h.files?.[path] ?? null,
+    Textarea: { new: element },
     ...terms, openEditor: (path, ctx) => { h.editor = { path, ctx }; },
     View: class {}, div: element, h_flex: element, v_flex: element,
-    props: () => ({ space: "s", folder: "/repo/sub", part: "head", slot: "feed" }),
+    props: () => h.dialogProps || ({ space: "s", folder: "/repo/sub", part: "head", slot: "feed" }),
     spaces: () => [{ id: "s", active: true, tabs: [{ id: "tab", active: true }] }],
     panes: () => [{ mod: "claudex", tab: "tab", pane: "bar" }], terminals: () => h.terms,
     window: () => ({ visible: true }), checking: () => false, appHome: () => "/app",
@@ -72,6 +75,7 @@ function host() {
     localStorage: { getItem: key => storage.get(key), setItem: (key, val) => storage.set(key, val) },
     async exec(cmd, args) {
       h.commands.push([cmd, ...args]);
+      if (args[0]?.endsWith("/claudex-dev")) return h.notesCommand?.(args) ?? { code: 0, stdout: "/private" };
       if (args[1] === "report") return { code: 0, stdout: JSON.stringify({
         root: "/repo", report: "/repo/.claudex/runs/readme-overview/audit.md", token: "token"
       }) };
@@ -86,6 +90,14 @@ function host() {
     { ...imports, ...tickets, READ: git.READ, parseWorktrees: git.parseWorktrees, FilesPart });
   const newView = () => Object.assign(new Claudex(), { spaceId: "s", project: "/repo", settingsError: true });
   h.ticketMessage = ticketMessage;
+  h.dialog = (input) => {
+    const view = newView();
+    view.noteInput = input;
+    view.notes = h.notes;
+    view.renderInbox({});
+    return view;
+  };
+  h.pollInboxes = () => h.main.pollInboxes(cx);
   h.main = newView();
   h.main.live = {};
   live.set("s", h.main.live);
@@ -362,4 +374,84 @@ test("report actions survive live devs, absent branches and hidden Files without
   const message = h.ticketMessage({ kind: "implement", id: ticket.id, title: "Trace\nissue" });
   assert.match(message, /user approved implementation of T-1/);
   assert.ok(message.includes("--if-clean") && !message.includes("\n"));
+});
+
+test("the inbox count opens a private list, separate from the terminal click, and edits stay bound", async () => {
+  const h = host();
+  h.terms = [liveDev(ticket.dev)];
+  h.notes = ["done", "cancelled", "read", "pending", "pending"].map((state, index) =>
+    ({ id: index + 1, state, text: "instruction " + index, at: Date.now() }));
+  h.main.live.inboxes = { root: "/repo", notes: new Map([[ticket.dev, h.notes]]) };
+  assert.ok(h.render().includes("2 notes pending / 1 read"));
+  h.click("claudex-notes-t1");
+  assert.equal(h.shared.get("claudex.pick"), undefined);
+  assert.equal(h.overlay.props.slug, ticket.dev);
+  assert.equal(h.overlay.props.folder, "/repo");
+  h.dialogProps = h.overlay.props;
+  h.main.live.folder = "/another-project";
+  let value = "--a note\nwith two lines";
+  const dialog = h.dialog({ value: () => value, set_value: v => { value = v; } });
+  assert.ok(h.labels.includes("instruction 4"));
+  assert.equal(h.commands.length, 0);
+  h.click("cx-note-add");
+  h.click("cx-note-add");
+  await h.drain();
+  assert.equal(value, "");
+  h.click("cx-note-cancel-4");
+  await h.drain();
+  h.click("cx-note-read-5");
+  await h.drain();
+  h.click("cx-note-done-3");
+  await h.drain();
+  const changes = h.commands.filter(args => !args.includes("--path"));
+  assert.deepEqual(changes.map(args => args.slice(2)), [
+    ["note", "--root", "/repo", "--data", "/app/data/claudex", ticket.dev, "--", "--a note\nwith two lines"],
+    ["note", "--root", "/repo", "--data", "/app/data/claudex", ticket.dev, "--cancel", "4"],
+    ["inbox", "--root", "/repo", "--data", "/app/data/claudex", ticket.dev, "--read", "5"],
+    ["inbox", "--root", "/repo", "--data", "/app/data/claudex", ticket.dev, "--done", "3"],
+  ]);
+  h.notesCommand = () => ({ code: 1, stderr: "write failed" });
+  value = "keep this";
+  h.click("cx-note-add");
+  await h.drain();
+  assert.equal(value, "keep this");
+  assert.equal(dialog.noteError, "write failed");
+});
+
+test("inbox poll requires continuous idle on one local launch and turn, independently of lead wakes", async t => {
+  const h = host();
+  let time = 10000;
+  t.mock.method(Date, "now", () => time);
+  Object.assign(h.main, { ready: true, settingsError: false, mine: () => true, roles: () => ({ lead: { watch: false } }) });
+  const dev = { ...liveDev("one"), name: "cx-one", created_ms: 10, turn: 1, foreground: { pid: 80 } };
+  Object.assign(dev.labels, { "claudex.instance": "launch", "claudex.task": "One" });
+  h.terms = [dev];
+  h.files = { "/private/one.json": JSON.stringify({ root: "/repo", version: 1, slug: "one",
+    notes: [{ id: 1, state: "pending", at: 20, text: "do not paste" }] }) };
+  const poll = async n => {
+    for (let i = 0; i < n; i++) { h.pollInboxes(); await h.drain(); time += 500; }
+  };
+  const sends = () => h.commands.filter(cmd => cmd.includes("--deliver"));
+  await poll(5);
+  dev.status = "idle";
+  await poll(2);
+  dev.status = "blocked";
+  await poll(1);
+  dev.status = "idle";
+  await poll(2);
+  dev.turn++;
+  await poll(2);
+  dev.labels["claudex.instance"] = "replacement";
+  await poll(2);
+  dev.machine = "remote";
+  await poll(4);
+  delete dev.machine;
+  dev.status = "idle";
+  assert.equal(sends().length, 0);
+  await poll(6);
+  assert.equal(sends().length, 1);
+  assert.deepEqual(JSON.parse(sends()[0].at(-1)), { address: "t1", instance: "replacement",
+    created_ms: 10, turn: 2, pid: 80 });
+  assert.ok(!JSON.stringify(sends()).includes("do not paste"));
+  assert.equal(h.commands.filter(cmd => cmd.includes("--path")).length, 1);
 });

@@ -13,6 +13,8 @@ is the source of truth for settings, commands and labels.
                       [--timeout S] [--keep]
     claudex-dev wait  <name> [--expect OUT] [--log LOG] [--timeout S]
     claudex-dev reply <name> <text...> | --file F | --keys KEY... [--expect OUT] [--log LOG] [--timeout S]
+    claudex-dev note  <slug> TEXT | --file F | --cancel N
+    claudex-dev inbox (<slug> | --mine) [--read N | --done N] [--json]
     claudex-dev stop  <name> [--log LOG]
     claudex-dev engines [--json]            (known dev engines and project permissions)
     claudex-dev integration [--json]        (lead integration level: ask, merge or push)
@@ -20,7 +22,8 @@ is the source of truth for settings, commands and labels.
     claudex-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
 
 run    uses --task or the first Markdown heading in the brief, then the slug. Separate start needs --task
-       for a title. Only a new dev that finishes successfully is stopped, unless --keep, paused or investigating.
+       for a title. Only a new dev that finishes successfully is stopped. Keep it open with --keep.
+       Paused devs, investigations and devs with outstanding notes stay open.
 ask    requires an idle or done dev. Sends one short line pointing at the prompt file, waits for the turn
        to end, and fails if the expected output file is missing. For investigations, ask and run
        expect report.json pointing to a Markdown report. Use --if-clean for the implementation brief.
@@ -28,6 +31,8 @@ wait   waits for the dev's current turn to end (returns at once when it is alrea
 reply  answers a dev that is blocked or idle (the lead is the user's only interlocutor), then waits like `wait`.
        <text> is pasted as is; --file sends a line pointing at the file; --keys presses keys (a dialog: `enter`,
        `down enter`, `esc`...). A blocked dev is typed into with `hc send --force`. A working dev is refused.
+note   queue an instruction without typing into a turn or waiting for the dev.
+inbox  list notes. From a claudex/<slug> branch --mine marks pending notes read. Use --done N after handling.
 Exit codes (ask, wait, reply, run): 0 ok, 1 failed (missing output, bad input), 2 timeout, 3 dev blocked or in
 error (its last screen lines are printed on stderr: read them and answer with `reply`), 4 dev gone.
 ask, wait and run also exit 5 if a turn ends without the --expect file on a paused ticket. The dev stays open.
@@ -110,6 +115,7 @@ import logging
 import math
 import os
 import re
+import runpy
 import secrets
 import shlex
 import shutil
@@ -120,7 +126,9 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 log = logging.getLogger("claudex-dev")
 PREFIX = "cx-"
@@ -1231,6 +1239,8 @@ def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance:
     if spec.engine == "codex" and _read_json(CONFIG).get("feed_bottom_codex") is True:
         mode = "codex-bottom"
     launch = [sys.executable, str(Path(__file__).resolve()), "_feed", mode]
+    if os.environ.get("HERDR_APP_HOME"):
+        launch = ["env", f"HERDR_APP_HOME={os.environ['HERDR_APP_HOME']}", *launch]
     # Compare the effective launch (including account, mode and wrapper) without putting its values on labels.
     launch_id = hashlib.sha256(json.dumps([cwd, spec.mode, mode, argv]).encode()).hexdigest()
     return ["run", "--bg", "--no-parent", "--name", term_name(name), *labels_for(spec, task or name, root),
@@ -1758,6 +1768,187 @@ def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = No
     return dispatch_turn(expect, send, finish)
 
 
+def inbox_dir(data: Path, root: str) -> Path:
+    return data / "inboxes" / hashlib.sha256(root.encode()).hexdigest()
+
+
+class Inbox:
+    """One numbered history per task. Only the CLI changes it, including for card actions."""
+
+    def __init__(self, data: Path, root: str, slug: str):
+        if not slug or not re.fullmatch(r"[a-z0-9_-]+", slug):
+            raise ValueError("expected a dev slug")
+        self.directory = inbox_dir(data, root)
+        self.root, self.slug = root, slug
+        self.file = slug + ".json"
+
+    @contextmanager
+    def edit(self) -> Iterator[dict]:
+        # Share the ticket CLI's no-follow, private atomic writes and directory lock.
+        api = ticket_api()
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = api.Folder(os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        try:
+            folder.lock()
+            raw = folder.read(self.file)
+            box = (json.loads(raw) if raw is not None else
+                   {"version": 1, "root": self.root, "slug": self.slug, "notes": []})
+            if (not isinstance(box, dict) or box.get("version") != 1 or box.get("root") != self.root
+                    or box.get("slug") != self.slug or not isinstance(box.get("notes"), list)):
+                raise ValueError("invalid inbox")
+            last = box.get("last_send")
+            if last is not None and (not isinstance(last, dict) or type(last.get("at")) is not int
+                                     or type(last.get("turn")) is not int or not isinstance(last.get("instance"), str)):
+                raise ValueError("invalid inbox reminder")
+            for i, n in enumerate(box["notes"], 1):
+                if (not isinstance(n, dict) or n.get("id") != i or type(n.get("id")) is not int
+                        or n.get("state") not in ("pending", "read", "done", "cancelled")
+                        or not isinstance(n.get("text"), str) or type(n.get("at")) is not int
+                        or type(n.get("attempts", 0)) is not int or type(n.get("reminded", False)) is not bool):
+                    raise ValueError(f"invalid note #{i}")
+            before = json.dumps(box)
+            yield box
+            after = json.dumps(box)
+            if before != after:
+                folder.write(self.file, after + "\n")
+        finally:
+            folder.close()
+
+    def change(self, args: argparse.Namespace) -> dict | list[dict]:
+        text = None
+        if args.cmd == "note" and args.cancel is None:
+            text = (Path(args.file).read_text(encoding="utf-8") if args.file else args.text or "").strip()
+            if not 1 <= len(text) <= 4000 or "\0" in text:
+                raise ValueError("a note needs 1–4000 characters")
+        with self.edit() as box:
+            notes = box["notes"]
+            if text is not None:
+                notes.append(dict(id=len(notes) + 1, text=text, state="pending", at=time.time_ns() // 1000000))
+                return notes[-1]
+            for option, target, allowed in (("cancel", "cancelled", ("pending", "read")),
+                                            ("read", "read", ("pending",)), ("done", "done", ("read",))):
+                number = getattr(args, option, None)
+                if number is None:
+                    continue
+                if not 1 <= number <= len(notes):
+                    raise ValueError(f"unknown note #{number}")
+                note = notes[number - 1]
+                if note["state"] != target and note["state"] not in allowed:
+                    raise ValueError(f"note #{number} is {note['state']} and cannot be marked {target}")
+                note["state"] = target
+                return note
+            if args.mine:
+                for note in notes:
+                    if note["state"] == "pending":
+                        note["state"] = "read"
+            return notes
+
+    def outstanding(self) -> bool:
+        if not (self.directory / self.file).exists():
+            return False
+        with self.edit() as box:
+            return any(n["state"] in ("read", "pending") for n in box["notes"])
+
+    def eligible(self) -> bool:
+        api = ticket_api()
+        meta = api.Folder.metadata(Path(self.root), False)
+        if not meta:
+            return True
+        try:
+            tickets = api.parse_tickets(meta.read("tickets.json"), self.root)["tickets"]
+            index = api.TicketIndex(tickets, api.now())
+            matches = [t for t in tickets if t.get("dev") == self.slug]
+            active = [t for t in matches if t.get("status") not in api.CLOSED]
+            return not matches or (bool(active) and all(
+                t.get("status") in ("doing", "review") and t.get("assignee") == "dev"
+                and not t.get("paused_at") and not index.waiting_on(t) for t in active))
+        finally:
+            meta.close()
+
+    def deliver(self, target: dict) -> bool:
+        """Reserve only unread notes from this launch. Never hold the writer lock across hc."""
+        if (not isinstance(target, dict) or not all(isinstance(target.get(k), str) and target[k]
+                for k in ("instance", "address")) or "/" in target["address"] or target["address"].startswith("-")
+                or type(target.get("created_ms")) is not int or type(target.get("turn")) is not int):
+            raise ValueError("invalid delivery target")
+        dev = DevTerminal(self.slug, self.root, target["address"], instance=target["instance"])
+        info = dev.lookup()
+        if (state(info) != "idle" or info.get("machine") or (info.get("program") or {}).get("shell")
+                or info.get("turn") != target["turn"] or info.get("created_ms") != target["created_ms"]
+                or (target.get("pid") and (info.get("foreground") or {}).get("pid") != target["pid"])):
+            return False
+        if not self.eligible():
+            return False
+        now = time.time_ns() // 1000000
+        stamp = dict(instance=dev.instance, turn=target["turn"], at=now)
+        with self.edit() as box:
+            last = box.get("last_send") or {}
+            if (last.get("instance") == dev.instance and last.get("turn") == target["turn"]
+                    and now - last["at"] < 30000):
+                return False
+            ids = [n["id"] for n in box["notes"] if n["state"] == "pending" and not n.get("reminded")
+                   and n["at"] >= target["created_ms"] and n.get("attempts", 0) < 3]
+            if not ids:
+                return False
+            for number in ids:
+                note = box["notes"][number - 1]
+                note.update(reminded=True, attempts=note.get("attempts", 0) + 1)
+            box["last_send"] = stamp
+
+        # hc waits for drafts to settle. Its own guard closes the race with a new turn.
+        # A timeout may already have delivered the line. Leave that reservation in place.
+        result = hc_call("send", "--json", dev.address, "--if", "idle",
+                         "Claudex: run claudex-dev inbox --mine in your worktree. "
+                         "Handle open notes within your brief and mark each finished note with "
+                         "claudex-dev inbox --mine --done N.", timeout=SEND_TIMEOUT_S)
+        if not result.returncode:
+            return True
+        mismatch = "status_mismatch" in (result.stdout + result.stderr)
+        with self.edit() as box:
+            for number in ids:
+                note = box["notes"][number - 1]
+                note["reminded"] = False
+                if mismatch:
+                    note["attempts"] -= 1
+            if box.get("last_send") == stamp:
+                del box["last_send"]
+        return False
+
+
+@lru_cache(maxsize=1)
+def ticket_api() -> SimpleNamespace:
+    return SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
+
+
+def inbox_command(args: argparse.Namespace) -> int:
+    if getattr(args, "mine", False) and (args.root or args.deliver is not None):
+        raise ValueError("--mine uses the calling worktree")
+    root = project_root(args.root or os.getcwd())
+    data = args.data or SETTINGS_DIR
+    if getattr(args, "path", False):
+        print(inbox_dir(data, root))
+        return 0
+    slug = ticket_api().branch_slug(Path.cwd()) if getattr(args, "mine", False) else args.name
+    inbox = Inbox(data, root, slug)
+    if getattr(args, "deliver", None) is not None:
+        for key in ("HC_TERMINAL_ID", "HC_SCOPE"):
+            os.environ.pop(key, None)
+        print(json.dumps({"sent": inbox.deliver(json.loads(args.deliver))}))
+        return 0
+    result = inbox.change(args)
+    if args.json:
+        print(json.dumps(result))
+    else:
+        rows = result if isinstance(result, list) else [result]
+        if isinstance(result, list) and args.mine:
+            rows = [n for n in rows if n["state"] == "read"]
+        for note in rows:
+            print(f"#{note['id']} [{note['state']}] {note['text']}")
+        if not rows:
+            print("No open notes." if args.mine else "No notes.")
+    return 0
+
+
 def stop(name: str, log_path: str = "", *, finished: DevTerminal | None = None) -> None:
     """Only automatic cleanup requires a fresh, still-idle dev without a pause."""
     dev = finished or DevTerminal(name, project_root(os.getcwd()))
@@ -1765,6 +1956,8 @@ def stop(name: str, log_path: str = "", *, finished: DevTerminal | None = None) 
     if not info:
         return
     if finished and (not dev.fresh or state(info) not in IDLE or paused_ticket(name, info, "")):
+        return
+    if finished and re.fullmatch(r"[a-z0-9_-]+", name) and Inbox(SETTINGS_DIR, dev.root, name).outstanding():
         return
     if info.get("state") == "live":
         save_log(dev.address, log_path)
@@ -1834,6 +2027,25 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--log", default="")
         if cmd == "run":
             p.add_argument("--keep", action="store_true", help="leave the dev running afterwards")
+    note = sub.add_parser("note", description="Queue or cancel a numbered instruction.")
+    note.add_argument("name")
+    action = note.add_mutually_exclusive_group(required=True)
+    action.add_argument("text", nargs="?")
+    action.add_argument("--file")
+    action.add_argument("--cancel", type=int, metavar="N")
+    inbox = sub.add_parser("inbox", description="List notes or acknowledge an instruction.")
+    target = inbox.add_mutually_exclusive_group(required=True)
+    target.add_argument("name", nargs="?")
+    target.add_argument("--mine", action="store_true", help="use this worktree and mark pending notes read")
+    target.add_argument("--path", action="store_true", help=argparse.SUPPRESS)
+    action = inbox.add_mutually_exclusive_group()
+    action.add_argument("--done", type=int, metavar="N")
+    action.add_argument("--read", type=int, metavar="N")
+    action.add_argument("--deliver", help=argparse.SUPPRESS)
+    for p in (note, inbox):
+        p.add_argument("--json", action="store_true")
+        p.add_argument("--root", help=argparse.SUPPRESS)
+        p.add_argument("--data", type=Path, help=argparse.SUPPRESS)
     sub.add_parser("engines").add_argument("--json", action="store_true", help="print the engine array as JSON")
     sub.add_parser("integration", description="Print the lead's integration level (ask, merge or push).").add_argument(
         "--json", action="store_true", help="include the source (project, config or default) as JSON")
@@ -1880,6 +2092,8 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
                 log.error("reply needs exactly one of: <text...>, --file F, --keys KEY...")
                 return 1
             return reply(a.name, " ".join(a.text), a.file, a.keys, a.expect, a.log, a.timeout)
+        if a.cmd in ("note", "inbox"):
+            return inbox_command(a)
         if a.cmd == "stop":
             stop(a.name, a.log)
             return 0
@@ -1924,5 +2138,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
 
 if __name__ == "__main__":
     if len(sys.argv) > 3 and sys.argv[1] == "_feed":
+        # hc run starts with the core's PATH. Make milestone commands available even with --no-bin.
+        os.environ["PATH"] = str(Path(__file__).resolve().parent) + os.pathsep + os.environ.get("PATH", os.defpath)
         feed_exec(sys.argv[2], sys.argv[3:])
     sys.exit(main())

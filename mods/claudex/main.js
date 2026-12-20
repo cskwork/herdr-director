@@ -34,7 +34,7 @@
 // the bar (top), the lead and the feed (their top border = their header) and the lead's right border are resized;
 // missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
 import { View, div, image, svg } from "gpui-kit";
-import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Switch } from "gpui-base";
+import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Switch, Textarea, TextareaState } from "gpui-base";
 import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { FilesPart } from "./files.js";
@@ -327,6 +327,39 @@ function agyModels(cx) {
   return entry.list;
 }
 
+const noteSlug = slug => typeof slug === "string" && /^[a-z0-9_-]+$/.test(slug);
+async function noteCommand(root, cmd, ...args) {
+  const r = await tool("claudex-dev", [cmd, "--root", root, "--data", settingsDir(), ...args], 12000);
+  if (r.code !== 0) throw new Error(r.stderr?.trim() || "Cannot access dev notes.");
+  return r.stdout.trim();
+}
+
+async function readNotes(directory, root, slug) {
+  if (!noteSlug(slug)) throw new Error("Invalid dev slug.");
+  const text = await readTextFile(`${directory}/${slug}.json`);
+  if (text === null) return [];
+  const box = JSON.parse(text);
+  if (box?.root !== root || box.slug !== slug || box.version !== 1 || !Array.isArray(box.notes)
+      || box.notes.some((n, i) => n?.id !== i + 1 || !validText(n.text)
+        || !["pending", "read", "done", "cancelled"].includes(n.state)))
+    throw new Error("Cannot read dev notes.");
+  return box.notes;
+}
+
+function idleDev(dev, root, previous, now) {
+  const labels = dev.labels, instance = labels?.["claudex.instance"], slug = labels?.["claudex.slug"];
+  if (!localTerminal(dev) || labels?.[ROLE] !== "dev" || labels[PROJECT] !== root || !labels[TASK]
+      || !noteSlug(slug) || !instance || dev.program?.shell || stateOf(dev) !== "idle"
+      || !Number.isSafeInteger(dev.created_ms) || !Number.isSafeInteger(dev.turn)) return null;
+  const target = { address: dev.address, instance, created_ms: dev.created_ms, turn: dev.turn, pid: dev.foreground?.pid };
+  const key = JSON.stringify(target);
+  if (previous?.key === key && now - previous.last <= 1000) {
+    previous.last = now;
+    return previous;
+  }
+  return { key, target, last: now, since: now };
+}
+
 const progressWidth = 46;
 const validDevLimit = n => Number.isSafeInteger(n) && n > 0;
 const slotLabel = (used, limit) => `${used}/${limit} devs`;
@@ -472,6 +505,12 @@ export default class Claudex extends View {
       const space = this.space();
       if (!space) { this.unavailable = localOnly; return; }
       this.spaceId = space.id;
+      if (this.part === "inbox") {
+        this.noteInput = TextareaState.new({ placeholder: "Leave an instruction for this dev…", value: "", rows: 3 });
+        this.refreshNotes(cx);
+        cx.timer.every(2000, cx => this.refreshNotes(cx));
+        return;
+      }
       if (this.part === "board") {
         this.syncBoard(cx, true);
         cx.timer.every(500, cx => this.syncBoard(cx));
@@ -595,6 +634,7 @@ export default class Claudex extends View {
     cx.timer.every(500, (cx) => {
       this.deliverTickets(cx);
       this.watchProject(cx);
+      this.pollInboxes(cx);
     });
     cx.timer.every(1500, (cx) => {
       if (!this.ready || this.building || !this.onScreen()) return;
@@ -1503,6 +1543,129 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const data = live.get(this.spaceId);
     return data && (data.review ??= {});
   }
+  // Observe readiness even while hidden. Read private snapshots without a process per dev per poll.
+  pollInboxes(cx) {
+    const root = this.project;
+    if (!root || !this.ready || this.loadingSettings || this.settingsError || this.needsConsent()
+        || !this.mine() || live.get(this.spaceId) !== this.live) return;
+    if (this.live.inboxes?.root !== root) this.live.inboxes = { root, idle: new Map(), notes: new Map() };
+    const view = this.live.inboxes, now = Date.now(), idle = new Map(), slugs = new Set();
+    for (const dev of this.devs(terminals())) {
+      const slug = dev.labels["claudex.slug"];
+      if (!noteSlug(slug) || dev.labels[PROJECT] !== root) continue;
+      slugs.add(slug);
+      const ready = idleDev(dev, root, view.idle.get(slug), now);
+      if (ready) idle.set(slug, ready);
+    }
+    view.idle = idle;
+    for (const review of this.reviewState()?.cards?.reviews || []) if (noteSlug(review.dev)) slugs.add(review.dev);
+    if (!slugs.size || view.running || now < view.next) return;
+    view.next = now + 2000;
+    view.running = true;
+    cx.spawn(async () => {
+      try {
+        view.dir ||= await noteCommand(root, "inbox", "--path");
+        const rows = await Promise.all([...slugs].map(async slug =>
+          [slug, await readNotes(view.dir, root, slug).catch(() => null)]));
+        if (this.project !== root || this.live.inboxes !== view || !this.mine() || this.loadingSettings
+            || this.settingsError || this.needsConsent()) return;
+        const snapshot = JSON.stringify(rows);
+        if (view.snapshot !== snapshot) {
+          view.snapshot = snapshot;
+          view.notes = new Map(rows);
+          redraw();
+        }
+        await Promise.all(rows.map(async ([slug, notes]) => {
+          const ready = idle.get(slug);
+          if (!ready || now - ready.since < 1500 || view.idle.get(slug) !== ready
+              || !notes?.some(n => n.state === "pending" && !n.reminded && (n.attempts || 0) < 3
+                  && n.at >= ready.target.created_ms)) return;
+          await noteCommand(root, "inbox", slug, "--deliver", ready.key).catch(() => {});
+        }));
+      } catch { view.dir = null; }
+      finally { view.running = false; }
+    });
+  }
+
+  notesButton(t, root, slug, id, label) {
+    const view = live.get(this.spaceId)?.inboxes;
+    const notes = view?.root === root ? view.notes.get(slug) : null;
+    const pending = notes?.filter(n => n.state === "pending").length || 0;
+    const read = notes?.filter(n => n.state === "read").length || 0;
+    const count = pending || read ? `${pending} note${pending === 1 ? "" : "s"} pending / ${read} read`
+      : notes?.length ? `Notes (${notes.length})` : "+ Note";
+    return this.btn(t, `claudex-notes-${id}`, count, "View notes or leave an instruction for the next milestone", cx => {
+      cx.stop_propagation();
+      openOverlay({ mod: MOD, kind: "dialog", width: 580, height: 0.68,
+        props: { part: "inbox", space: this.spaceId, folder: root, slug, label } });
+    }, pending ? t.accent : null).h(19).px(6).text_size(11);
+  }
+
+  refreshNotes(cx, action) {
+    const { folder, slug } = props();
+    if (this.savingNote || (this.loadingNotes && !action)) return;
+    if (action) { this.savingNote = true; this.noteError = null; }
+    this.loadingNotes = true;
+    const revision = this.noteRevision = (this.noteRevision || 0) + 1;
+    cx.spawn(async cx => {
+      try {
+        if (action) {
+          await noteCommand(folder, action[0], slug, ...action.slice(1));
+          if (action[1] === "--" && this.noteInput.value() === action[2]) this.noteInput.set_value("");
+        }
+        this.noteDir ||= await noteCommand(folder, "inbox", "--path");
+        const notes = await readNotes(this.noteDir, folder, slug);
+        if (revision === this.noteRevision) { this.notes = notes; this.loadNoteError = null; }
+      } catch (e) {
+        if (action) this.noteError = e.message;
+        else this.loadNoteError = e.message;
+      } finally {
+        if (revision === this.noteRevision) {
+          this.loadingNotes = this.savingNote = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  renderInbox(t) {
+    const { slug, label, overlay } = props();
+    const list = v_flex().id("cx-notes-list").min_h(0).flex_1().overflow_y_scrollbar();
+    if (!this.notes?.length) list.child(div().py(12).text_color(t.dim)
+      .child(this.notes ? "No notes yet." : "Loading notes…"));
+    for (const note of [...(this.notes || [])].reverse()) {
+      const { id, state } = note, pending = state === "pending";
+      const head = h_flex().items_center().gap(8)
+        .child(div().font_semibold().child(`#${id}`))
+        .child(this.pill(t, state, pending ? t.accent : state === "done" ? t.ansi2 : null))
+        .child(div().flex_1().text_size(11).text_color(t.dim).child(ago(note.at) || ""));
+      if (pending || state === "read") {
+        const action = pending ? "read" : "done";
+        head.child(this.btn(t, `cx-note-${action}-${id}`, `Mark ${action}`, pending
+          ? "Acknowledge for the dev and stop reminders" : "Mark this instruction complete",
+          this.savingNote ? null : cx => this.refreshNotes(cx, ["inbox", "--" + action, String(id)])));
+        head.child(this.btn(t, `cx-note-cancel-${id}`, "Cancel", "Withdraw this instruction",
+          this.savingNote ? null : cx => this.refreshNotes(cx, ["note", "--cancel", String(id)])));
+      }
+      list.child(v_flex().w_full().flex_none().gap(5).py(10).border_b_1().border_color(t.border)
+        .child(head).child(div().text_color(state === "cancelled" ? t.dim : t.foreground).child(note.text)));
+    }
+    const error = this.noteError || this.loadNoteError;
+    return v_flex().size_full().p(16).gap(10).bg(t.chrome).text_color(t.foreground).text_size(13)
+      .child(h_flex().items_center().gap(10)
+        .child(div().font_semibold().text_size(16).child("Dev notes"))
+        .child(div().flex_1().truncate().text_color(t.dim).tooltip(slug).child(label || slug))
+        .child(this.btn(t, "cx-notes-close", "Close", "Close notes", () => closeOverlay(overlay))))
+      .child(div().text_color(t.dim).child("The dev checks at milestones and gets a reminder when idle."))
+      .child(list)
+      .when(Boolean(error), el => el.child(div().text_color(t.ansi1).child(error)))
+      .child(div().h(66).px(8).flex_none().rounded(5).border_1().border_color(t.input).bg(t.background)
+        .cursor_text().child(Textarea.new(this.noteInput).h_full().w_full().text_size(13).text_color(t.foreground)))
+      .child(h_flex().justify_end().child(this.btn(t, "cx-note-add", this.savingNote ? "Saving…" : "Add note",
+        "Queue without interrupting the dev", this.savingNote ? null : cx =>
+          this.refreshNotes(cx, ["note", "--", this.noteInput.value()]), t.accent)));
+  }
+
   pollDevCards(cx) {
     if (this.readingCards || !this.onScreen()) return;
     const state = this.reviewState();
@@ -2627,6 +2790,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(this.lost ? "Claudex: open it from the palette or the New tab menu while a space is shown." : "Opening Claudex…");
     }
     if (this.part === "head") return this.renderHead(t, cx);
+    if (this.part === "inbox") return this.renderInbox(t);
     if (this.part === "board") return this.renderBoard(t);
     if (this.filesFolder && this.filesFolder !== this.panelFolder() && this.sub.tickets?.form) {
       return v_flex().size_full().child(div().p(8).text_size(12).text_color(t.ansi3)
@@ -2792,6 +2956,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(bannerLine().max_w(CARD_W)
           .child(div().flex_none().text_color(t.muted).child(label))
           .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
+          .when(noteSlug(review.dev) && Boolean(this.project), el => el.child(
+            this.notesButton(t, this.project, review.dev, id, label)))
           .child(div().flex_none().text_color(t.ansi3).child("in review")))
         .child(review.kind === "investigation"
           ? TicketsPart.reportActions(t, this, this.folder(), review, cx => this.pollDevCards(cx))
@@ -2954,6 +3120,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const row = bannerLine();
     if (opened) row.child(this.btn(t, "claudex-back", "← Devs", "Back to all devs", () => this.pickDev(null)));
     row.child(div().flex_1().min_w(0).truncate().font_semibold().tooltip(title).child(title));
+    if (noteSlug(dev.labels?.["claudex.slug"]) && dev.labels[PROJECT])
+      row.child(this.notesButton(t, dev.labels[PROJECT], slug, dev.address, title));
     const info = bannerLine()
       .child(h_flex().flex_none().items_center().gap(5).whitespace_nowrap()
         .when(Boolean(engine), el => el.tooltip(this.badgeTip(engine, st?.account, st?.engine_name)))

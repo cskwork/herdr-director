@@ -158,6 +158,7 @@ Scope: <files or folders you may edit>. Everything else is read-only.
 Conventions: read <abs path of AGENTS.md / CLAUDE.md / CONTRIBUTING.md> before starting.
 Context: <links to files, the failing test, the issue text: paths, not summaries>.
 At each milestone, run `claudex-ticket progress <0-100>` from your worktree.
+At each milestone and before reporting, run `claudex-dev inbox --mine` there. Handle open notes within scope, recheck for cancellations and run `claudex-dev inbox --mine --done N` for each one completed.
 Checks: <exact commands that must pass, run from the worktree>.
 Run independent checks concurrently. Use the project's parallel test runner when available.
 Forbidden: <no push, no deploy, no network calls to X, no edits to Y, no new dependencies, ...>.
@@ -189,6 +190,7 @@ Read <absolute paths to conventions and context>. Work read-only by default.
 Allowed experiments are <none, or exact checks and scratch files inside this worktree only>.
 Do not implement, commit, push or deploy. Leave unrelated work untouched.
 At milestones run `claudex-ticket progress <0-100>` from the worktree.
+At each milestone and before reporting, run `claudex-dev inbox --mine` there. Handle only investigation notes within scope, recheck for cancellations and run `claudex-dev inbox --mine --done N` for each one completed.
 Write <absolute run folder>/findings.md with method, evidence, findings, uncertainties,
 recommendation, experiments left behind and open decisions (or explicitly none).
 Write <absolute run folder>/report.json last
@@ -252,6 +254,24 @@ they arrive and review finished work.
   then loop `claudex-dev wait <slug>` until `ask.out` holds the `exit N` line (`wait` returns at once while the dev is
   still idle, before `ask` has sent its brief). Give a long `--timeout` to
   blocking commands, or loop on `wait` (exit 2 = still working).
+
+### Notes for a busy dev
+
+For a correction that can wait until the next milestone, use `claudex-dev note <slug> "Check empty inputs"`
+or `claudex-dev note <slug> --file <path>`. It returns immediately. Include the decision ID when
+relaying an answer. For a blocked prompt or an immediate answer to an idle dev use `reply` (§5).
+Respect §2 and the brief. Notes grant no additional approvals. Never put secrets in them.
+
+Run `claudex-dev inbox <slug> [--json]` to inspect the numbered history without acknowledging it.
+Both you and the user can also open the count or **+ Note** on the dev card. Withdraw a pending
+or read note with `claudex-dev note <slug> --cancel N`. Cancellation cannot undo work already done.
+Use a unique slug for each task. Its private inbox survives terminal restarts.
+
+Keep the tab open for automatic reminders. A reminder asks the idle dev to check the inbox once.
+It can be lost, so before review or cleanup check for pending and read notes. A successful `run`
+leaves the dev open while any remain. Check its screen and turn before following up. If the dev
+has stopped, include outstanding notes in the next authorized round. Review the updated report
+and changes before integrating.
 
 ### Engine review for devs
 
