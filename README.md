@@ -188,6 +188,24 @@ Claudex waits for the lead to be idle and groups updates into one `Claudex: even
 These reminders grant no permissions. Your own ticket actions still arrive separately as
 `Claudex: the user` messages when the Claudex tab is visible.
 
+#### Follow GitHub CI
+
+Open **⋯ → Settings → Lead**, leave **Wake on events** on and select **Follow GitHub CI**.
+Click **Save**. This option starts off for each project. It needs GitHub CLI (`gh`) signed in
+to github.com and a GitHub remote. Without a PR, Claudex uses GitHub `origin` or the only
+GitHub repository in the remotes.
+
+The lead records the full commit SHA after a push. To follow an existing push yourself, open
+the ticket on the Board or in **Tickets**, expand **GitHub CI**, paste the full SHA and optionally
+the PR URL, then save. Keep the ticket in **review** and the Claudex tab open. Claudex checks
+about every two minutes and waits longer after errors. It stops when all checks finish, the
+PR moves to another SHA, the ticket closes or 24 hours pass. Save the new SHA after another push.
+
+**CI pending** includes commits with no checks yet. **CI not followed** means tracking is off,
+has stopped or cannot reach the checks. Click **CI failed** to open the failing check on GitHub.
+The editor links each failure. The lead also gets a reminder to verify the failure and resume
+the authorized work. **Show done** keeps the last result visible after closure.
+
 #### To decide
 
 Click **To decide** in the Claudex bar or on the Board. The count shows open questions across the project,
@@ -280,7 +298,8 @@ The **Plan usage** card at the bottom of the side panel lists every account in u
   so a dev that works through symlinked shared folders can get more prompts than you expect.
 - **One account per engine.** **Multiple account devs** is off by default. Running devs on several accounts can breach
   Anthropic's and OpenAI's terms. Read the warning in **Settings → Devs** before you turn it on.
-- **Privacy.** Claudex sends nothing anywhere. Its only network calls are the update checks against your Claudex
+- **Privacy.** With **Follow GitHub CI** enabled, Claudex uses `gh` to read check runs for the saved
+  commit and verify the optional PR head on GitHub. Other network calls are update checks against your Claudex
   clone's Git remote and, for Antigravity, `agy usage` and `agy models`, which ask Google's servers. It reads
   account emails and usage from your local Claude Code and Codex folders and Antigravity's logs, and never reads
   out tokens.

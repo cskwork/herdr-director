@@ -389,6 +389,7 @@ function eventMessage(events) {
   const hints = new Map([
     ["dev-ended", "dev turn or report"], ["dev-asking", "dev question or approval"],
     ["dev-gone", "dev presence"], ["unblocked", "dependencies"], ["ready", "ready ticket"],
+    ["ci-failed", "ci-failed (see ticket for check and link)"],
   ]);
   if (!Array.isArray(events) || !events.length) return null;
   const checks = new Set();
@@ -932,7 +933,7 @@ export default class Claudex extends View {
       const next = { ...project[name] };
       const fields = name === "dev" ? ["engine"] : ["engine", "model", "effort", "account", "mode"];
       // Integration stays with the project's lead when Swap exchanges the engines.
-      if (name === "lead" && this.part === "settings") fields.push("integration", "watch");
+      if (name === "lead" && this.part === "settings") fields.push("integration", "watch", "follow_ci");
       const devSettings = name === "dev" && this.part === "settings";
       if (devSettings) fields.push("engines", "multi_account", "max_concurrent");
       for (const k of fields) {
@@ -1688,6 +1689,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         decisions = decisionCount(files.tickets);
         cards = await FilesPart.devCards(files, folder);
         if (!files.tickets?.error) TicketsPart.addInvestigations(cards, files.tickets?.open || []);
+        if (!files.tickets?.error) for (const ticket of files.tickets?.open || []) {
+          if (ticket.status !== "review" || !ticket.ci || !/^T-\d+$/.test(ticket.id)) continue;
+          const review = cards.reviews.find(r => r.id === ticket.id);
+          if (review) review.ci = ticket.ci;
+          else cards.reviews.push({ id: ticket.id, title: ticket.title, dev_number: ticket.dev_number, ci: ticket.ci });
+        }
         cards.numbers = Object.create(null);
         // Older terminals have no number label. Reuse the board that already supplies progress.
         if (!files.tickets?.error) for (const { dev, dev_number } of files.tickets?.open || []) {
@@ -1892,6 +1899,17 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       try {
         const batch = await call("scan", "--devs", JSON.stringify(devs), ...(idle ? ["--claim"] : []));
         if (this.notice === warning) { this.notice = null; cx.notify(); }
+        if (batch.ci_due && !this.pollingCI && this.project === root && this.roles().lead.follow_ci === true) {
+          this.pollingCI = true;
+          cx.spawn(async cx => {
+            try {
+              const r = await tool("claudex-watch", ["ci", "--root", root, "--data", settingsDir()], 25000);
+              if (r.code !== 0) throw new Error();
+            } catch {
+              if (this.project === root) { this.notice = warning; cx.notify(); }
+            } finally { this.pollingCI = false; }
+          });
+        }
         token = batch.token;
         if (!token || !idle || this.eventLead() !== idle || this.deliveringTickets) return;
         const message = eventMessage(batch.events);
@@ -2935,7 +2953,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return root.child(card(dev, true));
     }
     const running = new Set(devs.map(devSlug));
-    const reviews = (cards?.reviews || []).filter((item) => item.kind === "investigation" || !running.has(item.dev));
+    const reviews = (cards?.reviews || []).filter((item) => item.kind === "investigation" || item.ci || !running.has(item.dev));
     if (!devs.length && !reviews.length) return root.child(v_flex().p(16).gap(6)
       .child(div().font_semibold().child("No dev running."))
       .child(div().text_color(t.dim).child("Ask the lead (left) to hand work to devs with claudex-dev. They show up here, live.")));
@@ -2961,7 +2979,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           .child(div().flex_none().text_color(t.ansi3).child("in review")))
         .child(review.kind === "investigation"
           ? TicketsPart.reportActions(t, this, this.folder(), review, cx => this.pollDevCards(cx))
-          : div().min_w(0).max_w(CARD_W).truncate().text_color(t.dim).child(branch)));
+          : h_flex().min_w(0).max_w(CARD_W).gap(6).items_center()
+            .when(Boolean(review.ci), el => el.child(TicketsPart.ciBadge(t, review, "dev")))
+            .child(div().min_w(0).truncate().text_color(t.dim).child(branch || ""))));
     }
     return root.child(list);
   }
@@ -3567,7 +3587,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(note("The lead still asks for deletions, migrations, CI, dependencies, secrets and anything it doubts."))
       .child(this.devCheckbox(t, "s-lead-watch", "Wake on events", lead.watch !== false,
         value => { lead.watch = value; }))
-      .child(note("When idle, the lead checks dev updates and ready tickets even if this tab is hidden. Each wake uses your plan."));
+      .child(note("When idle, the lead checks dev updates and ready tickets even if this tab is hidden. Each wake uses your plan."))
+      .child(this.devCheckbox(t, "s-lead-ci", "Follow GitHub CI", lead.follow_ci === true,
+        value => { lead.follow_ci = value; }, lead.watch === false))
+      .child(note(lead.watch === false ? "Enable Wake on events to follow GitHub CI."
+        : "Use signed-in gh to check pushed commits every 2 min for up to 24 h. Failures wake the lead."));
     const row = this.engines.find(e => e.key === this.selectedAgent);
     const devPanel = panel("Devs (driven by the lead)").when(wide, el => el.flex_1())
       .child(note("Devs use these settings at their next start."))

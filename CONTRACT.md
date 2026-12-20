@@ -849,6 +849,37 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
   Board header, reading the private data beside FILE. Before the first delivery `last_woken` is null.
   An unreadable queue or settings file returns `watch: {error: true}` without blocking the Board.
 
+### Follow GitHub CI after review
+
+**Settings → Lead → Follow GitHub CI** saves `projects[<root>].lead.follow_ci` in
+`state.json`. Only literal true enables it. It stays with the project through Swap and requires
+**Wake on events**. Neither setting grants permission to push, merge or run external instructions.
+
+- `claudex-ticket ci ID --revision SHA [--pr URL]` records the full 40-hex pushed commit and
+  optional `https://github.com/OWNER/REPO/pull/N` on an open ticket. The ticket editor can do the
+  same with `set ID --ci-revision SHA [--ci-pr URL]` in the same save as other edits.
+  The `ci` command prints the CI object with a computed `enabled` flag from this Herdr's settings.
+  Repeating the target is idempotent. A replacement discards old evidence. CI alone preserves
+  ticket order, history, status and user notifications.
+- Optional ticket `ci` has `revision`, `pr` (URL or null), UTC `started_at`, `checked_at` (UTC or null),
+  `state` (`not_followed`, `pending`, `failed`, `passed`), `final` (boolean) and
+  `failures` (current failing runs as `{id, name, link}`). A failure can precede the last result.
+  Closing stops follow-up and keeps the last evidence on the done card.
+- While enabled, the main tab runs `claudex-watch ci --root ROOT --data DIR` separately from
+  local scans when `scan` returns `ci_due: true`. The private event file's `watch.ci` maps each SHA and optional PR to
+  `{next_at, delay}` in Unix seconds and seconds respectively. Reserve one due target under
+  lock, share one lookup among matching tickets and release locks before running Git or gh.
+  Poll at most every two minutes per target, backing off on errors up to 30 minutes.
+  Only read github.com check runs with authenticated gh. A PR must match a GitHub remote
+  and still point at this SHA. Without a PR, prefer GitHub origin, otherwise require one
+  unambiguous GitHub repository. Empty results stay pending. Stop on all checks final,
+  a moved PR head, closure or 24 hours from registration. Respect pauses and parked tickets.
+- Recheck settings, target and open state under lock before publishing. Each newly failing
+  run queues a private `ci-failed` event with `sha`, `pr`, `name`, `link` and the run ID as
+  `instance`. Drop obsolete failures before claiming. The lead receives a fixed hint with
+  ticket ID only and reads evidence with `claudex-ticket show ID`. No external text enters
+  terminal input.
+
 ## Status: `claudex-status` (read by the mod's headers)
 
 The main copy holds status batches, account profiles and the displayed dev in memory per space.

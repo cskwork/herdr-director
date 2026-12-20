@@ -127,6 +127,10 @@ export function saveArgs(root, id, changes, queue) {
   if (!id) return ["add", ...by, `--status=${changes.status ?? "todo"}`, `--detail=${changes.detail ?? ""}`,
     "--assignee", changes.assignee, "--queue", queue, "--", changes.title];
   const args = ["set", id, ...by];
+  if (changes.ci) {
+    args.push(`--ci-revision=${changes.ci.revision}`);
+    if (changes.ci.pr) args.push(`--ci-pr=${changes.ci.pr}`);
+  }
   for (const field of ["title", "detail", "status", "assignee"])
     if (changes[field] != null) args.push(`--${field}=${changes[field]}`);
   if (changes.priority === "now") args.push("--priority", "now");
@@ -295,6 +299,29 @@ export function dispatching(ticket, live) {
 const investigationReview = ticket => ticket?.kind === "investigation" && ticket.status === "review";
 
 export class TicketsPart {
+  static ciBadge(t, ticket, location) {
+    const ci = ticket.ci, failed = ci.state === "failed", passed = ci.state === "passed";
+    const label = failed ? "CI failed" : passed ? "CI passed" : ci.state === "pending" ? "CI pending" : "CI not followed";
+    const checks = Array.isArray(ci.failures) ? ci.failures : [];
+    const link = failed ? checks[0]?.link : ci.pr;
+    const tip = [ci.revision, ci.pr, ci.checked_at && "Checked " + age(ci.checked_at),
+      ...checks.map(r => [r?.name, r?.link].join(" · ")),
+      label === "CI not followed" && "Check Settings → Lead → Follow GitHub CI, GitHub remote and gh sign-in."];
+    const badge = pill(label, failed ? t.ansi1 : passed ? t.ansi2 : t.dim)
+      .id(`cxt-${ticket.id}-ci-${location}`).tooltip(tip.filter(Boolean).join("\n"));
+    return TicketsPart.ciLink(t, badge, link);
+  }
+
+  static ciLink(t, el, link) {
+    // Ticket contents can arrive with a checkout. Only open GitHub links, on explicit click.
+    if (typeof link === "string" && /^https:\/\/github\.com\/[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./?=&:#-]+$/.test(link))
+      el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => {
+        cx.stop_propagation();
+        cx.spawn(() => exec("python3", ["-I", "-m", "webbrowser", "-t", link], { timeout: 5000 }));
+      });
+    return el;
+  }
+
   // A report survives worktree cleanup and remains reviewable while its dev waits for another brief.
   static addInvestigations(cards, tickets) {
     const reports = tickets.filter(item => investigationReview(item) && /^T-\d+$/.test(item.id));
@@ -423,10 +450,13 @@ export class TicketsPart {
       detail: TextareaState.new({ placeholder: "Detail", value: ticket?.detail ?? "", rows: 3 }),
       estimate: InputState.new({ placeholder: "Optional", value: String(ticket?.estimate_min ?? "") }),
       dependsOn: InputState.new({ placeholder: "e.g. T-4, T-7", value: ticket?.depends_on?.join(", ") ?? "" }),
+      ciOpen: Boolean(ticket?.ci),
+      revision: ticket ? InputState.new({ placeholder: "Full pushed commit SHA", value: ticket.ci?.revision ?? "" }) : null,
+      pr: ticket ? InputState.new({ placeholder: "GitHub PR URL (optional)", value: ticket.ci?.pr ?? "" }) : null,
       comment: ticket ? TextareaState.new({ placeholder: "Comment", value: "", rows: 2 }) : null,
     };
     form.estimate.set_step(1);
-    for (const input of [form.title, form.detail, form.estimate, form.dependsOn, form.comment])
+    for (const input of [form.title, form.detail, form.estimate, form.dependsOn, form.comment, form.revision, form.pr])
       input?.on("change", (_e, cx) => { form.confirmClose = false; cx.notify(); });
     form.title.on("submit", (_e, cx) => this.submit(cx));
     form.title.focus();
@@ -438,6 +468,8 @@ export class TicketsPart {
     this.form?.detail.blur();
     this.form?.estimate.blur();
     this.form?.dependsOn.blur();
+    this.form?.revision?.blur();
+    this.form?.pr?.blur();
     this.form?.comment?.blur();
   }
 
@@ -448,6 +480,8 @@ export class TicketsPart {
     this.form.detail.release();
     this.form.estimate.release();
     this.form.dependsOn.release();
+    this.form.revision?.release();
+    this.form.pr?.release();
     this.form.comment?.release();
     this.form.trigger.release();
     this.form.menu.release();
@@ -482,6 +516,9 @@ export class TicketsPart {
     if (dependsOn !== (ticket?.depends_on?.join(", ") ?? "")) changes.depends_on = dependsOn;
     if (comment) changes.comment = comment;
     if (!ticket) return this.save(null, { ...changes, title, detail, assignee, status }, cx);
+    const revision = this.form.revision.value().trim(), pr = this.form.pr.value().trim();
+    if (revision !== (ticket.ci?.revision ?? "") || pr !== (ticket.ci?.pr ?? ""))
+      changes.ci = { revision, pr };
     if (assignee !== ticket.assignee) changes.assignee = assignee;
     if (title !== ticket.title) changes.title = title.trim();
     if (detail !== (ticket.detail ?? "")) changes.detail = detail;
@@ -815,6 +852,28 @@ export class TicketsPart {
       })
       .when(!id && required, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi3)
         .child("Detail is required and will also be posted as the reason.")))
+      .when(Boolean(id && (current.ci || (!closed(current.status) && form.kind === "change"))), el => {
+        const editable = !closed(current.status);
+        el.child(h_flex().items_center().gap(6).flex_none()
+          .when(editable, row => row.child(seg(t, "cxt-ci-toggle", "GitHub CI " + (form.ciOpen ? "▾" : "▸"),
+            form.ciOpen, "Set the pushed revision and optional pull request", cx => {
+              form.ciOpen = !form.ciOpen; cx.notify();
+            })))
+          .when(Boolean(current.ci), row => row.child(TicketsPart.ciBadge(t, current, "editor")))
+          .when(Boolean(current.ci?.checked_at), row => row.child(div().text_size(11).text_color(t.dim)
+            .child(age(current.ci.checked_at)))));
+        if (Array.isArray(current.ci?.failures)) for (const run of current.ci.failures) {
+          if (typeof run?.name !== "string" || typeof run.link !== "string") continue;
+          el.child(TicketsPart.ciLink(t, div().id(`cxt-${id}-check-${run.id}`).flex_none().min_w(0).truncate()
+            .tooltip(run.link).text_size(11.5).text_color(t.ansi1).child(`↗ ${run.name}`), run.link));
+        }
+        if (editable && form.ciOpen) el
+          .child(field("revision", form.revision, Input.new(form.revision), 24))
+          .child(field("pr", form.pr, Input.new(form.pr), 24))
+          .when(!current.ci || current.ci.state === "not_followed", row => row.child(div()
+            .text_size(11).text_color(t.dim).child("Check Follow GitHub CI in Settings → Lead.")));
+        return el;
+      })
       .child(field("detail", form.detail, Textarea.new(form.detail), 58))
       .child(h_flex().flex_none().items_center().gap(6)
         .child(div().text_size(11).text_color(t.dim).child("Estimate (min)"))
@@ -913,6 +972,7 @@ export class TicketsPart {
       .when(Boolean(paused_at), (el) => el.child(div().text_color(t.ansi3).tooltip("Paused").child("Ⅱ")));
     const details = narrow ? h_flex().items_center().flex_wrap().gap(5) : row;
     details
+      .when(Boolean(ticket.ci), el => el.child(TicketsPart.ciBadge(t, ticket, "row")))
       .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)))
       .when(Boolean(badge), (el) => el.child(badge));
     const percent = () => div().flex_none().text_size(11).text_color(t.accent)
@@ -984,6 +1044,7 @@ export class TicketsPart {
           .when(Boolean(ticket.paused_at), (row) => row.child(pill("PAUSED", t.ansi3)))
           .when(Boolean(ticket.waiting_on?.length), (row) => row.child(this.waitingBadge(t, ticket)))
           .when(Boolean(badge), (row) => row.child(badge))));
+    if (ticket.ci) card.child(h_flex().child(TicketsPart.ciBadge(t, ticket, "card")));
     if (ticket.kind === "investigation") card.child(h_flex().child(pill("Investigation", t.ansi5)));
     if (investigationReview(ticket) && !this.form && !this.saving)
       card.child(TicketsPart.reportActions(t, this, this.root, ticket, cx => this.refresh(cx)));

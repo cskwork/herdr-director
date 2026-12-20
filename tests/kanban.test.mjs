@@ -1206,3 +1206,37 @@ test("Board names pending wake-ups and shows the age of the last delivery", () =
   assert.equal(watchLabel({ enabled: true, pending: 2, last_woken: Date.now() / 1000 - 125 }),
     "2 pending events · lead woken 2 min ago");
 });
+
+test("CI targets save atomically with edits and GitHub failures stay linked in review and done", async () => {
+  const h = host(), revision = "a".repeat(40), pr = "https://github.com/acme/shop/pull/42";
+  const link = "https://github.com/acme/shop/actions/runs/312";
+  const ci = { revision, pr, state: "failed", checked_at: today, failures: [
+    { id: 8, name: "Unit tests", link }, { id: 9, name: "Other", link: "file:///tmp/evil" },
+  ] };
+  h.items = [ticket(1, "review"), ticket(2, "done", { ci })];
+  await h.open("board");
+  await h.click("card-T-1");
+  await h.click("ci-toggle");
+  h.part.form.revision.set_value(revision);
+  h.part.form.pr.set_value(pr);
+  h.part.form.title.set_value("Updated");
+  h.items[0] = ticket(1, "review", { ci });
+  await h.click("save");
+  assert.ok(h.commands[1].includes("--ci-revision=" + revision));
+  assert.ok(h.commands[1].includes("--ci-pr=" + pr));
+  assert.ok(h.commands[1].includes("--title=Updated"));
+  await h.click("done");
+  assert.equal(h.styles.filter(([label, color]) => label === "CI failed" && color === "red").length, 2);
+  assert.ok(h.tips.some(t => t.includes("Unit tests") && t.includes(link)));
+  await h.click("T-2-ci-card");
+  assert.equal(h.commands.at(-1).at(-1), link);
+  assert.equal(h.part.form, null);
+  await h.click("card-T-1");
+  assert.ok(h.labels.includes("↗ Unit tests"));
+  assert.ok(!h.clicks.has("cxt-T-1-check-9"));
+  await h.click("T-1-check-8");
+  assert.equal(h.commands.at(-1).at(-1), link);
+  await h.click("cancel");
+  await h.open("panel");
+  assert.ok(h.labels.includes("CI failed"));
+});

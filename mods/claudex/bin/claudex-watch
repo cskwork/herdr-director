@@ -9,15 +9,17 @@ import re
 import runpy
 import secrets
 import stat
+import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 # The installed tools are extensionless siblings. Share the ticket parser, safe directory I/O and lock protocol.
 ticket = SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
 GRACE = 120
-KINDS = {"dev-ended", "dev-asking", "dev-gone", "unblocked", "ready"}
+KINDS = {"ci-failed", "dev-ended", "dev-asking", "dev-gone", "unblocked", "ready"}
 
 
 def report_stamp(meta, slug):
@@ -103,7 +105,7 @@ def observe_tickets(data, now, meta, tickets):
     live = {dev["slug"]: instance for instance, dev in watch["devs"].items()}
     # A CLI observation can be the only trace of a dev launched and removed between scans.
     recent = {(e["id"], e.get("slug")): e["instance"] for e in data["events"]
-              if e["kind"] in KINDS and e["instance"]}
+              if e["kind"] in KINDS and e["kind"] != "ci-failed" and e["instance"]}
     for item in tickets:
         if not active(item):
             continue
@@ -145,6 +147,10 @@ def observe_tickets(data, now, meta, tickets):
         current = watch["tickets"].get(id_)
         if id_ and not current:
             return False
+        if kind == "ci-failed":
+            ci = index.by_id[id_].get("ci")
+            return (isinstance(ci, dict) and ci.get("revision") == event["sha"] and ci.get("pr") == event["pr"]
+                    and any(str(run["id"]) == instance for run in ci.get("failures", [])))
         if kind == "ready":
             return current.get("ready")
         if kind == "unblocked":
@@ -174,15 +180,17 @@ def scan(data, now, snapshot, full):
         observe_devs(data, now, meta, store["tickets"], devs, full)
         if full:
             observe_tickets(data, now, meta, store["tickets"])
+        return store["tickets"]
     finally:
         if meta:
             meta.close()
 
 
-def reserve(data, now):
+def reserve(data, now, follow_ci):
     if data.get("claim", {}).get("until", 0) > now:
         return {}
-    events = [e for e in data["events"] if e["kind"] in KINDS][:64]
+    events = [e for e in data["events"] if e["kind"] in KINDS
+              and (follow_ci or e["kind"] != "ci-failed")][:64]
     if not events:
         return {}
     token = secrets.token_hex(16)
@@ -202,10 +210,8 @@ def finish(data, now, token, delivered):
         data["last_woken"] = now
 
 
-def update(args):
-    root = str(args.root.resolve(strict=True))
-    if args.cmd in ("scan", "observe") and not ticket.watch_enabled(args.data, root):
-        return {"enabled": False}
+@contextmanager
+def project_events(args, root):
     path = ticket.event_path(args.data, root)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.parent.is_symlink():
@@ -218,23 +224,171 @@ def update(args):
         }
         if data.get("version") != 1 or data.get("root") != root or not isinstance(data.get("events"), list):
             raise ValueError("invalid project event queue")
+
+        def save():
+            nonlocal text
+            saved = ticket.dump(data)
+            if saved != text:
+                queue.dir.write(path.name, saved)
+                text = saved
+
+        yield data, save
+        save()
+
+
+def due_ci(data, items, now):
+    """Choose one target per tick, oldest due first. Tabs share the private schedule."""
+    groups = {}
+    for item in items:
+        ci = item.get("ci")
+        if not active(item) or not isinstance(ci, dict) or ci.get("final"):
+            continue
+        sha, pr = ci.get("revision"), ci.get("pr")
+        if (not isinstance(sha, str) or not ticket.CI_SHA.fullmatch(sha)
+                or (pr is not None and (not isinstance(pr, str) or not ticket.CI_PR.fullmatch(pr)))
+                or not isinstance(ci.get("started_at"), str) or not isinstance(ci.get("failures"), list)
+                or not all(isinstance(r, dict) and type(r.get("id")) is int for r in ci["failures"])):
+            continue
+        key = sha + " " + (pr or "")
+        groups.setdefault(key, {})[item["id"]] = ci
+    schedule = data["watch"].setdefault("ci", {})
+    for key in list(schedule):
+        if key not in groups and schedule[key]["next_at"] <= now:
+            del schedule[key]
+    if groups:
+        key = min(groups, key=lambda k: schedule.get(k, {}).get("next_at", 0))
+        if schedule.get(key, {}).get("next_at", 0) <= now:
+            return key, groups[key]
+
+
+def github_repository(remotes, pull):
+    """Derive the API repository only from local Git remotes, never from a supplied URL."""
+    repos = {}
+    for line in remotes.splitlines():
+        match = re.fullmatch(r"(\S+)\s+(?:https://|ssh://git@|git@)github\.com[/:]"
+                             r"([\w-]+/[\w.-]+?)(?:\.git)?/?\s+\(fetch\)", line, re.ASCII | re.IGNORECASE)
+        if match and match[2].split("/")[1] not in (".", ".."):
+            repos[match[1]] = match[2]
+    if pull:
+        return next((repo for repo in repos.values() if repo.lower() == pull[1].lower()), None)
+    if "origin" in repos:
+        return repos["origin"]
+    if len(set(repos.values())) == 1:
+        return next(iter(repos.values()))
+
+
+def github_checks(root, sha, pr):
+    def read(*args):
+        return subprocess.run(args, cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=5, check=True,
+                              env=dict(os.environ, LC_ALL="C", GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
+                                       GH_HOST="github.com")).stdout.strip()
+
+    pull = ticket.CI_PR.fullmatch(pr) if pr else None
+    repo = github_repository(read("git", "remote", "-v"), pull)
+    if not repo:
+        raise ValueError("No matching GitHub remote")
+    read("gh", "auth", "status", "--hostname", "github.com")
+    pages = json.loads(read("gh", "api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+                            "--paginate", "--slurp"))
+    if pull:
+        head = json.loads(read("gh", "api", f"repos/{repo}/pulls/{pull[2]}"))["head"]["sha"]
+        if head != sha:
+            return dict(state="not_followed", final=True, failures=[])
+    if isinstance(pages, dict):
+        pages = [pages]
+    runs = [r for page in pages for r in page["check_runs"] if r.get("head_sha", sha) == sha]
+    final = bool(runs) and all(r["status"] == "completed" for r in runs)
+    failures = {}
+    base = f"https://github.com/{repo}/"
+    for run in runs:
+        if run["status"] != "completed" or run["conclusion"] in ("success", "neutral", "skipped"):
+            continue
+        run_id = int(run["id"])
+        link = run.get("html_url") or ""
+        if not link.startswith(base) or not re.fullmatch(r"[a-zA-Z0-9_./?=&:#-]+", link):
+            link = f"{base}commit/{sha}/checks?check_run_id={run_id}"
+        name = "".join(c if c.isprintable() else " " for c in str(run["name"]))[:160].strip()
+        failures[run_id] = dict(id=run_id, name=name, link=link)
+    return dict(state="failed" if failures else "passed" if final else "pending",
+                final=final, failures=list(failures.values()))
+
+
+def poll_ci(args, root):
+    if not ticket.ci_enabled(args.data, root):
+        return {"enabled": False}
+    with project_events(args, root) as (data, _):
+        meta = ticket.Folder.metadata(Path(root), create=False)
+        if not meta:
+            return {}
+        try:
+            path = str(Path(root) / ".claudex/tickets.json")
+            store = ticket.parse_tickets(meta.read("tickets.json"), path)
+            ticket.check_ids(store, path)
+        finally:
+            meta.close()
+        now = int(time.time())
+        due = due_ci(data, store["tickets"], now)
+        if not due:
+            return {}
+        key, snapshots = due
+        schedule = data["watch"]["ci"]
+        delay = schedule.get(key, {}).get("delay", 120)
+        schedule[key] = dict(next_at=now + 120, delay=120)
+
+    # No event or ticket lock during network I/O. A crash still leaves a two-minute reservation.
+    result = {}
+    if any(not ticket.ci_expired(ci) for ci in snapshots.values()):
+        ci = next(iter(snapshots.values()))
+        try:
+            result = github_checks(root, ci["revision"], ci["pr"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+            # Keep previous evidence until a successful read supersedes it.
+            result = dict(state="not_followed")
+
+    with project_events(args, root) as (data, save):
+        if not ticket.ci_enabled(args.data, root):
+            return {"enabled": False}
+        if result.get("state") == "not_followed":
+            delay = min(1800, delay * 2)
+            data["watch"]["ci"][key] = dict(next_at=now + delay, delay=delay)
+
+        def failed(item, run):
+            ci = item["ci"]
+            enqueue(data, int(time.time()), "ci-failed", item["id"], str(run["id"]),
+                    sha=ci["revision"], pr=ci["pr"], name=run["name"], link=run["link"])
+
+        ticket.write_ci_results(root, snapshots, result, failed, save)
+        return {"pending": len(data["events"])}
+
+
+def update(args):
+    root = str(args.root.resolve(strict=True))
+    if args.cmd == "ci":
+        return poll_ci(args, root)
+    if args.cmd in ("scan", "observe"):
+        settings = ticket.watch_settings(args.data, root)
+        if settings.get("watch", True) is not True:
+            return {"enabled": False}
+    with project_events(args, root) as (data, _):
         now = int(time.time())
         result = {}
         if args.cmd in ("scan", "observe"):
-            scan(data, now, json.loads(args.devs), args.cmd == "scan")
-            if args.claim and args.cmd == "scan":
-                result = reserve(data, now)
+            full = args.cmd == "scan"
+            items = scan(data, now, json.loads(args.devs), full)
+            follow_ci = full and settings.get("follow_ci") is True
+            if args.claim and full:
+                result = reserve(data, now, follow_ci)
+            if follow_ci and due_ci(data, items, now):
+                result["ci_due"] = True
         else:
             finish(data, now, args.token, args.cmd == "ack")
-        saved = ticket.dump(data)
-        if saved != text:
-            queue.dir.write(path.name, saved)
         return dict(result, pending=len(data["events"]), last_woken=data["last_woken"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cmd", choices=("scan", "observe", "ack", "release"))
+    parser.add_argument("cmd", choices=("scan", "observe", "ack", "release", "ci"))
     parser.add_argument("--root", required=True, type=Path, help="main checkout")
     parser.add_argument("--data", required=True, type=Path, help="private Claudex data directory")
     parser.add_argument("--devs", help="JSON snapshot of devs")

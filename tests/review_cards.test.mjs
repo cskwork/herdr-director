@@ -455,3 +455,18 @@ test("inbox poll requires continuous idle on one local launch and turn, independ
   assert.ok(!JSON.stringify(sends()).includes("do not paste"));
   assert.equal(h.commands.filter(cmd => cmd.includes("--path")).length, 1);
 });
+
+test("CI stays visible on review cards after worktree cleanup and links directly to the check", async () => {
+  const h = host(), link = "https://github.com/acme/shop/actions/runs/7";
+  h.git = main;
+  h.tickets[0].ci = { state: "failed", revision: "a".repeat(40), failures: [{ name: "Unit tests", link }] };
+  await h.tick(2000);
+  assert.ok(h.render().includes("CI failed"));
+  h.click("cxt-T-1-ci-dev");
+  await h.drain();
+  assert.equal(h.commands.at(-1).at(-1), link);
+  h.tickets[0].ci = { state: "not_followed", revision: "b".repeat(40) };
+  await h.tick(2000);
+  assert.ok(h.render().includes("CI not followed"));
+  assert.ok(!h.tips.some(tip => tip.includes(link)));
+});

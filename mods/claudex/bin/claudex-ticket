@@ -442,6 +442,8 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
         ticket[field] = value
         changes.append(field)
     status_to = ticket.get("status") if "status" in changes else None
+    if status_to in CLOSED and isinstance(ticket.get("ci"), dict):
+        stop_ci(ticket["ci"])
     pause_changed = paused is not None and (paused == "yes") != bool(ticket.get("paused_at"))
     if pause_changed:
         value = stamp if paused == "yes" else None
@@ -525,6 +527,12 @@ def show(ticket: dict, index: TicketIndex) -> None:
     for field in ("created_by", "priority", "paused_at", "notified_at", "investigation_report"):
         if ticket.get(field) is not None:
             print(f"{field}: {ticket[field]}")
+    ci = ticket.get("ci")
+    if isinstance(ci, dict):
+        print(f'CI {ci.get("state")} · {ci.get("revision")} · {ci.get("pr") or "no PR"}'
+              f' · checked {ci.get("checked_at") or "never"} · {"final" if ci.get("final") else "open"}')
+        for run in ci.get("failures", []):
+            print(f'  {run["name"]}  {run["link"]}')
     for entry in ticket["history"]:
         print(f'{entry["at"]}  {entry["by"]}  {entry["field"]}: {entry["from"]} → {entry["to"]}')
     for d in decisions(list(index.by_id.values())):
@@ -767,6 +775,83 @@ def progress(meta: Folder, data: dict, args: argparse.Namespace) -> int:
     return 0
 
 
+CI_PR = re.compile(r"https://github\.com/([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+)/pull/([1-9][0-9]*)")
+CI_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def local_ci_enabled(root: str, queue: Path | None = None) -> bool:
+    home = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "herdr-app"))
+    try:
+        return ci_enabled(queue.parent if queue else home / "data/claudex", root)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def set_ci(item: dict, revision: str, pr: str | None, enabled: bool) -> bool:
+    if item["status"] in CLOSED:
+        raise Refused("Reopen the ticket before setting a CI revision")
+    revision = revision.lower()
+    if not CI_SHA.fullmatch(revision):
+        raise ValueError("Enter the full 40-character commit SHA")
+    if pr is not None and not CI_PR.fullmatch(pr):
+        raise ValueError("Enter a GitHub pull request URL such as https://github.com/owner/repo/pull/42")
+    old = item.get("ci")
+    if isinstance(old, dict) and (old.get("revision"), old.get("pr")) == (revision, pr):
+        return False
+    item["ci"] = dict(revision=revision, pr=pr, started_at=now(), checked_at=None,
+                      state="pending" if enabled else "not_followed", final=False, failures=[])
+    return True
+
+
+def ci_expired(ci: dict) -> bool:
+    try:
+        start = datetime.strptime(ci["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return not 0 <= (datetime.now(timezone.utc) - start).total_seconds() < 86400
+    except (ValueError, TypeError, KeyError):
+        return True
+
+
+def stop_ci(ci: dict) -> None:
+    ci["final"] = True
+    if ci.get("state") == "pending":
+        ci["state"] = "not_followed"
+
+
+def write_ci_results(root: str, snapshots: dict, result: dict, on_failure, save_events) -> None:
+    """Watcher callback. Re-read under the ticket writer lock after remote I/O."""
+    meta = Folder.metadata(Path(root), create=False)
+    if not meta:
+        return
+    try:
+        meta.lock()
+        path = f"{root}/.claudex/tickets.json"
+        data = parse_tickets(meta.read("tickets.json"), path)
+        check_ids(data, path)
+        changed = False
+        for item in data["tickets"]:
+            ci = item.get("ci")
+            if (not ci or snapshots.get(item["id"]) != ci or item.get("paused_at")
+                    or item["status"] not in ("review", "doing", "todo")):
+                continue
+            if ci_expired(ci):
+                stop_ci(ci)
+            else:
+                previous = {run["id"] for run in ci["failures"]}
+                if result.get("state") != "not_followed" or result.get("final") or not ci["failures"]:
+                    ci.update(result)
+                ci["checked_at"] = now()
+                for run in ci["failures"]:
+                    if run["id"] not in previous:
+                        on_failure(item, run)
+            changed = True
+        if changed:
+            # Persist hints first. A failed ticket write leaves them unclaimable until a fresh scan.
+            save_events()
+            meta.write("tickets.json", dump(data))
+    finally:
+        meta.close()
+
+
 def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     """One locked read-modify-write of tickets.json."""
     where = f"{root}/.claudex/tickets.json"
@@ -799,6 +884,12 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     if ticket is None:
         log.error("unknown ticket: %s", args.id)
         return 3
+    if args.cmd == "ci":
+        enabled = local_ci_enabled(root)
+        if set_ci(ticket, args.revision, args.pr, enabled):
+            meta.write("tickets.json", dump(data))
+        print(json.dumps(dict(ticket["ci"], enabled=enabled)))
+        return 0
     if args.cmd == "implement":
         approve_implementation(meta, root, data, ticket, args.confirm)
         changed, event, _ = update_ticket(ticket, args)
@@ -840,6 +931,11 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     if args.cmd == "set" and args.depends_on is not None:
         args.depends_on = dependencies(data["tickets"], args.id, args.depends_on)
     changed, event, line = update_ticket(ticket, args)
+    if args.cmd == "set":
+        if args.ci_revision is not None:
+            changed |= set_ci(ticket, args.ci_revision, args.ci_pr, local_ci_enabled(root, args.queue))
+        elif args.ci_pr is not None:
+            raise ValueError("--ci-pr requires --ci-revision")
     if changed:
         meta.write("tickets.json", dump(data))
     if event and queue:
@@ -897,13 +993,22 @@ def event_path(directory: Path, root: str) -> Path:
     return directory / "events" / (hashlib.sha256(root.encode()).hexdigest() + ".json")
 
 
-def watch_enabled(directory: Path, root: str) -> bool:
+def watch_settings(directory: Path, root: str) -> dict:
     try:
         projects = json.loads((directory / "state.json").read_text(encoding="utf-8")).get("projects", {})
     except FileNotFoundError:
-        return True
+        return {}
     key = root if root in projects else next((k for k in projects if os.path.expanduser(k).rstrip("/") == root), root)
-    return projects.get(key, {}).get("lead", {}).get("watch", True) is True
+    return projects.get(key, {}).get("lead", {})
+
+
+def watch_enabled(directory: Path, root: str) -> bool:
+    return watch_settings(directory, root).get("watch", True) is True
+
+
+def ci_enabled(directory: Path, root: str) -> bool:
+    lead = watch_settings(directory, root)
+    return lead.get("watch", True) is True and lead.get("follow_ci") is True
 
 
 def watch_status(directory: Path, root: str) -> dict:
@@ -937,12 +1042,18 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     tickets = []
     index = TicketIndex(data["tickets"], now())
     omitted = {}
+    following = None
     for ticket in data["tickets"]:
         if ticket["id"] in dropped:
             continue
         item = {k: v for k, v in ticket.items() if k != "history"}
         item.setdefault("kind", "change")
         item.update(index.computed(ticket))
+        if isinstance(item.get("ci"), dict) and item["ci"].get("state") == "pending":
+            if following is None:
+                following = local_ci_enabled(root, args.queue)
+            if not following:
+                item["ci"] = dict(item["ci"], state="not_followed")
         if "decisions" in item:
             item["decisions"] = [current_decision(d) for d in item["decisions"]]
         for dep in ticket.get("depends_on", []):
@@ -1148,14 +1259,17 @@ def parser() -> argparse.ArgumentParser:
                 p.add_argument("--text")
                 p.add_argument("--defer-until", metavar="YYYY-MM-DD")
     for cmd in ("add", "list", "show", "set", "done", "comment", "progress", "stats",
-                "learned", "board", "next", "enqueue", "ack", "_dev-number", "report", "implement"):
+                "learned", "board", "next", "enqueue", "ack", "_dev-number", "report", "implement", "ci"):
         p = sub.add_parser(cmd)
         p.add_argument("--root", type=Path, default=argparse.SUPPRESS, metavar="DIR")
         if cmd == "_dev-number":
             p.add_argument("--dev", required=True)
             p.add_argument("number", type=dev_number)
-        if cmd in ("show", "set", "done", "comment", "enqueue", "ack", "report", "implement"):
+        if cmd in ("show", "set", "done", "comment", "enqueue", "ack", "report", "implement", "ci"):
             p.add_argument("id", metavar="ID")
+        if cmd == "ci":
+            p.add_argument("--revision", required=True, metavar="SHA")
+            p.add_argument("--pr", metavar="URL")
         if cmd == "implement":
             p.add_argument("--confirm", required=True, help="token from report ID after explicit user approval")
             p.set_defaults(by="user", kind="change", status="todo", comment=None, json=True)
@@ -1177,6 +1291,8 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("pct", type=int, metavar="PCT")
             p.add_argument("--ticket", dest="id", metavar="ID", help="otherwise use doing tickets on claudex/<slug>")
         if cmd == "set":
+            p.add_argument("--ci-revision", metavar="SHA")
+            p.add_argument("--ci-pr", metavar="URL")
             p.add_argument("--priority", choices=("now", "none"),
                            help="with --by user, now also moves a backlog or blocked ticket to todo")
             p.add_argument("--paused", choices=("yes", "no"))
@@ -1245,7 +1361,7 @@ def main(argv: list[str]) -> int:
             return 0
         if args.cmd == "decide" and args.action == "list":
             return read_command(meta, root, args)
-        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack", "_dev-number", "decide", "implement"):
+        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack", "_dev-number", "decide", "implement", "ci"):
             if meta is None:  # nothing to change: every ticket is unknown
                 if args.cmd == "_dev-number":
                     return 0
