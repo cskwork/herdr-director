@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.23] - 2026-12-20
+
+- Add Full auto integration with reviewable lead decisions and flagged changes (4001129)
+
 ## [0.1.22] - 2026-12-20
 
 - Keep UI sandbox sockets below the macOS path limit (22df35a)
