@@ -48,10 +48,38 @@ lib="$here/scripts/ui-sandbox-lib"
 sb="${CLAUDEX_UI_SANDBOX:-/tmp/claudex-ui-sandbox}"
 mkdir -p "$(dirname "$sb")"
 sb="$(cd "$(dirname "$sb")" && pwd -P)/$(basename "$sb")"
-session=cxui-sandbox # herdr-core session: its own server, socket and state under the sandbox's own HOME
-home="$sb/home" project="$sb/acme-shop" userhome="$sb/userhome"
-corestate="$userhome/.local/state/herdr-core/$session"
+session=cxui-sandbox
+project="$sb/acme-shop" userhome="$sb/userhome"
 die() { echo "scripts/ui-sandbox: $*" >&2; exit 1; }
+
+# With XDG_RUNTIME_DIR, herdr-core puts sockets here instead of under HOME/.local/state.
+# Herdr's window has its own herdr-app.sock under HERDR_APP_HOME.
+# Keep the files in the sandbox and give each sandbox a short, stable alias.
+short="$(python3 - "$sb" "${1:-}" <<'PY'
+import hashlib, os, sys
+sb, command = sys.argv[1:]
+path = "/tmp/cx-" + hashlib.sha256(os.fsencode(sb)).hexdigest()[:16]
+if os.path.lexists(path):
+    if not (os.path.islink(path) and os.lstat(path).st_uid == os.getuid() and os.readlink(path) == sb
+            and os.path.isdir(sb) and not os.path.islink(sb) and os.stat(sb).st_uid == os.getuid()):
+        sys.exit(f"scripts/ui-sandbox: refusing to use {path}: it does not belong to this sandbox")
+elif command == "stop":
+    if os.path.exists(sb):
+        sys.exit(f"scripts/ui-sandbox: refusing to remove {sb} without its sandbox link {path}")
+elif command not in ("start", "env", "help", "-h", "--help", ""):
+    sys.exit("scripts/ui-sandbox: not started")
+print(path)
+PY
+)"
+home="$short/home" runtime="$short/run"
+socket="$runtime/herdr-core/$session.sock"
+check_socket() {
+  # Terminal holders add .holder.<8 hex digits>. macOS counts bytes, not characters.
+  local LC_ALL=C
+  (( ${#1} <= 103 )) || die "socket path exceeds the macOS limit of 103 bytes: $1"
+}
+check_socket "${socket%.sock}.holder.00000000.sock"
+check_socket "$home/herdr-app.sock"
 
 # Every herdr-app and hc call goes through sx: the sandbox's window and core, never the person's.
 # A terminal's own HC_* variables would point hc at the core it runs in, so they are dropped.
@@ -62,7 +90,12 @@ sxenv=(-u HC_TERMINAL_SOCKET -u HC_TERMINAL_ID -u HC_SCOPE -u HC_SOCKET -u CLAUD
   -u CLAUDEX_CLAUDE -u CLAUDEX_CODEX -u CLAUDEX_AGY -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME
   HOME="$userhome" PATH="$sb/fakebin:$PATH"
   HERDR_APP_HOME="$home" HC_SESSION="$session" CLAUDEX_BIN="$sb/bin" CLAUDE_SKILLS="$sb/skills"
-  XDG_CACHE_HOME="$sb/cache" HERDR_APP_NO_UPDATE=1 HERDR_APP_NO_SOUND=1)
+  XDG_RUNTIME_DIR="$runtime" XDG_CACHE_HOME="$sb/cache" HERDR_APP_NO_UPDATE=1 HERDR_APP_NO_SOUND=1)
+# On Linux, resolve a relative Wayland display before replacing XDG_RUNTIME_DIR.
+display=${WAYLAND_DISPLAY:-wayland-0}
+if [[ -n ${XDG_RUNTIME_DIR:-} && $display != /* && -S $XDG_RUNTIME_DIR/$display ]]; then
+  sxenv+=(WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$display")
+fi
 sx() { env "${sxenv[@]}" "$@"; }
 alive() { [[ -f $1 ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
 app_bin() { # the real executable behind herdr-app (on macOS a symlink into Herdr.app)
@@ -290,7 +323,7 @@ launch_app() {
     [[ $ok == yes ]] && break
     sleep 0.5
   done
-  if [[ $ok != yes || ! -S $corestate/$session.sock ]]; then
+  if [[ $ok != yes || ! -S $socket ]]; then
     kill "$(cat "$sb/app.pid")" 2>/dev/null || true
     die "could not confirm the window uses its own herdr-core (HC_SESSION=$session): stopped it"
   fi
@@ -396,10 +429,13 @@ start() {
       *) usage >&2; exit 2 ;; esac
   done
   alive "$sb/app.pid" && die "already running (scripts/ui-sandbox stop first)"
-  [[ -e $sb ]] && die "$sb exists from an earlier run: scripts/ui-sandbox stop removes it"
+  [[ -e $sb ]] && die "$sb already exists; choose an unused CLAUDEX_UI_SANDBOX"
   [[ -e "$(git -C "$here" rev-parse --absolute-git-dir)/claudex-install" ]] \
     && die "auto-update hooks are on for this checkout; the sandbox install would rewrite their state. Run it from another worktree."
-  mkdir -p "$sb" "$home"
+  mkdir -m 700 "$sb"
+  # os.symlink fails atomically if the name is taken, even by a directory.
+  python3 -c 'import os, sys; os.symlink(*sys.argv[1:])' "$sb" "$short"
+  mkdir -m 700 "$home" "$runtime"
   echo "Sandbox: $sb"
   make_fakes
   set_zoom "$(zoom_of "$size")"
@@ -411,7 +447,7 @@ start() {
   echo "Making the update source, the project and its tickets…"
   make_update_source "$newer" > "$sb/update-source.log" 2>&1 || { cat "$sb/update-source.log" >&2; die "update source failed"; }
   (make_project) > "$sb/project.log" 2>&1 || { cat "$sb/project.log" >&2; die "project setup failed"; }
-  python3 "$lib/seed-tickets" "$home/mods/claudex/bin/claudex-ticket" "$project" "$home/data/claudex/ticket-queue.json" \
+  sx python3 "$lib/seed-tickets" "$home/mods/claudex/bin/claudex-ticket" "$project" "$home/data/claudex/ticket-queue.json" \
     > "$sb/tickets.log" || die "ticket seeding failed (see $sb/tickets.log)"
   # Antigravity's model labels, cached as Settings would ask for them (from the stand-in agy).
   sx env XDG_CACHE_HOME="$sb/cache" python3 "$home/mods/claudex/bin/claudex-status" models --engine agy --json \
@@ -421,7 +457,7 @@ start() {
   printf '{"frame.welcomed": "skipped"}\n' > "$home/shared.json"
   # and its "Updated to …" toast: this Herdr version counts as already run.
   local herdr_version
-  herdr_version="$(herdr-app --version 2>/dev/null | awk '{print $NF}')"
+  herdr_version="$(sx herdr-app --version 2>/dev/null | awk '{print $NF}')"
   [[ -n $herdr_version ]] && printf '{"last_run": "%s", "presented": []}\n' "$herdr_version" > "$home/update-notes.json"
   install_harness
   launch_app
@@ -437,7 +473,7 @@ start() {
 
 stop() {
   quit_app
-  if [[ -d $corestate || -f $sb/core.json ]]; then
+  if [[ -S $socket ]]; then
     # End every terminal of the sandbox core, then the core. Never `hc server status` here: it starts one.
     local t
     for t in $(sx hc ls --json 2>/dev/null | json '" ".join(t["address"] for t in d.get("terminals", []))' 2>/dev/null); do
@@ -449,8 +485,8 @@ stop() {
       sleep 0.5
       ps -p "$pid" -o command= 2>/dev/null | grep -q herdr-core && kill "$pid" 2>/dev/null || true
     done
-    rm -rf "$corestate"
   fi
+  if [[ -L $short ]]; then unlink "$short"; fi
   if [[ -d $sb ]]; then
     [[ -d $project ]] && git -C "$project" worktree prune 2>/dev/null || true
     rm -rf "$sb"
@@ -472,8 +508,13 @@ case "$cmd" in
   open) open_harness "$@" ;;
   restart) quit_app; launch_app ;;
   hc) sx hc "$@" ;;
-  env) sx env | grep -E '^(HERDR_APP_HOME|HC_SESSION|CLAUDEX_BIN|CLAUDE_SKILLS|XDG_CACHE_HOME|HERDR_APP_NO_UPDATE|HERDR_APP_NO_SOUND)=' \
-         | sed 's/^/export /'; echo "unset HC_TERMINAL_SOCKET HC_TERMINAL_ID HC_SCOPE HC_SOCKET" ;;
+  env) for setting in "${sxenv[@]}"; do
+         case "$setting" in
+           -u) ;;
+           *=*) printf 'export %q\n' "$setting" ;;
+           *) printf 'unset %s\n' "$setting" ;;
+         esac
+       done ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

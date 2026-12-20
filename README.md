@@ -440,6 +440,11 @@ scripts/ui-sandbox shot board.png
 scripts/ui-sandbox stop               # close the window, end its core, delete the sandbox
 ```
 
+To use another folder, set `CLAUDEX_UI_SANDBOX` to an unused path and keep it set through `stop`.
+Even with a long path, the window and terminal sockets stay within macOS's 103-byte limit.
+The script creates a short link under `/tmp/cx-<hash>` to the sandbox and removes it on `stop`.
+Run `scripts/ui-sandbox env` to see the paths and session it uses.
+
 The window must be on screen, so keep your desktop unlocked. Run `scripts/ui-sandbox --help` for every option.
 
 To regenerate `preview.png` and `docs/*.png`, run `CLAUDEX_UI_SANDBOX=/tmp/acme scripts/ui-sandbox start --demo
