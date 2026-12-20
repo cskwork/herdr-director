@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.20] - 2026-12-20
+
+- Follow GitHub checks on reviewed tickets and wake the lead on new failures (17ce47b)
+- Queue private dev notes from cards and remind verified idle sessions (39b106d)
+
 ## [0.1.19] - 2026-12-20
 
 - Wake verified idle leads with private project event batches (8af6530)
