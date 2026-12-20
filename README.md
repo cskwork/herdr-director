@@ -161,6 +161,22 @@ Click the count in the bar to open Settings. When all slots are taken, ready Dev
 `todo` with **waiting for a dev slot** in both Board and List. The lead rechecks the queue when
 a dev exits. **Force now** gives a ready ticket priority within the limit.
 
+#### To decide
+
+Click **To decide** in the Claudex bar or on the Board. The count shows open questions across the project,
+including those on closed tickets. Each question lists the affected tickets, the cost of each option and
+the lead's recommendation. **Click an option to answer immediately.** Use **Add text** first to include a
+note, or **Send text only** for a different answer. Claudex saves your answer and tells the lead when idle.
+
+**Later** hides a question until the date you enter (YYYY-MM-DD, local time). **Show all** includes
+deferred questions and past answers. **Drop** removes the question without granting approval.
+Comments and ticket closure leave questions unresolved.
+
+Use **+ Decision** to ask a question yourself. Enter the ticket IDs, options and trade-offs, then choose
+the recommendation and explain why. Select **External wait** when work depends on someone else.
+With **Wait for answer** selected, each linked ticket shows a wait until the question is answered or
+dropped. Other waits, pauses and manual blocks stay in place.
+
 ### Settings
 
 Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.

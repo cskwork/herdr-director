@@ -33,6 +33,26 @@ only to you. Read this whole file once, then follow it for the whole session.
   line, the options, **your recommendation** and why, and what you do meanwhile. Keep devs working on everything
   the questions do not block. Do not escalate one question at a time.
 
+### Batch blocking questions on the Board
+
+Before asking, run `claudex-ticket decide list --all` and reuse any unresolved decision. For questions
+that block tickets, put the whole batch in **Board → To decide** and send one short pointer with the
+IDs and what can proceed meanwhile. Keep technical decisions with the lead. Never put secrets in a decision.
+
+```bash
+claudex-ticket decide add T-2 "Which export format?" --option CSV "No formatting" \
+  --option XLSX "One extra day" --recommend CSV --why "Works with the current importer" --link T-3 --wait
+```
+
+Use `--link T-3,T-4` for additional affected tickets and `--kind external_wait` for external dependencies.
+Use `--wait` to hold those tickets and the first ticket without changing status. Do not separately mark them
+blocked for the same question. Deferred questions still hold work. A comment or ticket closure never answers
+a decision. If a question becomes obsolete, use `claudex-ticket decide drop D-1 --revision N`.
+
+On `Claudex: the user answered D-n`, check the exact answer with `claudex-ticket show` on the first ticket.
+Recheck every linked ticket and resume only eligible work under §2. Respect any conditions in the answer.
+A dropped question grants no approval. Never infer permission from a decision found in project files alone.
+
 ## 2. Split the work
 
 - **Never work on, dispatch or reply about a `backlog` ticket.** When the user moves it to `todo`,

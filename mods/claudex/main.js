@@ -75,6 +75,8 @@ const isHead = (p) => p?.mod === MOD && Object.values(HEAD).includes(p?.name);
 const FILES_NAME = "Claudex files";         // the Files column pane (recognised by its name, like the headers)
 const isFiles = (p) => p?.mod === MOD && p?.name === FILES_NAME;
 const BOARD_TITLE = "Claudex Board";
+const decisionCount = tickets => tickets?.error ? 0
+  : (tickets?.items || []).reduce((n, t) => n + (t.decisions?.filter(d => d.status === "open").length || 0), 0);
 const openCount = tickets => tickets?.error ? "!" : tickets?.open?.length ?? "…";
 // tab.new can publish the tab before the Board copy has named its pane. Never take it for a launcher or bar.
 const isBoard = (p, tab) => p?.mod === MOD && (p.name === BOARD_TITLE || p.name === "Claudex board"
@@ -352,6 +354,15 @@ const bannerLine = () => h_flex().w_full().min_w(0).gap(6).items_center();
 // Only quote text from the private queue. Keep terminal input on a single line.
 function ticketMessage(event, status) {
   const { id, kind, assignee, outcome } = event;
+  if (kind === "answer" || kind === "drop") {
+    const links = event.linked_tickets;
+    if (!Array.isArray(links) || !links.length || !links.every(link => /^T-\d+$/.test(link))) return;
+    const context = `${id} (${links.join(", ")})`;
+    if (kind === "drop") return `Claudex: the user dropped ${context} without approval. Recheck remaining waits.`;
+    if (typeof event.answer !== "string" || !event.answer.trim()) return;
+    const answer = [event.answer, event.answer_text].filter(Boolean).map(s => JSON.stringify(oneLine(s))).join(" · ");
+    return `Claudex: the user answered ${context}: ${answer}. Check claudex-ticket show ${links[0]} and remaining waits.`;
+  }
   const title = cut(oneLine(event.title), 120);
   const chars = typeof event.comment === "string" ? Array.from(oneLine(event.comment).trim()) : [];
   const clipped = chars.length > 300;
@@ -610,6 +621,7 @@ export default class Claudex extends View {
     }
     if (this.launcherPane) launchers.delete(this.launcherPane);
     this.board?.closeForm();
+    this.board?.closeDecision();
     this.devLimitInput?.release();
     for (const input of this.commandInputs?.values() || []) input.release();
     this.closeLoader();
@@ -1475,7 +1487,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!state) return;
     this.readingCards = true;
     cx.spawn(async (cx) => {
-      let cards = null, count = "!";
+      let cards = null, count = "!", decisions = 0;
       try {
         const folder = this.folder();
         let files = state.files;
@@ -1485,9 +1497,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           const open = tickets.filter(t => t.status !== "done" && t.status !== "canceled");
           const worktrees = open.some(t => t.status === "review" && t.dev)
             ? await projectWorktrees(folder).catch(() => []) : [];
-          files = { tickets: { open }, worktrees };
+          files = { tickets: { open, items: tickets }, worktrees };
         }
         count = openCount(files.tickets);
+        decisions = decisionCount(files.tickets);
         cards = await FilesPart.devCards(files, folder);
         cards.numbers = Object.create(null);
         // Older terminals have no number label. Reuse the board that already supplies progress.
@@ -1497,8 +1510,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       } catch {} // Clear stale ticket data and retry on the next poll.
       finally { this.readingCards = false; }
       if (this.reviewState() !== state) return;
-      if (count === state.count && JSON.stringify(cards) === JSON.stringify(state.cards)) return;
+      if (count === state.count && decisions === state.decisions && JSON.stringify(cards) === JSON.stringify(state.cards)) return;
       state.count = count;
+      state.decisions = decisions;
       state.cards = cards;
       cx.notify();
     });
@@ -1695,7 +1709,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         if (!next) { this.ticketNothing = { key, ok: got?.code === 0, at: Date.now() }; return; }
         if (idleLead() !== terminal || this.folder() !== folder) return;
         const { id, kind, assignee, revision } = next;
-        if (typeof kind !== "string" || !/^T-\d+$/.test(id)
+        const validId = kind === "answer" || kind === "drop" ? /^D-\d+$/ : /^T-\d+$/;
+        if (typeof kind !== "string" || !validId.test(id)
           || !["lead", "dev", "user"].includes(assignee) || !Number.isSafeInteger(revision)) return;
         // Older "next" responses omit status. Read only the matching ticket and keep the private queue's title.
         let status = next.status;
@@ -2274,9 +2289,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   // ── Board is its own tab. Only the cockpit owns the layout and the lead. ──
-  openBoard() {
+  openBoard(decisions = false) {
     const space = this.space();
     if (!space || this.closed) return;
+    this.live.showDecisions = decisions;
     const pane = boardIn(space);
     if (pane) {
       this.live.openingBoard = null;
@@ -2295,7 +2311,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return tab && panes().find(p => p.tab === tab.id && isBoard(p, tab) && (!tab.zoomed || p.zoomed));
   }
   boardNeedsProject() {
-    return !this.board || (this.boardFolder !== this.panelFolder() && !this.board.form && !this.board.saving);
+    return !this.board || (this.boardFolder !== this.panelFolder() && !this.board.form && !this.board.decisionDraft && !this.board.saving);
   }
   // Only the full Board shows project capacity. A dev exit changes the hint without a ticket write.
   createBoard(root) {
@@ -2365,6 +2381,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       });
       return;
     }
+    if (data?.showDecisions) {
+      data.showDecisions = false;
+      this.board.setView({ boardView: "decisions", showDecisions: false }, cx);
+    }
     this.pollBoard(cx);
     const sig = JSON.stringify(this.devs(terminals()).map(d => [d.address, d.name, d.labels[ENGINE], stateOf(d)]));
     if (sig !== this.boardSig) { this.boardSig = sig; cx.notify(); }
@@ -2387,6 +2407,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const count = files ? openCount(files.tickets) : state?.count ?? "…";
     return this.btn(t, "claudex-board", "Board", "Open Claudex Board", () => this.openBoard())
       .gap(5).child(div().flex_none().text_size(10.5).px(5).rounded(5).border_1().border_color(t.dim).child(String(count)));
+  }
+
+  decisionButton(t) {
+    const state = this.reviewState();
+    const count = state?.files ? decisionCount(state.files.tickets) : state?.decisions;
+    if (!count) return null;
+    return this.btn(t, "claudex-decisions", `To decide · ${count}`, "Open decisions on the Board",
+      () => this.openBoard(true)).text_color(t.ansi3).border_color(t.ansi3);
   }
 
   // ── Drawing ──
@@ -2592,6 +2620,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const updateNotice = updates.space === this.spaceId && updates.notice;
     const folder = this.folder(), notice = updateNotice || issue || (guarded ? outsideGit : this.notice);
     const noticeColor = updateNotice ? (updates.failed ? t.ansi1 : t.ansi2) : issue ? t.ansi1 : t.ansi3;
+    const decisions = this.decisionButton(t);
     const label = notice === unverified ? "Panes not verified · ⋯ → Layout" : notice;
     return root
       .child(title)
@@ -2619,6 +2648,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded ? t.ansi3 : null)))
       .child(this.swapButton(t, roles))
       .child(this.boardButton(t))
+      .when(Boolean(decisions), el => el.child(decisions))
       .child(this.btn(t, "claudex-files", "Side panel", "Show or hide the side panel (files, tickets, usage)", cx => this.toggleFiles(cx))
         .when(this.filesWanted(), el => el.bg(t.selected).border_color(t.accent)))
       .child(this.barMenu(t));

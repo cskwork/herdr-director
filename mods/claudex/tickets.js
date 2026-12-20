@@ -28,7 +28,8 @@ export function ticketView(view) {
   // Old views stored only visible columns. Remember the migration even if both new columns are hidden.
   const selected = Array.isArray(view?.columns) ? view.columns : null;
   return {
-    boardView: view?.boardView === "list" ? "list" : "board",
+    boardView: ["list", "decisions"].includes(view?.boardView) ? view.boardView : "board",
+    showDecisions: view?.showDecisions === true,
     // Older views saved "default" even when the user never chose a layout.
     widthVersion: 1,
     boardWidth: view?.widthVersion === 1 && view.boardWidth === "default" ? "default" : "auto",
@@ -156,7 +157,7 @@ export async function saveTicket(root, id, changes, expected, deps = {}) {
   const run = deps.run || exec, queue = ticketQueue();
   const out = JSON.parse(await ticketCommand(saveArgs(root, id, changes, queue), run));
   // The edit (including any comment) is committed even if the interrupt or enqueue fails.
-  deps.onSaved?.();
+  deps.onSaved?.(out);
   if (changes.paused !== true || out?.notify?.kind !== "pause") return;
   const outcome = await interruptPaused(expected, out.dev, [root, out.root], { list: deps.list || terminals, run });
   try {
@@ -167,6 +168,12 @@ export async function saveTicket(root, id, changes, expected, deps = {}) {
   }
   if (outcome === "failed") throw new Error(`${id} paused, but its dev could not be interrupted: it may still be working`);
   if (outcome === "unverified") throw new Error(`${id} paused; its dev's terminal changed, so nothing was interrupted`);
+}
+
+function decisionDate(iso) {
+  const [year, month, day] = iso.split("-").map(Number);
+  const label = `${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[month - 1]} ${day}`;
+  return year === new Date().getFullYear() ? label : `${label}, ${year}`;
 }
 
 function age(iso, relative = false) {
@@ -326,6 +333,7 @@ export class TicketsPart {
           if (board.path) this.path = board.path;
           this.omitted = board.omitted_done || 0;
           this.items = sortTickets(items);
+          this.decisions = items.flatMap(t => t.decisions || []);
           this.byId = new Map(Object.entries(board.omitted_dependencies ?? {}));
           for (const ticket of items) this.byId.set(ticket.id, ticket);
           this.open = this.items.filter((item) => !closed(item.status));
@@ -426,7 +434,11 @@ export class TicketsPart {
   }
 
   save(id, changes, cx, expected) {
-    this.write(id, cx, () => saveTicket(this.root, id, changes, expected, { onSaved: () => this.closeForm() }));
+    this.write(id, cx, () => saveTicket(this.root, id, changes, expected, { onSaved: out => {
+      this.closeForm();
+      this.closeNotice = out.unresolved_decisions?.length
+        ? `${id} closed. Still unresolved in To decide: ${out.unresolved_decisions.join(", ")}` : null;
+    } }));
   }
 
   postComment(cx) {
@@ -440,7 +452,7 @@ export class TicketsPart {
 
   write(id, cx, action) {
     if (this.saving) return;
-    this.saving = id || "new"; this.saveError = null;
+    this.saving = id || "new"; this.saveError = this.closeNotice = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try { await action(); }
@@ -519,11 +531,170 @@ export class TicketsPart {
             .child(div().child(text))))));
   }
 
+  // Only keep native input handles while the user is composing a question, note or date.
+  closeDecision() {
+    for (const field of this.decisionDraft?.fields || []) { field.blur(); field.release(); }
+    this.decisionDraft = null;
+  }
+
+  startDecision(mode, d, cx) {
+    if (this.decisionDraft || this.saving) return;
+    this.saveError = null;
+    const fields = [];
+    const input = (placeholder, value = "") => {
+      const field = InputState.new({ placeholder, value });
+      fields.push(field);
+      return field;
+    };
+    const draft = this.decisionDraft = { mode, d, fields };
+    if (mode === "add") {
+      draft.tickets = input("Linked tickets, e.g. T-2, T-3", this.form?.ticket?.id || "");
+      draft.question = input("What needs deciding?");
+      draft.why = input("Why recommend this option?");
+      draft.wait = true;
+      draft.recommended = 0;
+      draft.options = [];
+      draft.addOption = () => draft.options.push([input("Option"), input("Cost or trade-off")]);
+      draft.addOption();
+      draft.addOption();
+    } else if (mode === "later") {
+      const tomorrow = new Date(Date.now());
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const pad = (n) => String(n).padStart(2, "0");
+      draft.date = input("YYYY-MM-DD", [tomorrow.getFullYear(), pad(tomorrow.getMonth() + 1), pad(tomorrow.getDate())].join("-"));
+    } else if (mode === "text") draft.text = input("Add a note to an option, or send your own answer");
+    fields[0]?.focus();
+    cx.notify();
+  }
+
+  changeDecision(d, action, args, cx) {
+    if (this.saving) return;
+    const draft = this.decisionDraft;
+    if (draft && (draft.d?.id !== d?.id || draft.d?.revision !== d?.revision)) {
+      this.saveError = "Finish editing the current decision first.";
+      cx.notify(); return;
+    }
+    const options = ["--root", this.root, "--json"];
+    if (d) options.push(d.id, "--revision", String(d.revision), "--queue", ticketQueue());
+    if (draft?.text?.value()) options.push(`--text=${draft.text.value()}`);
+    this.write(d?.id || "decision", cx, async () => {
+      await ticketCommand(["decide", action, ...options, ...args]);
+      this.closeDecision();
+    });
+  }
+
+  decisionField(t, state) {
+    return div().h(28).min_w(0).flex_1().px(7).rounded(5).border_1().border_color(t.input).bg(t.background)
+      .cursor_text().child(Input.new(state).h_full().w_full().text_size(12.5)
+        .text_color(state.value() ? t.foreground : t.dim));
+  }
+
+  newDecision(t, seg, draft, cancel) {
+    const field = (state) => this.decisionField(t, state);
+    const row = () => h_flex().flex_none().items_center().gap(6).flex_wrap();
+    const save = (cx) => {
+      const links = draft.tickets.value().split(",").map(s => s.trim());
+      const options = draft.options.map(pair => pair.map(s => s.value().trim()));
+      const args = ["--kind", draft.external ? "external_wait" : "user_choice",
+        `--recommend=${options[draft.recommended][0]}`, `--why=${draft.why.value().trim()}`];
+      if (!links.every(id => /^T-\d+$/.test(id)) || !draft.question.value().trim() || !draft.why.value().trim()
+        || options.some(([label, cost]) => !label || !cost)) {
+        this.saveError = "Enter ticket IDs, a question, each option and cost, and a reason for the recommendation.";
+        cx.notify(); return;
+      }
+      if (draft.wait) args.push("--wait");
+      if (links.length > 1) args.push(`--link=${links.slice(1).join(",")}`);
+      for (const pair of options) args.push("--option", ...pair);
+      this.changeDecision(null, "add", [...args, "--", links[0], draft.question.value().trim()], cx);
+    };
+    return v_flex().flex_none().p(12).gap(8).rounded(8).bg(t.chrome).border_1().border_color(t.accent)
+      .child(row().child(div().font_semibold().child("New decision"))
+        .children(["User choice", "External wait"].map((label, i) =>
+          seg(t, `cxt-kind-${i}`, label, Boolean(draft.external) === Boolean(i), null,
+            cx => { draft.external = Boolean(i); cx.notify(); }))))
+      .child(row().child(field(draft.tickets))
+        .child(seg(t, "cxt-decision-wait", draft.wait ? "✓ Wait for answer" : "Wait for answer", draft.wait,
+          "Mark each linked ticket as waiting", cx => { draft.wait = !draft.wait; cx.notify(); })))
+      .child(row().child(field(draft.question)))
+      .children(draft.options.map(([label, cost], i) => row().child(field(label)).child(field(cost))
+        .child(seg(t, `cxt-recommend-${i}`, i === draft.recommended ? "Recommended" : "Recommend",
+          i === draft.recommended, null, cx => { draft.recommended = i; cx.notify(); }))))
+      .child(row().child(seg(t, "cxt-add-option", "+ Option", false, null, cx => { draft.addOption(); cx.notify(); }))
+        .when(draft.options.length > 1, el => el.child(seg(t, "cxt-remove-option", "Remove last", false, null, cx => {
+          draft.options.pop();
+          draft.fields.splice(-2).forEach(field => field.release());
+          draft.recommended = Math.min(draft.recommended, draft.options.length - 1);
+          cx.notify();
+        }))))
+      .child(row().child(field(draft.why)))
+      .child(row().child(seg(t, "cxt-create-decision", "Add decision", true, null, save)).child(cancel()));
+  }
+
+  decisionCard(t, seg, d, cancel) {
+    const draft = this.decisionDraft, editing = draft?.d?.id === d.id;
+    const row = () => h_flex().flex_none().items_center().flex_wrap().gap(6);
+    const button = (key, label, action, selected = false) => seg(t, `cxt-${d.id}-${key}`, label, selected, null, action);
+    const card = v_flex().id(`cxt-decision-${d.id}`).flex_none().min_w(0).p(12).gap(8)
+      .rounded(8).bg(t.chrome).border_1().border_color(editing ? t.accent : t.border)
+      .child(row().child(div().font_semibold().text_color(t.accent).child(d.id))
+        .child(pill(d.kind === "external_wait" ? "External wait" : "User choice", t.dim))
+        .when(d.status === "deferred", el => el.child(pill(`Later · ${decisionDate(d.defer_until)}`, t.ansi3)))
+        .child(div().text_size(11.5).text_color(t.dim).child(d.linked_tickets.map(id => {
+          const ticket = this.byId.get(id);
+          return ticket ? `${id} ${ticket.title} (${ticket.status})` : id;
+        }).join("  ·  "))))
+      .child(div().text_size(15).font_semibold().child(d.question));
+    if (d.status === "answered" || d.status === "dropped")
+      return card.child(div().text_color(t.dim).child(d.status === "dropped" ? "Dropped"
+        : `Answered ${age(d.answered_at)} · ${d.answer}${d.answer_text ? " · " + d.answer_text : ""}`));
+    const active = !draft || (editing && draft.mode === "text" && draft.d.revision === d.revision);
+    card.child(div().text_color(t.ansi2).child(`Recommended · ${d.recommended} — ${d.why}`));
+    for (const [i, option] of d.options.entries()) {
+      card.child(row()
+        .child(active ? button(`option-${i}`, option.label, cx =>
+          this.changeDecision(d, "answer", [`--option=${option.label}`], cx), option.label === d.recommended).text_color(t.foreground)
+          : div().font_semibold().child(option.label))
+        .child(div().text_color(t.dim).child(option.cost)));
+    }
+    if (!draft) return card.child(row()
+      .child(button("text", "Add text", cx => this.startDecision("text", d, cx)))
+      .child(button("later", "Later", cx => this.startDecision("later", d, cx)))
+      .child(div().flex_1())
+      .child(button("drop", "Drop", cx => this.startDecision("drop", d, cx))));
+    if (!editing) return card;
+    if (draft.d.revision !== d.revision) return card.child(row().child("Decision changed. Review it again.").child(cancel()));
+    if (draft.mode === "drop") return card.child(row().child("Remove this wait without giving approval?")
+      .child(button("confirm", "Drop decision", cx => this.changeDecision(d, "drop", [], cx))).child(cancel()));
+    if (draft.date) return card.child(row().child("Show again on (YYYY-MM-DD)").child(this.decisionField(t, draft.date).max_w(130))
+      .child(button("defer", "Defer", cx => this.changeDecision(d, "answer", [`--defer-until=${draft.date.value()}`], cx), true))
+      .child(cancel()));
+    return card.child(row().child(this.decisionField(t, draft.text))
+      .child(button("send", "Send text only", cx => this.changeDecision(d, "answer", [], cx))).child(cancel()));
+  }
+
+  decisionList(t, seg) {
+    const draft = this.decisionDraft;
+    const cancel = () => seg(t, "cxt-decision-cancel", "Cancel", false, null, cx => {
+      this.closeDecision(); this.saveError = null; cx.notify();
+    });
+    const decisions = this.decisions.filter(d => d.status === "open" || this.view.showDecisions)
+      .sort((a, b) => Number(b.status === "open") - Number(a.status === "open"));
+    const list = v_flex().id("cxt-decisions").flex_1().min_h(0).min_w(0).overflow_y_scrollbar()
+      .child(v_flex().flex_none().w_full().max_w(920).gap(10).p(12)
+        .when(draft?.mode === "add", el => el.child(this.newDecision(t, seg, draft, cancel)))
+        .when(Boolean(draft?.d && !decisions.some(d => d.id === draft.d.id && ["open", "deferred"].includes(d.status))),
+          el => el.child(h_flex().gap(6).child("This decision has changed.").child(cancel())))
+        .when(!draft && !decisions.length, el => el.child(div().text_color(t.dim).child("No open decisions.")))
+        .children(decisions.map(d => this.decisionCard(t, seg, d, cancel))));
+    return list;
+  }
+
   editor(t, seg, live) {
     const form = this.form, ticket = form.ticket, id = ticket?.id;
     // Read live details without replacing the snapshot used to diff the user's edits.
     const current = this.byId.get(id) ?? ticket;
     const comments = current?.comments ?? [];
+    const pending = this.decisions.filter(d => ["open", "deferred"].includes(d.status) && d.linked_tickets.includes(id));
     const dev = ticketDev(current, live);
     const required = commentRequired(ticket?.status, form.status);
     const { comment, error } = formComment(form);
@@ -556,6 +727,9 @@ export class TicketsPart {
         .child(seg(t, "cxt-keep", "Cancel", false, null, (cx) => {
           form.confirmClose = false; form.status = ticket.status; cx.notify();
         }))))
+      .when(pending.length > 0, el => el.child(div().flex_none().text_size(11.5).text_color(t.ansi3)
+        .tooltip(pending.map(d => d.question).join("\n"))
+        .child(`Closing leaves these decisions unresolved in Board → To decide · ${pending.map(d => d.id).join(", ")}`)))
       .child(field("title", form.title, Input.new(form.title), 26))
       .when(!id && required, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi3)
         .child("Detail is required and will also be posted as the reason.")))
@@ -620,7 +794,8 @@ export class TicketsPart {
     const canceled = waiting.find((id) => this.byId.get(id)?.status === "canceled");
     if (canceled) return pill(`${canceled} canceled`, t.ansi1)
       .tooltip(`Remove the dependency or reopen ${canceled}`);
-    const tip = (ticket.depends_on ?? waiting).map((id) => {
+    const tip = [...new Set([...(ticket.depends_on || []), ...waiting])].map((id) => {
+      if (id.startsWith("D-")) return `To decide · ${id} · ${this.decisions.find(d => d.id === id)?.question || ""}`;
       const dep = this.byId.get(id);
       return dep ? `${id} · ${dep.title} (${dep.status})` : `${id} (unknown)`;
     }).join("\n");
@@ -781,6 +956,7 @@ export class TicketsPart {
 
   header(t, seg, doneTip) {
     const board = this.layout === "board";
+    const deciding = board && this.view.boardView === "decisions";
     const count = board ? filterCount(this.view) : 0;
     const showDone = board ? this.view.columns.some(closed) : this.view.showDone;
     const toggleDone = (cx) => {
@@ -789,17 +965,26 @@ export class TicketsPart {
       const columns = STATUSES.filter((s) => closed(s) ? !showDone : this.view.columns.includes(s));
       this.setView({ columns }, cx);
     };
-    return h_flex().id("cxt-header").flex_none().px(8).py(5).gap(6).items_center().border_b_1().border_color(t.border)
+    const header = h_flex().id("cxt-header").flex_none().px(8).py(5).gap(6).items_center().border_b_1().border_color(t.border)
       .when(board, (el) => el.flex_wrap().child(div().flex_none().font_semibold().text_size(14).child("Claudex Board")))
       .child(div().when(!board, (el) => el.flex_1()).min_w(0).truncate().text_size(11.5)
         .text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
       .when(board, (el) => el.child(h_flex().flex_none().rounded(6).bg(t.chrome).p(2)
-        .children(["Board", "List"].map((label) => {
-          const boardView = label.toLowerCase(), selected = this.view.boardView === boardView;
+        .children(["board", "list", "decisions"].map(boardView => {
+          const label = boardView === "decisions" ? `To decide · ${this.decisions.filter(d => d.status === "open").length}`
+            : boardView === "board" ? "Board" : "List";
+          const selected = this.view.boardView === boardView;
           return seg(t, `cxt-view-${boardView}`, label, selected, null, (cx) => {
             if (!selected) this.setView({ boardView }, cx);
           }).when(selected, (button) => button.bg(t.selected));
-        }))))
+        }))));
+    if (deciding) return header
+      .when(!this.decisionDraft && !this.saving, el => el
+        .child(seg(t, "cxt-new-decision", "+ Decision", false, "Ask a question about one or more tickets",
+          cx => this.startDecision("add", null, cx)))
+        .child(seg(t, "cxt-all-decisions", this.view.showDecisions ? "✓ Show all" : "Show all", this.view.showDecisions,
+          "Include deferred, answered and dropped decisions", cx => this.setView({ showDecisions: !this.view.showDecisions }, cx))));
+    return header
       .when(board, (el) => el.child(seg(t, "cxt-filters", `Filters · ${count}`, this.filtersOpen || count > 0,
         "Show or hide board filters", (cx) => { this.filtersOpen = !this.filtersOpen; cx.notify(); })))
       .child(this.form || this.saving ? disabledButton(t, "cxt-new", "+ New", "Finish editing the current ticket first")
@@ -830,7 +1015,8 @@ export class TicketsPart {
     const editing = this.saving || this.form;
     const editor = () => this.saving ? note("Saving…") : this.editor(t, seg, live);
     if (!board && editing) return root.child(editor());
-    if (!editing && this.saveError) root.child(note(this.saveError, t.ansi1));
+    if (this.closeNotice) root.child(note(this.closeNotice, t.ansi3));
+    if ((!editing || (board && this.view.boardView === "decisions")) && this.saveError) root.child(note(this.saveError, t.ansi1));
     if (this.error && !editing) return root.child(note(this.error, t.ansi1));
     if (!this.items) return root.child(note("Loading tickets…"));
 
@@ -843,13 +1029,14 @@ export class TicketsPart {
         .when(!shown.length, (el) => el.child(note(this.emptyMessage()))));
     }
 
-    if (this.filtersOpen) root.child(this.filters(t, seg, "Show or hide done tickets" + omitted));
+    const deciding = this.view.boardView === "decisions";
+    if (!deciding && this.filtersOpen) root.child(this.filters(t, seg, "Show or hide done tickets" + omitted));
     // Measure the space left for tickets after the drawer has taken its share.
     const viewport = v_flex().id("cxt-viewport").flex_1().min_w(0).min_h(0).overflow_hidden()
       .on_size_change(({ width }, cx) => {
         const wide = width / (settings().zoom || 1) >= 700;
         if (wide !== this.wide) { this.wide = wide; cx.notify(); }
-      }).child(this.board(t, live));
+      }).child(deciding ? this.decisionList(t, seg) : this.board(t, live));
     return root.child(h_flex().flex_1().min_w(0).min_h(0).items_stretch().child(viewport)
       .when(Boolean(editing), (el) => el.child(v_flex().id("cxt-drawer").flex_none().w(420).max_w("65%").min_w(280)
         .min_h(0).border_l_1().border_color(t.border).bg(t.chrome).child(editor()))));

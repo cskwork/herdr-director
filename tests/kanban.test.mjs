@@ -285,7 +285,7 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
   const h = host();
   await h.open("board");
   await h.click("width-default");
-  assert.deepEqual(h.labels.slice(0, 7), ["Claudex Board", "6 open", "Board", "List", "Filters · 0", "+ New", "Show done"]);
+  assert.deepEqual(h.labels.slice(0, 8), ["Claudex Board", "6 open", "Board", "List", "To decide · 0", "Filters · 0", "+ New", "Show done"]);
   assert.equal(h.elements.get("cxt-header").direction, "row");
   assert.ok(!h.labels.includes("T-4"));
   assert.ok(!h.clicks.has("cxt-T-1-edit"));
@@ -371,7 +371,7 @@ test("Board List keeps the same groups, counts and filters and restores the mode
 test("Board width Auto fits columns and the list to the space left by the drawer and is remembered per project", async () => {
   const h = host();
   await h.open("board");
-  const header = h.labels.slice(0, 10);
+  const header = h.labels.slice(0, 11);
   assert.deepEqual(header.slice(-4), ["Show done", "Board layout", "Default", "Auto"]);
   assert.ok(h.styles.some(([s, color]) => s === "Board layout" && color === "dim"));
   assert.ok(h.tips.includes("Fixed-width columns") && h.tips.includes("Fit columns to the window"));
@@ -1066,4 +1066,79 @@ test("thread counts comments and offers a jump to the beginning only on overflow
   assert.deepEqual(h.jumps, [0]);
   await h.resize({ height: 400 }, "thread-T-1");
   assert.ok(!h.clicks.has("cxt-earlier"));
+});
+
+const decision = { id: "D-1", question: "Which format?", kind: "user_choice", status: "open", revision: 3,
+  options: [{ label: "CSV", cost: "Plain text" }, { label: "XLSX", cost: "Two days" }],
+  recommended: "CSV", why: "Already supported", linked_tickets: ["T-4"], wait: true };
+
+test("To decide bypasses filters and sends a single revision-bound answer with exact optional text", async () => {
+  const h = host();
+  h.items = [ticket(4, "done", { decisions: [decision] })];
+  await h.open("board");
+  assert.ok(h.labels.includes("To decide · 1"));
+  await h.click("view-decisions");
+  assert.ok(h.labels.includes("Which format?") && h.labels.includes("Two days"));
+  assert.ok(h.labels.includes("Recommended · CSV — Already supported"));
+  await h.click("D-1-text");
+  h.part.decisionDraft.text.set_value("   extra  detail ");
+  h.saveError = "D-1 changed";
+  await h.click("D-1-option-0");
+  assert.ok(h.labels.includes("D-1 changed"));
+  assert.deepEqual(h.commands[1].slice(2), ["decide", "answer", "--root", "/repo", "--json", "D-1",
+    "--revision", "3", "--queue", "/app/data/claudex/ticket-queue.json", "--text=   extra  detail ", "--option=CSV"]);
+  assert.equal(h.commands.filter(c => c[2] === "decide").length, 1);
+  h.items[0].decisions = [{ ...decision, revision: 4 }];
+  h.saveError = null;
+  await h.click("decision-cancel");
+  await h.open("board");
+  await h.click("D-1-option-1");
+  assert.ok(h.commands.at(-2).includes("4"));
+  assert.ok(h.commands.at(-2).includes("--option=XLSX"));
+});
+
+test("Later, deferred history, dropping, closing and comments are separate from answering", async () => {
+  const h = host();
+  h.items = [ticket(4, "todo", { decisions: [decision], waiting_on: ["D-1"] })];
+  await h.open("board");
+  assert.ok(h.tips.some(x => x?.includes("Which format?")));
+  await h.click("card-T-4");
+  await h.status("done");
+  assert.ok(h.labels.some(s => s.includes("Closing leaves") && s.includes("D-1")));
+  await h.click("cancel");
+  await h.click("view-decisions");
+  await h.click("D-1-later");
+  h.part.decisionDraft.date.set_value("2028-12-08");
+  h.items[0].decisions = [{ ...decision, revision: 4, status: "deferred", defer_until: "2028-12-08" }];
+  await h.click("D-1-defer");
+  assert.ok(h.commands.at(-2).includes("--defer-until=2028-12-08"));
+  assert.ok(h.labels.includes("To decide · 0") && !h.labels.includes(decision.question));
+  await h.click("all-decisions");
+  assert.ok(h.labels.some(x => x.startsWith("Later · Dec 8")));
+  await h.click("D-1-drop");
+  await h.click("D-1-confirm");
+  assert.equal(h.commands.at(-2)[3], "drop");
+});
+
+test("the Board can ask a linked decision without the CLI terminal", async () => {
+  const h = host();
+  await h.open("board");
+  await h.click("view-decisions");
+  await h.click("new-decision");
+  const draft = h.part.decisionDraft;
+  draft.tickets.set_value("T-2, T-3");
+  draft.question.set_value("Format?");
+  draft.why.set_value("Ready");
+  for (const [i, pair] of draft.options.entries()) {
+    pair[0].set_value(["CSV", "JSON"][i]);
+    pair[1].set_value("Free");
+  }
+  await h.click("kind-1");
+  await h.click("recommend-1");
+  await h.click("create-decision");
+  const args = h.commands.at(-2);
+  assert.deepEqual(args.slice(2, 4), ["decide", "add"]);
+  for (const flag of ["--link=T-3", "--wait", "--recommend=JSON", "external_wait", "T-2", "Format?"])
+    assert.ok(args.includes(flag), flag);
+  assert.equal(h.part.decisionDraft, null);
 });

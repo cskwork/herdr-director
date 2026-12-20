@@ -620,6 +620,46 @@ current folder). Outside Git, that folder is the root.
   ticket's state (forcing or pausing a closed ticket or one staying in backlog or blocked, an empty user
   title, or `enqueue` of a replaced notification).
 
+### Decisions on the Board
+
+Each ticket may own a `decisions` array. The owning ticket comes first in `linked_tickets`.
+Allocate project-wide `D-n` IDs above the largest existing number under the ticket lock. Never delete
+a decision. Its revision starts at 1 and increases on every change.
+
+```json
+{
+  "id": "D-1", "question": "Which export format?",
+  "options": [{"label": "CSV", "cost": "No formatting"}, {"label": "XLSX", "cost": "One extra day"}],
+  "recommended": "CSV", "why": "Works with the current importer",
+  "linked_tickets": ["T-2", "T-3"], "wait": true, "kind": "user_choice",
+  "status": "open", "revision": 1, "answer": null, "answer_text": null,
+  "answered_at": null, "defer_until": null
+}
+```
+
+- `decide add T-2 "Which export format?" --option CSV "No formatting" --option XLSX "One extra day"
+  --recommend CSV --why "Works with the current importer" [--link T-3,T-4] [--wait]
+  [--kind user_choice|external_wait]` prints the ID. Labels are unique. Supply at least one option.
+  `decide list` shows open decisions, `--all` includes deferred, answered and dropped. All decision
+  commands accept `--json`. A write returns the decision, a list returns an array.
+- While open or deferred, `--wait` appends the ID to each linked ticket's computed `waiting_on`.
+  Answer or drop removes just that wait. Keep statuses, pauses, manual blocks and dependencies intact.
+  Closing a linked ticket returns a warning with unresolved IDs. Board reads always include their owners,
+  even with `--done 0`. The Board's `boardView` also accepts `decisions`. Its `showDecisions` boolean
+  includes deferred and resolved decisions when true. A close returns `unresolved_decisions` in JSON
+  when any remain.
+- `decide answer D-1 --revision 1 --option CSV [--text TEXT]` records the exact label in `answer`,
+  optional verbatim text in `answer_text`, status `answered` and UTC `answered_at`. With only `--text`,
+  `answer` is the verbatim text. Use `--defer-until YYYY-MM-DD` instead to set `deferred` until
+  that future local date. Reads count due decisions as open without a write. `decide drop D-1
+  --revision N` sets `dropped` without authorizing work. Both require the current revision and an
+  unresolved decision under lock (otherwise exit 4). Comments never resolve a decision.
+- Board answers and drops pass `--queue FILE`. Their private events use the decision ID, kind
+  `answer` or `drop`, the new revision, `title` (question), `assignee` (user), `linked_tickets`,
+  `answer` and `answer_text`. They are independent of ticket notifications and other decisions.
+  After ticket events, `next` verifies the stored decision against the private event. `ack` removes only that queued
+  revision. Without a queue, CLI changes are local records only. Deferral sends nothing.
+
 ### The user's notifications (Tickets view → lead)
 
 - `add`, `set`, `done` and `comment` with `--by user` are the view's actions. Each notification sets

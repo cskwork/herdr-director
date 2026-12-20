@@ -313,3 +313,21 @@ test("progress uses the open Files cache, supports zero and clears stale or inel
   assert.ok(!h.render().includes("100%"));
   assert.deepEqual(h.commands, []);
 });
+
+test("the bar counts open decisions even on closed tickets and jumps to To decide", async () => {
+  const h = host();
+  h.tickets = [{ ...ticket, status: "done", decisions: [{ status: "open" }, { status: "deferred" }] }];
+  await h.tick(2000);
+  h.main.decisionButton({});
+  assert.equal(h.labels.at(-1), "To decide · 1");
+  h.main.openBoard = decisions => { h.decisions = decisions; };
+  h.click("claudex-decisions");
+  assert.equal(h.decisions, true);
+  h.tickets[0].decisions[0].status = "answered";
+  await h.tick(2000);
+  assert.equal(h.main.decisionButton({}), null);
+  h.tickets[0].decisions[1].status = "open";
+  await h.openFiles();
+  h.main.decisionButton({});
+  assert.equal(h.labels.at(-1), "To decide · 1");
+});

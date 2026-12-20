@@ -1178,3 +1178,118 @@ def test_view_and_delivery_in_node(tmp_path):
     assert steps["nothing left"] == {"sends": [], "interrupts": []}
     saved = {t["id"]: t for t in json.loads(path.read_text())["tickets"]}
     assert saved["T-1"]["notify_lead"] is None and saved["T-2"]["notify_lead"] is None
+
+
+def ask(root, *extra):
+    return ticket(root, "decide", "add", "T-1", "Export format?", "--option", "CSV", "Plain text",
+                  "--option", "XLSX", "Two days", "--recommend", "CSV", "--why", "Ready", *extra).strip()
+
+
+def test_linked_decisions_leave_other_waits_and_ticket_state_alone(tmp_path):
+    for title in ("Export", "Email", "Other"):
+        ticket(tmp_path, "add", title)
+    ticket(tmp_path, "set", "T-2", "--depends-on", "T-3", "--paused", "yes")
+    assert ask(tmp_path, "--link", "T-2,T-2", "--wait") == "D-1"
+    assert ask(tmp_path, "--wait", "--kind", "external_wait") == "D-2"
+    assert ask(tmp_path) == "D-3"
+    ticket(tmp_path, "comment", "T-1", "--by", "user", "CSV")
+    rows = json.loads(ticket(tmp_path, "list", "--json"))
+    assert [r["waiting_on"] for r in rows] == [["D-1", "D-2"], ["T-3", "D-1"], []]
+    assert len(json.loads(ticket(tmp_path, "decide", "list", "--json"))) == 3
+    assert "D-1" in ticket(tmp_path, "show", "T-2")
+    out = json.loads(ticket(tmp_path, "done", "T-1", "--json"))
+    assert out["unresolved_decisions"] == ["D-1", "D-2", "D-3"]
+    assert json.loads(ticket(tmp_path, "board", "--done", "0"))["tickets"][0]["id"] == "T-1"
+    ticket(tmp_path, "decide", "answer", "D-1", "--revision", "1", "--option", "CSV")
+    after = json.loads(ticket(tmp_path, "list", "--json", "--all"))
+    assert after[0]["status"] == "done" and after[0]["waiting_on"] == ["D-2"]
+    assert after[1]["paused_at"] == rows[1]["paused_at"] and after[1]["waiting_on"] == ["T-3"]
+    assert after[2] == rows[2]
+    ticket(tmp_path, "decide", "drop", "D-2", "--revision", "1")
+    assert not json.loads(ticket(tmp_path, "show", "T-1", "--json"))["waiting_on"]
+
+
+def test_defer_returns_on_local_date_and_refuses_stale_or_invalid_actions(tmp_path):
+    ticket(tmp_path, "add", "Export")
+    ask(tmp_path, "--wait")
+    answer = ("decide", "answer", "D-1", "--revision", "1")
+    before = (tmp_path / FILE).read_bytes()
+    for args in [("--text", " "), ("--option", "unknown"), ("--defer-until", "2020-12-01"),
+                 ("--defer-until", "2099-12-09", "--text", "yes")]:
+        ticket(tmp_path, *answer, *args, exit_code=4 if args[0] == "--option" else 1)
+    assert (tmp_path / FILE).read_bytes() == before
+    ticket(tmp_path, *answer, "--defer-until", "2099-12-09")
+    assert not ticket(tmp_path, "decide", "list")
+    assert "waits on D-1" in ticket(tmp_path, "list")
+    ticket(tmp_path, *answer, "--text", "stale", exit_code=4)
+    ticket(tmp_path, "decide", "drop", "D-1", "--revision", "1", exit_code=4)
+    raw = json.loads((tmp_path / FILE).read_text())
+    d = raw["tickets"][0]["decisions"][0]
+    assert d["status"] == "deferred" and d["revision"] == 2 and d["answer"] is None
+    d["defer_until"] = datetime.now().date().isoformat()
+    (tmp_path / FILE).write_text(json.dumps(raw))
+    assert json.loads(ticket(tmp_path, "decide", "list", "--json"))[0]["status"] == "open"
+    assert json.loads(ticket(tmp_path, "board"))["tickets"][0]["decisions"][0]["status"] == "open"
+    assert json.loads((tmp_path / FILE).read_text()) == raw
+
+
+def test_decision_queue_independent_of_comments_closure_and_other_decisions(tmp_path):
+    queue = ("--queue", str(tmp_path / "events"))
+    ticket(tmp_path, "add", "Export")
+    note = "  Keep   spaces\nand lines.  "
+    for n in range(1, 4):
+        ask(tmp_path)
+        args = ("decide", "answer", f"D-{n}", "--revision", "1", "--text", note)
+        extra = ("--option", "CSV") if n == 1 else ()
+        d = json.loads(ticket(tmp_path, *args, *extra, "--json", *(queue if n < 3 else ())))
+        assert d["status"] == "answered" and d["revision"] == 2 and re.fullmatch(STAMP, d["answered_at"])
+        assert d["answer"] == ("CSV" if n == 1 else note)
+        ticket(tmp_path, *args, exit_code=4)
+        ticket(tmp_path, "decide", "drop", f"D-{n}", "--revision", "2", exit_code=4)
+    ticket(tmp_path, "comment", "T-1", "Thanks", "--by", "user", *queue)
+    ticket(tmp_path, "done", "T-1", "--by", "user", *queue)
+    for key, kind in [("T-1", "close"), ("D-1", "answer"), ("D-2", "answer")]:
+        event = json.loads(ticket(tmp_path, "next", *queue))
+        assert event["id"] == key and event["kind"] == kind
+        if key == "D-1":
+            assert event["answer"] == "CSV" and event["answer_text"] == note
+        ack = ("ack", key, "--kind", kind, *queue, "--revision")
+        assert not json.loads(ticket(tmp_path, *ack, "99"))["acked"]
+        assert json.loads(ticket(tmp_path, *ack, str(event["revision"])))["acked"]
+    assert json.loads(ticket(tmp_path, "next", *queue)) is None
+
+
+def test_decision_concurrent_answer_and_queue_snapshot(tmp_path):
+    ticket(tmp_path, "add", "Export")
+    ask(tmp_path)
+    queue = ("--queue", str(tmp_path / "events"))
+
+    def answer(label):
+        return subprocess.run([CLI, "decide", "answer", "D-1", "--revision", "1", "--option", label, *queue],
+                              cwd=tmp_path, capture_output=True).returncode
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(answer, ["CSV", "XLSX"])) == [0, 4]
+    data = json.loads((tmp_path / FILE).read_text())
+    d = data["tickets"][0]["decisions"][0]
+    assert json.loads(ticket(tmp_path, "next", *queue))["answer"] == d["answer"]
+    d["answer"] = "changed in checkout"
+    (tmp_path / FILE).write_text(json.dumps(data))
+    assert json.loads(ticket(tmp_path, "next", *queue)) is None
+
+
+def test_decision_validation_and_failed_delivery_are_atomic(tmp_path):
+    ticket(tmp_path, "add", "Export")
+    ticket(tmp_path, "add", "Related")
+    before = (tmp_path / FILE).read_bytes()
+    for extra in [("--option", "CSV", "Other"), ("--link", "T-999"), ("--recommend", "PDF")]:
+        ticket(tmp_path, "decide", "add", "T-1", "Format?", "--option", "CSV", "Free",
+               "--recommend", "CSV", "--why", "Ready", *extra, exit_code=1)
+    assert (tmp_path / FILE).read_bytes() == before
+    ask(tmp_path)
+    assert ticket(tmp_path, "decide", "add", "T-2", "More?", "--option", "Yes", "An hour",
+                  "--recommend", "Yes", "--why", "Already requested") == "D-2\n"
+    before = (tmp_path / FILE).read_bytes()
+    ticket(tmp_path, "decide", "answer", "D-1", "--text", "PDF", "--revision", "1",
+           "--queue", str(tmp_path / FILE / "bad-path"), exit_code=1)
+    assert (tmp_path / FILE).read_bytes() == before

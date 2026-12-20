@@ -2268,7 +2268,7 @@ async function deliverEvent(kind, changes = {}) {
   assert.equal(h.keys.length, 1);
   assert.deepEqual([...h.keys[0]].slice(0, 2), ["send", term.address]);
   assert.deepEqual(commands.map(args => args[0]), ["next", "ack"]);
-  assert.deepEqual(commands[1].slice(0, 6), ["ack", "T-7", "--kind", kind, "--revision", "3"]);
+  assert.deepEqual(commands[1].slice(0, 6), ["ack", event.id, "--kind", kind, "--revision", "3"]);
   return h.keys[0][2];
 }
 
@@ -2414,4 +2414,13 @@ test("UiTest harness forwards cx to Claudex.render so Settings spawns defaults a
   assert.equal(seen[0], cx);
   view.opener = true;
   assert.equal(view.render(cx), "blank");
+});
+
+test("decision replies use their own ID for delivery and ack, quoting a single line", async () => {
+  const d = { id: "D-8", assignee: "user", linked_tickets: ["T-2", "T-3"], answer: "CSV", answer_text: "only\nonce" };
+  assert.match(await deliverEvent("answer", d), /^Claudex: the user answered D-8 \(T-2, T-3\): "CSV" · "only once"\./);
+  assert.match(await deliverEvent("drop", d), /dropped D-8 .*without approval/);
+  assert.equal(await deliverEvent("answer", { ...d, id: "T-8" }), null);
+  assert.equal(await deliverEvent("answer", { ...d, linked_tickets: ["T-2\nextra"] }), null);
+  assert.equal(await deliverEvent("comment", d), null);
 });
