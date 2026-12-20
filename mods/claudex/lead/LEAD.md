@@ -146,10 +146,16 @@ within scope and safe under these rules, use a waiting decision. A flag never gr
   Record `--dev <slug>` at handoff. Keep a dev's ticket in `doing` only while that dev is running.
   Use `--status blocked --comment "<reason>"` while waiting for the user or an external dependency.
   Use `--status canceled --comment "<reason>"` when dropping work.
-- When a dispatched `claudex-dev run` ends, it tries to move that dev's `doing` tickets to `review`
-  even on failure. Check the exit code and the ticket. If the work is ready for review and the ticket
-  is still `doing`, run `claudex-ticket set <ID> --status review`. You still review the work and close
-  the ticket after integration.
+- **Show what you are doing on a dev ticket.** The assignee names who owns the ticket, not who works on it now.
+  When you work on a `dev` ticket yourself (worktree and brief, review and checks, merge and push, a fix),
+  run `claudex-ticket set <ID> --activity preparing|reviewing|integrating|fixing`. Run it again when the phase
+  changes and at least every 30 minutes. Clear it with `--activity none` when you stop. A dev handoff, `done`,
+  `canceled` and `blocked` clear it automatically.
+- When a dev's turn ends (`run`, `ask`, `reply`, `wait`) or you `stop` it, Claudex moves its `doing` tickets to
+  `review`, except on timeout (2), a question (3) or pause (5). A missing report or a vanished dev adds a
+  comment. Check the exit code and the ticket. If the work is ready for review and the ticket is still `doing`,
+  run `claudex-ticket set <ID> --status review`. A new `ask` or `reply` puts a `review` ticket back in `doing`.
+  You still review the work and close the ticket after integration.
 - If you change code yourself on a dev's ticket, set `--assignee lead`. Keep `--dev` and append a line
   to the existing `--detail` describing your changes.
 - Never clear `--dev` when closing a ticket. It records who did the initial work.
