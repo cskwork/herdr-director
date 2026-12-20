@@ -137,7 +137,8 @@ and `claudex-dev inbox --mine --done N` after handling each one.
 ### Tickets and the Board
 
 The lead opens a ticket for each change. You can add your own with **+ New** in the side panel's **Tickets** tab or on the Board.
-New tickets go to a **Dev** by default. You can also assign them to the **Lead** or to **You**.
+**+ New** defaults to **Dev** and `backlog`. Creating a backlog ticket sends no notification to the lead.
+You can choose a different status or assign the ticket to the **Lead** or to **You** before saving.
 
 **Board** opens **Claudex Board** in its own Herdr tab. Switch between **Board** (Kanban, one column per status)
 and **List** (compact rows under collapsible status headings). Each project remembers your choice, and both views
@@ -159,6 +160,7 @@ The statuses are:
 | `review` | Work is done and waits for review and your go. |
 | `done` / `canceled` | Closed. Shown with **Show done**. |
 
+In **Board** or **List**, click **▶** on a backlog ticket to move it to `todo` and notify the lead without opening the editor.
 Click a ticket to edit its title, detail, estimate, dependencies, owner and status, or to post a comment.
 Cards show the estimate, the time spent in `doing`, the progress the dev reports and the comment count.
 **Filters** narrows the Board by status or owner, or to `NOW`, paused or waiting tickets.

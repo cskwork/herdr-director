@@ -782,8 +782,8 @@ a decision. Its revision starts at 1 and increases on every change.
   that message's turn: `working` seen, the terminal's `turn` counter changed, or 30 s at most. It rechecks
   readiness just before `hc send`, and asks the CLI only when the queue file changed (a failed answer is
   retried after 10 s).
-- The view's New ticket form assigns **Dev** by default (the CLI's default stays `lead`): a ticket the user
-  adds is work to hand off, and the lead may reassign it.
+- The New ticket form defaults to **Dev** and `backlog`. The CLI's `add` defaults remain `lead` and `todo`.
+  The Board and List shortcut runs the same user status change as saving `todo` in the editor.
 - For an unpaused `doing` ticket assigned to a named dev with no live terminal, the view shows
   **dispatching** for two minutes after `updated_at`, then a static **dev stopped** pill.
   Queued `new`, `now` and `reopen` notifications still show **dispatching** until the lead picks them up.

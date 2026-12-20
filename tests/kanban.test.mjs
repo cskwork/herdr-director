@@ -9,8 +9,8 @@ function load(name, result, imports = {}) {
   return Function(...Object.keys(imports), source + "\nreturn " + result)(...Object.values(imports));
 }
 
-const { sortTickets, ticketColumns, ticketView, listTickets, formatMinutes, overEstimate, ticketProgress,
-  commentRequired, commentError } = load("tickets", `({ sortTickets, ticketColumns, ticketView, listTickets,
+const { saveArgs, sortTickets, ticketColumns, ticketView, listTickets, formatMinutes, overEstimate, ticketProgress,
+  commentRequired, commentError } = load("tickets", `({ saveArgs, sortTickets, ticketColumns, ticketView, listTickets,
     formatMinutes, overEstimate, ticketProgress, commentRequired, commentError })`);
 const today = "2026-12-19T10:00:00Z", earlier = "2026-12-18T10:00:00Z";
 const ticket = (n, status, extra = {}) => ({ id: "T-" + n, title: "Task " + n, status,
@@ -183,7 +183,7 @@ function host() {
   const live = new Map([["cx-fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
     labels, colors, scroll, tips, styles, widths, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
-    elements, live,
+    elements, live, cx,
     async open(layout, root = "/repo") {
       h.part = new TicketsPart(root, layout && { layout });
       h.part.poll(cx);
@@ -191,6 +191,9 @@ function host() {
     },
     async render() {
       while (tasks.length) await tasks.shift();
+      h.draw();
+    },
+    draw() {
       labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
       sizes.clear(); fields.clear(); keys.clear();
       clicks.clear(); elements.clear();
@@ -612,15 +615,55 @@ test("the status menu responds to arrows and Enter without submitting the ticket
   await h.click("new");
   await h.click("status-trigger");
   await h.statusKey("down");
-  assert.equal(h.part.form.status, "todo");
+  assert.equal(h.part.form.status, "backlog");
   await h.statusKey("enter");
-  assert.equal(h.part.form.status, "doing");
+  assert.equal(h.part.form.status, "todo");
   assert.ok(!h.clicks.has("cxt-form-review"));
   await h.click("status-trigger");
   await h.statusKey("up");
   await h.statusKey("enter");
-  assert.equal(h.part.form.status, "todo");
+  assert.equal(h.part.form.status, "backlog");
   assert.equal(h.commands.length, 1);
+});
+
+test("Board and List move only backlog tickets to todo without opening the drawer", async () => {
+  for (const view of ["board", "list"]) {
+    const h = host();
+    h.items = [...tickets, ticket(5, "backlog", { assignee: "dev", waiting_on: ["T-2"] })];
+    await h.open("board");
+    await h.click("view-" + view);
+    await h.click("done");
+    for (const width of [400, 1200]) {
+      await h.resize({ width });
+      assert.deepEqual([...h.elements.keys()].filter(k => /^cxt-T-\d+-todo$/.test(k)), ["cxt-T-5-todo", "cxt-T-1-todo"]);
+      assert.equal(h.tips.filter(t => t === "Move to todo").length, 2);
+    }
+    await h.click("new");
+    assert.ok(!h.clicks.has("cxt-T-5-todo"));
+    await h.click("cancel");
+    let stopped = false;
+    h.cx.stop_propagation = () => { stopped = true; };
+    h.items = h.items.map(t => t.id === "T-5" ? { ...t, status: "todo" } : t);
+    h.clicks.get("cxt-T-5-todo")({}, h.cx);
+    assert.ok(stopped);
+    h.draw();
+    assert.ok(!h.elements.has("cxt-drawer") && !h.clicks.has("cxt-T-5-todo"));
+    await h.render();
+    assert.deepEqual(h.commands[1], ["python3", "/app/mods/claudex/bin/claudex-ticket", "set", "T-5",
+      "--root", "/repo", "--by", "user", "--json", "--status=todo", "--queue", "/app/data/claudex/ticket-queue.json"]);
+    assert.deepEqual(h.commands.map(cmd => cmd[2]), ["board", "set", "board"]);
+    assert.ok(!h.elements.has("cxt-drawer") && !h.elements.has("cxt-T-5-todo"));
+    assert.ok(h.clicks.has("cxt-T-1-todo"));
+  }
+});
+
+test("a failed move shows the error and keeps the backlog shortcut available", async () => {
+  const h = host();
+  await h.open("board");
+  h.saveError = "Cannot save tickets";
+  await h.click("T-1-todo");
+  assert.ok(h.labels.includes(h.saveError));
+  assert.ok(h.clicks.has("cxt-T-1-todo") && !h.elements.has("cxt-drawer"));
 });
 
 test("a card opens the existing editor, offers backlog and saves a status-only change through the CLI", async () => {
@@ -1009,21 +1052,43 @@ test("editor offers Resume for paused tickets, hides Force now on NOW, and can f
   assert.deepEqual(h.commands.at(-2).slice(-4), ["--priority", "now", "--queue", "/app/data/claudex/ticket-queue.json"]);
 });
 
-test("New defaults to Dev and todo, has dim hints and uses Detail for required reasons only", async () => {
-  for (const status of ["todo", "backlog", "blocked", "canceled"]) {
+test("add without a status leaves the default to the CLI", () => {
+  const args = saveArgs("/repo", null, { title: "Ship", assignee: "dev" }, "/queue");
+  assert.ok(!args.some(arg => arg.startsWith("--status")));
+});
+
+test("Board and List add to backlog by default and allow an explicit todo", async () => {
+  for (const view of ["board", "list"]) {
+    const h = host();
+    await h.open("board");
+    await h.click("view-" + view);
+    for (const status of ["backlog", "todo"]) {
+      await h.click("new");
+      assert.equal(h.part.form.status, "backlog");
+      h.part.form.title.set_value("Ship");
+      if (status === "todo") await h.status(status);
+      await h.render();
+      await h.click("save");
+      assert.ok(h.commands.at(-2).includes("--status=" + status));
+    }
+  }
+});
+
+test("New defaults to Dev and backlog, has dim hints and uses Detail for required reasons only", async () => {
+  for (const status of ["backlog", "todo", "blocked", "canceled"]) {
     const h = host();
     await h.open();
     await h.click("new");
     const form = h.part.form;
     assert.equal(form.assignee, "dev");
-    assert.equal(form.status, "todo");
+    assert.equal(form.status, "backlog");
     assert.ok(!h.fields.has("Comment") && !h.labels.includes("Comment"));
     for (const hint of ["Title (required)", "Detail", "Optional", "e.g. T-4, T-7"])
       assert.equal(h.fields.get(hint), "dim");
     form.title.set_value("Ship");
     await h.click("form-user");
     assert.equal(h.fields.get("Title (required)"), "fg");
-    if (status !== "todo") await h.status(status);
+    if (status !== "backlog") await h.status(status);
     const reason = ["blocked", "canceled"].includes(status);
     assert.equal(h.clicks.has("cxt-save"), !reason);
     if (reason) {

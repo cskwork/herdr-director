@@ -124,8 +124,11 @@ export function saveArgs(root, id, changes, queue) {
   if (changes.estimate_min !== undefined) by.push("--estimate", String(changes.estimate_min ?? "none"));
   if (changes.depends_on !== undefined) by.push(`--depends-on=${changes.depends_on || "none"}`);
   if (changes.comment) by.push(`--comment=${changes.comment}`);
-  if (!id) return ["add", ...by, `--status=${changes.status ?? "todo"}`, `--detail=${changes.detail ?? ""}`,
-    "--assignee", changes.assignee, "--queue", queue, "--", changes.title];
+  if (!id) {
+    // The form always supplies its selection. Callers omitting status inherit the CLI default.
+    if (changes.status != null) by.push(`--status=${changes.status}`);
+    return ["add", ...by, `--detail=${changes.detail ?? ""}`, "--assignee", changes.assignee, "--queue", queue, "--", changes.title];
+  }
   const args = ["set", id, ...by];
   if (changes.ci) {
     args.push(`--ci-revision=${changes.ci.revision}`);
@@ -444,7 +447,8 @@ export class TicketsPart {
     if (this.saving || this.form) return;
     this.saveError = null;
     const form = this.form = {
-      kind: ticket?.kind ?? "change", ticket, assignee: ticket?.assignee ?? "dev", status: ticket?.status ?? "todo", focus: cx.focus_handle(),
+      kind: ticket?.kind ?? "change", ticket, assignee: ticket?.assignee ?? "dev",
+      status: ticket?.status ?? "backlog", focus: cx.focus_handle(),
       trigger: cx.focus_handle(), menu: cx.focus_handle(), thread: ticket ? ScrollHandle.new() : null,
       title: InputState.new({ placeholder: "Title (required)", value: ticket?.title ?? "" }),
       detail: TextareaState.new({ placeholder: "Detail", value: ticket?.detail ?? "", rows: 3 }),
@@ -945,6 +949,17 @@ export class TicketsPart {
     return pill(`waits ${waiting[0]}${more}`, t.dim).tooltip(tip);
   }
 
+  moveToTodoButton(t, id) {
+    const disabled = this.form || this.saving;
+    return h_flex().id(`cxt-${id}-todo`).size(20).flex_none().items_center().justify_center()
+      .rounded(5).border_1().border_color(t.border).text_size(11).text_color(disabled ? t.dim : t.accent)
+      .tooltip(disabled ? "Finish editing the current ticket first" : "Move to todo")
+      .when(!disabled, el => el.cursor_pointer().hover(s => s.bg(t.selected)).on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (!this.form && this.byId.get(id)?.status === "backlog") this.save(id, { status: "todo" }, cx);
+      })).child("▶");
+  }
+
   row(t, ticket, live) {
     const { id, status, title, detail, updated_at, paused_at } = ticket;
     const grouped = this.layout === "board", narrow = grouped && !this.wide;
@@ -965,6 +980,7 @@ export class TicketsPart {
     heading
       .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
+      .when(grouped && status === "backlog", el => el.child(this.moveToTodoButton(t, id)))
       .when(ticket.kind === "investigation", el => el.child(pill(grouped ? "Investigation" : "INV", t.ansi5)
         .tooltip("Investigation · Markdown report")))
       .child(div().flex_1().min_w(0).truncate().tooltip(tip)
@@ -1039,7 +1055,8 @@ export class TicketsPart {
         .child(div().flex_1().min_w(0).font_semibold().overflow_hidden().when(fit, (el) => el.truncate())
           .when(Boolean(ticket.paused_at) || closed(status), (el) => el.text_color(t.dim))
           .when(closed(status), (el) => el.line_through()).child(title))
-        .when(ticket.priority === "now", (el) => el.child(nowBadge(t))))
+        .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
+        .when(status === "backlog", el => el.child(this.moveToTodoButton(t, id))))
       .when(Boolean(ticket.paused_at || ticket.waiting_on?.length || badge), (el) =>
         el.child(h_flex().gap(4).items_center().flex_wrap()
           .when(Boolean(ticket.paused_at), (row) => row.child(pill("PAUSED", t.ansi3)))
@@ -1191,7 +1208,7 @@ export class TicketsPart {
         if (wide !== this.wide) { this.wide = wide; cx.notify(); }
       }).child(deciding ? this.decisionList(t, seg) : this.board(t, live));
     return root.child(h_flex().flex_1().min_w(0).min_h(0).items_stretch().child(viewport)
-      .when(Boolean(editing), (el) => el.child(v_flex().id("cxt-drawer").flex_none().w(420).max_w("65%").min_w(280)
+      .when(Boolean(this.form), (el) => el.child(v_flex().id("cxt-drawer").flex_none().w(420).max_w("65%").min_w(280)
         .min_h(0).border_l_1().border_color(t.border).bg(t.chrome).child(editor()))));
   }
 }
