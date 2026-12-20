@@ -20,6 +20,9 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    (`claudex-update check --max-age 0`) and shows **Checking…**, then **✓ Up to date** or **Check failed** (reason
    on hover) for 5 s. When a release is known, from that click or the hourly check, it becomes **Update to vX** in
    the accent color. Hover for release notes. Settings → Changelog shows the same button.
+   **Lead outdated** appears when the lead's playbook is older or unknown. Hover for the versions and
+   last reminder. Click for **Tell it to re-read** (again when idle) or **Restart lead**. The badge
+   disappears once the lead acknowledges the current playbook.
    The project and any notice follow. The notice shortens first and shows its full text on hover. A bare shell
    offers **Start lead** or **Start anyway**. On the right, **Integration** shows the project's current level
    with a dropdown arrow. **Full auto** uses `ansi3` for the text and border. The menu marks the current level
@@ -266,7 +269,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   herdr-core terminals without a pane, labelled `claudex.role=dev`, `claudex.task`, `claudex.engine`,
   `claudex.lead`, `claudex.project`), `claudex-ticket` and `claudex-restart-lead`.
 - **Files it reads and writes**: `<appHome>/data/claudex/` (`config.json`, `state.json`, `install.json`,
-  `restart.json`, `ticket-queue.json`), the project's `.claudex/` (`tickets.json`, `learned.md`, `runs/`,
+  `leads.json`, `restart.json`, `ticket-queue.json`), the project's `.claudex/` (`tickets.json`, `learned.md`, `runs/`,
   `worktrees/`), project files through the editor, and `~/.claude*` / `~/.codex*` (session status, usage,
   account email; tokens are never read out), `~/.gemini/antigravity-cli/` (read only: `settings.json`'s model and
   its logs' sign-in line), and caches `agy models` / `agy usage` in `~/.cache/claudex/`.

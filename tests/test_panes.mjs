@@ -2863,3 +2863,126 @@ test("I'm away shows Full auto and both guardrails", async () => {
   assert.ok(h.labels.some(x => x.startsWith("Never automatic")));
   assert.ok(h.labels.some(x => x.startsWith("Automatic but flagged")));
 });
+
+async function playbookHost() {
+  const box = await watchHost(), { h, view, term } = box;
+  h.visible = true;
+  const stamp = { known: true, current: false, version: "0.1.20", current_version: "0.1.26",
+    path: "/app/mods/claudex/lead/LEAD.md", current_playbook: "a".repeat(64), started_at: h.now };
+  const roles = view.roles();
+  roles.lead.watch = false; // playbook reminders are independent of project event preferences
+  view.roles = () => roles;
+  const sync = [];
+  h.exec = (_, args) => {
+    if (args[1] !== "_lead") return { code: 1 };
+    sync.push([...args]);
+    if (args[2] === "notified") {
+      stamp.notified = args[8];
+      stamp.notified_at = h.now;
+    }
+    return { code: 0, stdout: JSON.stringify(stamp) };
+  };
+  const render = () => {
+    h.labels.length = 0;
+    view.renderBar({ ansi3: "yellow" });
+    return h.labels;
+  };
+  const open = () => { h.controls["claudex-playbook"].on_open_change(true, h.cx); return render(); };
+  return { ...box, stamp, sync, render, open };
+}
+
+test("both engine launchers stamp the lead before fresh start, resume and fresh fallback", async () => {
+  for (const key of ["claude", "codex"]) {
+    const h = host();
+    h.files[state] = JSON.stringify({ projects: { "/project": { lead: { engine: key } } } });
+    const { view } = await h.main();
+    const start = `_lead start '/app/data/claudex' '/project' ${key}`;
+    const fresh = view.leadArgv()[2], resume = view.leadArgv("old", false)[2];
+    assert.ok(fresh.includes(start) && fresh.indexOf(start) < fresh.indexOf(`'${key}'`));
+    assert.match(resume, /_lead resume .*'old' \|\| \{ .*_lead start /);
+    assert.ok(view.legacyLead(view.leadArgv(null, true, false)));
+  }
+});
+
+test("playbook badge, one reminder per hash, manual retry, restart and acknowledgement", async () => {
+  const { h, view, term, tick, stamp, sync, render, open } = await playbookHost();
+  term.status = "working";
+  await tick(10);
+  assert.deepEqual(sync[0].slice(1), ["_lead", "observe", "/app/data/claudex", "/project", "claude", term.address, "10000"]);
+  assert.ok(render().includes("Lead outdated"));
+  assert.match(h.tips["claudex-outdated"], /v0.1.20 → installed v0.1.26\nLast notified: never/);
+  assert.equal(h.keys.length, 0);
+  term.status = "done";
+  await tick(2);
+  term.turn++;
+  await tick(2);
+  assert.equal(h.keys.length, 0);
+  await tick(8);
+  assert.deepEqual([...h.keys[0]], ["send", term.address, "Claudex: updated to v0.1.26 since you read the playbook. "
+    + "Re-read /app/mods/claudex/lead/LEAD.md in full now and follow it from here, then run `claudex-dev lead-sync --ack`. No new authorization."]);
+  assert.equal(stamp.notified, stamp.current_playbook);
+  term.turn++;
+  await tick(24);
+  assert.equal(h.keys.length, 1);
+  assert.ok(open().includes("Tell it to re-read"));
+  assert.doesNotMatch(h.tips["claudex-outdated"], /never/);
+  h.clicks["claudex-reread"]({}, h.cx);
+  await tick(1);
+  assert.equal(h.keys.length, 2);
+  stamp.current_playbook = "b".repeat(64);
+  await tick(10);
+  assert.equal(h.keys.length, 2); // still waiting for the previous message's turn
+  term.turn++;
+  await tick(12);
+  assert.equal(h.keys.length, 3);
+  assert.ok(open().includes("Restart lead"));
+  h.clicks["claudex-lead-restart"]({}, h.cx);
+  assert.equal(view.restartPending.target, view.owned.lead);
+  view.restartPending = null;
+  stamp.current = true;
+  await tick(8);
+  assert.ok(!render().includes("Lead outdated"));
+});
+
+test("playbook reminders skip devs and shells, recheck core status and retry failed sends", async () => {
+  const { h, pane, term, tick, stamp, sync } = await playbookHost();
+  pane.program = shell;
+  await tick(9);
+  pane.program = engine;
+  term.labels = { "claudex.role": "dev" };
+  await tick(9);
+  assert.equal(sync.length, 0);
+  term.labels = {};
+  const get = h.get;
+  h.get = () => ({ code: 0, stdout: JSON.stringify({ ...term, status: "working" }) });
+  await tick(12);
+  assert.equal(h.keys.length, 0);
+  h.get = get;
+  h.hc = () => ({ code: 1 });
+  await tick(8);
+  assert.equal(h.keys.length, 1);
+  assert.ok(!stamp.notified);
+  h.hc = () => ({ code: 0 });
+  await tick(8);
+  assert.equal(h.keys.length, 2);
+  assert.equal(stamp.notified, stamp.current_playbook);
+});
+
+test("unchanged playbooks avoid new processes and edits in place still trigger a check", async () => {
+  const { h, stamp, sync, tick, render } = await playbookHost();
+  const registry = "/app/data/claudex/leads.json";
+  stamp.current = true;
+  h.files[registry] = "registered";
+  h.files[stamp.path] = "old";
+  await tick(20);
+  assert.equal(sync.length, 1);
+  stamp.current = false;
+  h.files[stamp.path] = "new";
+  await tick(10);
+  assert.equal(h.keys.length, 1);
+  assert.ok(render().includes("Lead outdated"));
+  stamp.current = true;
+  h.files[registry] = "acked";
+  await tick(10);
+  assert.ok(!render().includes("Lead outdated"));
+});

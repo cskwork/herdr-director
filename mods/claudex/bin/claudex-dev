@@ -17,6 +17,7 @@ is the source of truth for settings, commands and labels.
     claudex-dev inbox (<slug> | --mine) [--read N | --done N] [--json]
     claudex-dev stop  <name> [--log LOG]
     claudex-dev engines [--json]            (known dev engines and project permissions)
+    claudex-dev lead-sync [--ack] [--json] (check or acknowledge the installed lead playbook)
     claudex-dev integration [--json]        (lead integration level: ask, merge, push or auto)
     claudex-dev ls    [--all]               (devs of the current repository; --all: every project)
     claudex-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
@@ -1455,6 +1456,135 @@ def ticket_api() -> SimpleNamespace:
     return SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
 
 
+# ---------------------------------------------------------------- lead playbook
+
+def installed_playbook(data: Path, cache: dict | None = None) -> dict:
+    path = data.parents[1] / "mods/claudex/lead/LEAD.md"
+    if not path.is_file():
+        path = data / "lead/LEAD.md"
+    manifest = data / "install.json"
+
+    def identity(file: Path) -> list[int] | None:
+        try:
+            s = file.stat()
+        except FileNotFoundError:
+            return None
+        return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
+
+    # Only the warning hook reuses this snapshot. Compare both files even for --link installs.
+    key = [str(path), identity(path), identity(manifest)]
+    if isinstance(cache, dict) and cache.get("key") == key:
+        return cache
+    version = _read_json(manifest).get("version")
+    return {"key": key, "path": str(path), "version": version if isinstance(version, str) else None,
+            "playbook": hashlib.sha256(path.read_bytes()).hexdigest() if key[1] else None}
+
+
+def lead_status(terminal: str, entry: dict | None, installed: dict) -> dict:
+    read = (entry or {}).get("resumed_from", entry) or {}
+    return {"terminal": terminal, "known": entry is not None, "path": installed["path"],
+            "current": bool(installed["playbook"] and read.get("playbook") == installed["playbook"]),
+            "playbook": read.get("playbook"), "version": read.get("version"),
+            "current_playbook": installed["playbook"], "current_version": installed["version"]}
+
+
+def version_label(version: str | None) -> str:
+    return f"v{version}" if version else "unknown"
+
+
+def warn_lead(entry: dict) -> None:
+    if entry.get("ended_at"):
+        return
+    installed = installed_playbook(SETTINGS_DIR, entry.get("installed"))
+    status = lead_status("", entry, installed)
+    if not status["current"] and installed["playbook"]:
+        versions = f'{version_label(status["version"])} → {version_label(installed["version"])}'
+        message = (f'Claudex: this lead read an older playbook ({versions}). Re-read {installed["path"]} '
+                   'in full now, then run `claudex-dev lead-sync --ack`.')
+        print(" ".join(message.splitlines()), file=sys.stderr)
+
+
+@contextmanager
+def edit_leads(data: Path) -> Iterator[dict]:
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = ticket_api().Folder(os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+    try:
+        folder.lock()
+        raw = folder.read("leads.json")
+        leads = json.loads(raw) if raw is not None else {}
+        if not isinstance(leads, dict):
+            raise ValueError("invalid leads.json")
+        before = json.dumps(leads)
+        yield leads
+        after = json.dumps(leads)
+        if before != after:
+            folder.write("leads.json", after + "\n")
+    finally:
+        folder.close()
+
+
+def sync_lead(data: Path, terminal: str, action: str, project: str = "", engine: str = "",
+              created: int = 0, notified: str = "", started: int = 0) -> dict:
+    """Only the launch script and the mod's verified pane supply registration details."""
+    installed = installed_playbook(data)
+    if not terminal or action == "check":
+        entry = _read_json(data / "leads.json").get(terminal) if terminal else None
+        return lead_status(terminal, entry if isinstance(entry, dict) and not entry.get("ended_at") else None, installed)
+
+    with edit_leads(data) as leads:
+        entry = leads.get(terminal)
+        if not isinstance(entry, dict):
+            entry = None
+        now = time.time_ns() // 1_000_000
+        stamp = {"playbook": installed["playbook"], "version": installed["version"]}
+        unknown = {"playbook": None, "version": None}
+        launch = action in ("start", "resume")
+        if launch or (action == "observe" and (not entry or entry.get("started_at", 0) < created)):
+            prior = entry or {}
+            entry = leads[terminal] = {
+                "project": project, "engine": engine, **(stamp if launch else unknown),
+                "started_at": now if launch else created, "acked_at": None, "notified": None, "notified_at": None,
+            }
+            if action == "resume":
+                read = prior.get("resumed_from", prior)
+                entry["resumed_from"] = {key: read.get(key) for key in stamp}
+        if action == "end" and entry:
+            entry["ended_at"] = now
+        if entry is None or entry.get("ended_at"):
+            return lead_status(terminal, None, installed)
+        if action == "ack" and installed["playbook"]:
+            entry.update(stamp, acked_at=now)
+            entry.pop("resumed_from", None)
+        if action == "observe":
+            entry["project"] = project
+        if action == "notified" and entry["started_at"] == started:
+            entry.update(notified=notified, notified_at=now)
+        entry["installed"] = installed
+        return {**lead_status(terminal, entry, installed), "started_at": entry["started_at"],
+                "notified": entry.get("notified"), "notified_at": entry.get("notified_at")}
+
+
+def lead_sync(ack: bool, as_json: bool) -> int:
+    result = sync_lead(SETTINGS_DIR, os.environ.get("HC_TERMINAL_ID", ""), "ack" if ack else "check")
+    state = "not a known lead" if not result["known"] else "current" if result["current"] else "outdated"
+    if as_json:
+        print(json.dumps(result))
+    else:
+        print(f'{state} (lead {version_label(result["version"])}, installed {version_label(result["current_version"])})'
+              f' · {result["path"]}')
+    return 2 if not result["known"] else 0 if result["current"] else 1
+
+
+def mod_lead(action: str, data: str, project: str, engine: str, terminal: str = "", created: str = "0",
+             notified: str = "", started: str = "0") -> None:
+    if action not in ("start", "resume", "observe", "notified", "end") or engine not in LEAD_ENGINES:
+        raise ValueError("invalid lead registration")
+    result = sync_lead(Path(data), terminal or os.environ["HC_TERMINAL_ID"], action, project, engine,
+                       int(created), notified, int(started))
+    if terminal:
+        print(json.dumps(result))
+
+
 def away_command(args) -> dict:
     api = ticket_api()
     root = str(api.project_root(args.root).resolve(strict=True))
@@ -2163,6 +2293,9 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--root", help=argparse.SUPPRESS)
         p.add_argument("--data", type=Path, help=argparse.SUPPRESS)
     sub.add_parser("engines").add_argument("--json", action="store_true", help="print the engine array as JSON")
+    sync = sub.add_parser("lead-sync", description="Check this lead's installed playbook.")
+    sync.add_argument("--ack", action="store_true", help="acknowledge it after reading in full")
+    sync.add_argument("--json", action="store_true")
     sub.add_parser("integration", description="Print the lead's integration level (ask, merge, push or auto).").add_argument(
         "--json", action="store_true", help="include the source (project, config or default) as JSON")
     sub.add_parser("ls").add_argument("--all", action="store_true", help="devs of every project")
@@ -2173,6 +2306,14 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-return-statements,too-many-branches
     """CLI."""
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if terminal:
+        try:
+            entry = _read_json(SETTINGS_DIR / "leads.json").get(terminal)
+            if isinstance(entry, dict):
+                warn_lead(entry)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass  # A warning must never change command output or exit status.
     ap = parser()
     a = ap.parse_args(argv)
     if hasattr(a, "timeout") and not math.isfinite(a.timeout):
@@ -2219,6 +2360,8 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
         if a.cmd == "name":
             print(term_name(a.name))
             return 0
+        if a.cmd == "lead-sync":
+            return lead_sync(a.ack, a.json)
         if a.cmd == "integration":
             level, source = integration(project_root(os.getcwd()))
             print(json.dumps({"integration": level, "source": source}) if a.json else level)
@@ -2259,6 +2402,12 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["_lead"]:
+        try:
+            mod_lead(*sys.argv[2:])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+            sys.exit(f"Cannot sync lead playbook: {exc}")
+        sys.exit(0)
     if len(sys.argv) > 3 and sys.argv[1] == "_feed":
         # hc run starts with the core's PATH. Make milestone commands available even with --no-bin.
         os.environ["PATH"] = str(Path(__file__).resolve().parent) + os.pathsep + os.environ.get("PATH", os.defpath)

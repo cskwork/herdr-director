@@ -1189,13 +1189,18 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (effort) out.push(...(claude ? ["--effort", effort] : ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`]));
     return out;
   }
-  leadCommand({ lead }, resume) {
+  leadCommand({ lead }, resume, stamp = true) {
     const { prefix, argv } = this.leadBase;
     const build = (extra) => [...prefix.map(quote), 'PATH="$lead_path"', ...[...argv, ...extra].map(quote)].join(" ");
     const prompt = this.prompts?.[lead.engine];
     const claude = lead.engine === "claude";
     const fresh = build(!prompt ? [] : claude ? ["--append-system-prompt", prompt] : [prompt]);
-    return resume ? `${build([claude ? "--resume" : "resume", resume])} || ${fresh}` : fresh;
+    if (!stamp) return fresh; // Compare an older guarded launcher during pane adoption.
+    // The split knows its terminal address only once Bash runs. Stamp before the agent can call either CLI.
+    const register = action => `python3 ${quote(toolPath("claudex-dev"))} _lead ${action} ${quote(settingsDir())} ${quote(this.project)} ${lead.engine}`;
+    const start = `${register("start")}; ${fresh}`;
+    const run = resume ? `${register("resume")}; ${build([claude ? "--resume" : "resume", resume])} || { ${start}; }` : start;
+    return `${run}\n${register("end")}`;
   }
   async loadPrompts() {
     const dir = `${modDir()}/lead`, legacy = `${settingsDir()}/lead`;
@@ -1213,7 +1218,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     } catch { this.notice = `Cannot read lead prompts in ${dir}`; }
   }
   // Both entry points run Bash. Only the first one needs to leave a shell behind.
-  leadArgv(resume = null, first = true) {
+  leadArgv(resume = null, first = true, stamp = true) {
     const shell = 'exec "${SHELL:-bash}" -i';
     if (this.needsConsent() || this.settingsError || this.loadingSettings || !this.leadBase) return ["bash", "-c", shell];
     const cd = `cd -- ${quote(this.folder())} || exit 1`;
@@ -1231,7 +1236,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         '    lead_path="$shims:$lead_path"', '  fi',
         `  printf '%s\\n' '#!/bin/sh' ${quote(`exec ${interpreter(name)} ${path} "$@"`)} > "$shims/${name}" && chmod 700 "$shims/${name}" || exit 1`, "fi");
     }
-    lines.push(this.leadCommand(this.roles(), resume));
+    lines.push(this.leadCommand(this.roles(), resume, stamp));
     const script = lines.join("\n");
     return ["bash", "-c", `${cd}\n${first ? `(\n${script}\n)\n${shell}` : script}`];
   }
@@ -1453,7 +1458,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (argv?.length !== 3 || argv[0] !== "bash" || argv[1] !== "-c" || typeof argv[2] !== "string") return false;
     // Guarded launches also existed before split markers. Never match the bare shell used on settings errors.
     const prepared = this.ready && this.leadBase && !this.settingsError && !this.loadingSettings;
-    if (prepared && argv[2].startsWith("cd -- ") && argv[2] === this.leadArgv()[2]) return true;
+    if (prepared && argv[2].startsWith("cd -- ") && (argv[2] === this.leadArgv()[2]
+        || argv[2] === this.leadArgv(null, true, false)[2])) return true;
     const script = argv[2], end = '; exec "${SHELL:-bash}" -i';
     const prefix = script.match(/^cd '(?:[^']|'\\'')*' \|\| exit 1; /);
     if (!prefix || !script.endsWith(end)) return false;
@@ -1945,7 +1951,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   // ── Lead control: start, restart on its session with the saved settings, swap roles ──
   // Observe the same lead session continuously, including while a scan or an hc lookup is in flight.
-  eventLead() {
+  eventLead(playbook = false) {
     const pane = this.leadOf(this.inTab()), engine = engineIn(pane);
     const term = engine && terminals().find(t => t.address === pane.terminal && localTerminal(t));
     const rev = shared("claudex.settings.rev") || 0;
@@ -1953,7 +1959,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         || !Number.isFinite(term.created_ms) || this.leadFolder(term) !== this.folder()
         || !this.ready || (this.building && this.onScreen()) || this.launching || this.restarting || this.restartPending
         || this.settingsError || this.loadingSettings || rev !== this.settingsRev || this.ticketSent
-        || this.needsConsent() || (this.roles().lead.watch === false && !this.returnPending)) {
+        || this.needsConsent() || (!playbook && this.roles().lead.watch === false && !this.returnPending)) {
       this.eventIdle = null;
       return null;
     }
@@ -1965,8 +1971,87 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return now - this.eventIdle.since >= 1500 ? this.eventIdle : null;
   }
 
+  // A session can outlive a mod update. Only adopt the verified local agent in our own lead pane.
+  syncPlaybook(cx, idle) {
+    if (!this.ready || this.syncingLead || this.launching || this.restarting || this.closed) return;
+    const pane = this.leadOf(this.inTab()), engine = engineIn(pane), target = this.owned.lead;
+    const term = engine && terminals().find(t => t.address === pane.terminal && localTerminal(t));
+    if (!term || term.program?.shell || term.labels?.[ROLE] === "dev" || !Number.isFinite(target?.created)) {
+      this.outdated = this.remindLead = this.syncedLead = null;
+      this.nextLeadSync = 0;
+      return;
+    }
+    const root = this.project;
+    if (!root || Date.now() < this.nextLeadSync) return;
+    this.nextLeadSync = Date.now() + POLL_MS;
+    const call = async (action, ...args) => {
+      const r = await tool("claudex-dev", ["_lead", action, settingsDir(), root, engine,
+        target.terminal, String(target.created), ...args], 5000);
+      if (r.code !== 0) throw new Error();
+      return JSON.parse(r.stdout);
+    };
+    this.syncingLead = true;
+    cx.spawn(async cx => {
+      try {
+        // Avoid spawning Python on unchanged polls. Compare the installed content too (including --link).
+        const [registry, manifest, text] = await Promise.all([readTextFile(`${settingsDir()}/leads.json`),
+          readTextFile(`${settingsDir()}/install.json`), readTextFile(`${modDir()}/lead/LEAD.md`)]);
+        const book = text ?? await readTextFile(`${settingsDir()}/lead/LEAD.md`);
+        const last = this.syncedLead;
+        if (registry && last?.target === target && last.root === root && last.engine === engine
+            && last.registry === registry && last.manifest === manifest && last.book === book && !this.remindLead
+            && (!this.outdated || !idle || this.outdated.notified === this.outdated.current_playbook)) return;
+        let state = await call("observe");
+        if (target !== this.owned.lead || this.project !== root || !state.known
+            || engineIn(this.leadOf(this.inTab())) !== engine) return;
+        const hash = state.current_playbook;
+        const manual = this.remindLead?.target === target && this.remindLead.started_at === state.started_at;
+        if (!state.current && hash && idle && idle.target === target && (manual || state.notified !== hash)) {
+          const version = /^\d+\.\d+\.\d+$/.test(state.current_version) ? " to v" + state.current_version : "";
+          const message = "Claudex: updated" + version + " since you read the playbook. Re-read "
+            + oneLine(state.path) + " in full now and follow it from here, then run `claudex-dev lead-sync --ack`. No new authorization.";
+          if (await this.sendIdleLead(idle, message, true)) {
+            this.remindLead = null;
+            state = await call("notified", hash, String(state.started_at));
+          }
+        }
+        if (target !== this.owned.lead || this.project !== root) return;
+        this.syncedLead = { target, root, engine, registry, manifest, book };
+        this.outdated = state.known && !state.current && state.current_playbook ? { ...state, target } : null;
+        if (!this.outdated) {
+          this.remindLead = null;
+          if (this.openBarMenu === "claudex-playbook") this.openBarMenu = null;
+        }
+        cx.notify();
+      } catch {} finally { this.syncingLead = false; }
+    });
+  }
+
+  async sendIdleLead(idle, message, playbook = false) {
+    const ready = () => this.eventLead(playbook) === idle && !this.deliveringTickets && !this.deliveringEvents;
+    if (!ready()) return false;
+    // The UI can briefly lag behind core. Verify the pinned live terminal once more at the source.
+    const terminal = idle.target.terminal;
+    const r = await exec("hc", ["get", terminal, "--json"], { timeout: 1000 });
+    const term = r.code === 0 && JSON.parse(r.stdout);
+    if (!localTerminal(term) || term.program?.shell || term.address !== terminal || term.created_ms !== idle.target.created
+        || term.turn !== idle.turn || !["idle", "done"].includes(stateOf(term)) || term.labels?.[ROLE] === "dev"
+        || (idle.pid != null && term.foreground?.pid !== idle.pid)
+        || (term.status?.app && engineIn({ app: term.status.app }) !== idle.engine)
+        || this.leadFolder(term) !== this.folder() || !ready()) return false;
+    this.deliveringEvents = true;
+    this.ticketSent = { at: Date.now(), turn: idle.turn };
+    this.eventIdle = null;
+    try {
+      const sent = (await hcSend(terminal, message).catch(() => null))?.code === 0;
+      if (!sent) this.ticketSent = null;
+      return sent;
+    } finally { this.deliveringEvents = false; }
+  }
+
   watchProject(cx) {
-    const idle = this.eventLead(), root = this.project;
+    const idle = this.eventLead(true), root = this.project;
+    this.syncPlaybook(cx, idle);
     if (this.watching || !root || !this.ready || this.settingsError || this.loadingSettings
         || this.needsConsent() || (this.roles().lead.watch === false && !this.returnPending) || !this.mine()
         || Date.now() < this.nextWatch) return;
@@ -2002,20 +2087,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         if (!token || !idle || this.eventLead() !== idle || this.deliveringTickets) return;
         const message = eventMessage(batch.events);
         if (!message) return;
-        // The UI can briefly lag behind core. Verify the pinned live terminal once more at the source.
-        const terminal = idle.target.terminal;
-        const r = await exec("hc", ["get", terminal, "--json"], { timeout: 1000 });
-        const term = r.code === 0 && JSON.parse(r.stdout);
-        if (!localTerminal(term) || term.address !== terminal || term.created_ms !== idle.target.created
-            || term.turn !== idle.turn || !["idle", "done"].includes(stateOf(term)) || term.labels?.[ROLE] === "dev"
-            || (idle.pid != null && term.foreground?.pid !== idle.pid)
-            || (term.status?.app && engineIn({ app: term.status.app }) !== idle.engine)
-            || this.leadFolder(term) !== this.folder() || this.eventLead() !== idle || this.deliveringTickets) return;
-        this.deliveringEvents = true;
-        this.ticketSent = { at: Date.now(), turn: idle.turn };
-        this.eventIdle = null;
-        sent = (await hcSend(terminal, message).catch(() => null))?.code === 0;
-        if (!sent) this.ticketSent = null;
+        sent = await this.sendIdleLead(idle, message);
       } catch {
         if (this.project === root) { this.notice = warning; cx.notify(); }
       } finally {
@@ -2023,7 +2095,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           const finish = () => call(sent ? "ack" : "release", "--token", token);
           try { await finish(); } catch { await finish().catch(() => {}); }
         }
-        this.watching = this.deliveringEvents = false;
+        this.watching = false;
       }
     });
   }
@@ -3246,6 +3318,24 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
+  playbookMenu(t) {
+    const state = this.outdated;
+    const version = v => v ? "v" + v : "unknown";
+    const last = state.notified_at ? new Date(state.notified_at).toLocaleString() : "never";
+    const tip = `Lead ${version(state.version)} → installed ${version(state.current_version)}\nLast notified: ${last}`;
+    const trigger = this.buttonFrame(t, "claudex-outdated", tip, true, t.ansi3).child("Lead outdated");
+    return this.barPopover(t, "claudex-playbook", trigger, (panel, close) => panel
+      .child(this.btn(t, "claudex-reread", "Tell it to re-read", "Remind the lead when idle.", cx => {
+        close(cx);
+        this.remindLead = state;
+        this.nextLeadSync = 0;
+      }))
+      .child(this.btn(t, "claudex-lead-restart", "Restart lead", "Restart when the lead is idle.", cx => {
+        close(cx);
+        if (this.currentLead(state.target)) this.restartLead(cx, "Claudex updated");
+      })));
+  }
+
   barMenu(t, roles) {
     const trigger = this.buttonFrame(t, "claudex-more", "Settings, Swap and Layout", true).text_size(16).child("⋯");
     return this.barPopover(t, "claudex-actions", trigger, (panel, close) => panel
@@ -3286,6 +3376,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return root
       .child(title)
       .child(this.updateButton(t))
+      .when(Boolean(this.outdated && this.outdated.target === this.owned.lead && engineIn(lead)),
+        el => el.child(this.playbookMenu(t)))
       .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(folder).child(base(folder)))
       .when(Boolean(limit), el => {
         const used = this.devs(terminals()).length;

@@ -127,6 +127,8 @@ within scope and safe under these rules, use a waiting decision. A flag never gr
   Otherwise ask the user whether to merge, keep or drop the work and leave the worktree and branch
   untouched until they answer. Never reopen or re-close the ticket yourself.
   On "the user reopened", treat it like a new ticket.
+- At session start, immediately after reading this playbook in full, run `claudex-dev lead-sync --ack`.
+  Whenever Claudex warns you, re-read the indicated playbook in full now, run the same command and follow it.
 - At session start and before splitting work, read `<root>/.claudex/learned.md` (`claudex-ticket learned`)
   and follow it. When a pattern is clear, add `  - rule: <generalisation>` under the relevant entry (two spaces).
 - A ticket the user added (announced by Claudex as above) is a user request. Split the work, set its

@@ -1609,6 +1609,16 @@ def label_project(root: str) -> None:
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.DEBUG if os.environ.get("CLAUDEX_DEBUG") else logging.WARNING,
                         format="claudex-ticket: %(message)s")
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if terminal:
+        try:
+            home = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "herdr-app"))
+            entry = json.loads((home / "data/claudex/leads.json").read_text(encoding="utf-8")).get(terminal)
+            if isinstance(entry, dict):
+                import runpy
+                runpy.run_path(str(Path(__file__).resolve().with_name("claudex-dev")))["warn_lead"](entry)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, ImportError):
+            pass  # A warning must never change command output or exit status.
     args = parser().parse_args(argv)
     meta = None
     try:

@@ -364,6 +364,37 @@ If the lead's tools lack execute permission, temporary launchers invoke them thr
 The mod looks for each lead prompt and `LEAD.md` under `mods/claudex/lead` first and uses the legacy
 `data/claudex/lead` copy when missing.
 
+## Lead playbook and `claudex-dev lead-sync [--ack] [--json]`
+
+`$HERDR_APP_HOME/data/claudex/leads.json` maps local terminal addresses to lead sessions. Writers lock
+the data directory and replace the file atomically with mode 0600. A typical entry looks like this.
+
+```json
+{
+  "t7": {
+    "project": "/abs/root", "engine": "codex", "playbook": "<sha256>", "version": "0.1.25",
+    "started_at": 1797497030000, "acked_at": null, "notified": null, "notified_at": null
+  }
+}
+```
+
+- Times are epoch milliseconds. Start and restart stamp the SHA-256 of the installed `LEAD.md` bytes
+  (mod first, legacy copy second). The version in `install.json` is for display only. An owned running
+  lead discovered without a record starts with null playbook and version. A resumed conversation gets
+  no initial prompt, so `resumed_from` retains its previous playbook and version, unknown if absent,
+  until acknowledgement. A failed resume falls back to a fresh launch. On exit the launcher sets
+  `ended_at` so the shell is silent while the prior reading remains available for a restart.
+- From the registered `HC_TERMINAL_ID`, `lead-sync` reports the effective reading and installation.
+  JSON includes `terminal`, `known`, `current`, `playbook`, `version`, `current_playbook`, `current_version`
+  and absolute `path`. Exit 0 means current, 1 outdated or unreadable and 2 unknown lead. After reading
+  in full, `--ack` records the current hash, version and `acked_at`. An unknown terminal cannot register itself.
+- Both CLIs warn an outdated lead once per invocation on stderr. The optional `installed` cache in each
+  entry lets them check file identities and reuse the hash and display version with one registry read.
+  A changed file triggers a fresh lookup. Unregistered terminals receive no warning.
+- The mod sends one reminder per installed hash to its verified idle lead, independently of Wake on events.
+  It shares the event turn guard. A successful send records `notified` (hash) and `notified_at`.
+  **Tell it to re-read** requests another reminder when idle. A reminder grants no authorization.
+
 ## CLI help
 
 `claudex-dev integration [--json]` reads the main checkout's current level on each call, including from
