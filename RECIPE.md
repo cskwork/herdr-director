@@ -210,7 +210,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   replaces the list. In Board, it opens in a drawer about 420 px wide to the right of the cards.
   Save or cancel before opening another ticket. Both forms have a title, detail, estimate in minutes,
   dependencies, a status menu and **Lead / Dev / You** assignment. Each known dependency shows its title
-  and status below the field. **+ New** defaults to **Dev** and `todo`. Creating a `blocked` or `canceled`
+  and status below the field. **+ New** defaults to **Dev** and `backlog` (no lead notification); **▶** on a backlog card moves it to `todo`. Creating a `blocked` or `canceled`
   ticket uses the required detail as its reason. Existing tickets show a counted, scrollable comment
   thread with a **First comment** link when it overflows. **Comment** posts just the comment. **Save**
   includes it with the other edits. Moving to `blocked` or `canceled` requires a fresh comment.
