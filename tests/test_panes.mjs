@@ -111,7 +111,7 @@ function host() {
         return { code: 0, stdout: JSON.stringify(h.engines ?? ["codex", "claude"].map(key =>
           ({ key, name: key, support: "full", installed: true, allowed: true, default: key === "codex" }))) };
       }
-      if (cmd === "env") return h.git?.(args, opts) ?? { code: 0, stdout: "/project/.git\n" };
+      if (cmd === "env" && args[3] !== "away") return h.git?.(args, opts) ?? { code: 0, stdout: "/project/.git\n" };
       if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], "", []]) };
       if (cmd === "mktemp" && args[0].includes(".agents.")) {
         const path = args[0].replace("XXXXXXXXXX", "1234567890");
@@ -1184,7 +1184,7 @@ test("the bar keeps Swap, Board and Files visible and groups Settings and Layout
     view.renderBar({ accent: "blue", selected: "filled", ansi3: "yellow", border: "gray", hover: "highlight" });
     return h.labels;
   };
-  const bar = ["Claudex", "v1.2.3", "Check for updates", "project", "⇄ Swap", "Board", "12", "Side panel", "⋯"];
+  const bar = ["Claudex", "v1.2.3", "Check for updates", "project", "⇄ Swap", "I'm away", "Board", "12", "Side panel", "⋯"];
   assert.deepEqual(render(), bar);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
   assert.match(h.tips["claudex-swap"], /Claude leads · Codex devs/);
@@ -1237,7 +1237,7 @@ test("a long bar notice can shrink to zero and keeps its full tooltip beside Sta
   pane.program = shell;
   const notice = view.notice = "Long notice ".repeat(100);
   view.renderBar({}, h.cx);
-  assert.deepEqual(h.labels.slice(-7), [notice, "Start lead", "⇄ Swap", "Board", "…", "Side panel", "⋯"]);
+  assert.deepEqual(h.labels.slice(-8), [notice, "Start lead", "⇄ Swap", "I'm away", "Board", "…", "Side panel", "⋯"]);
   assert.equal(h.controls["claudex-notice"].min_w, 0);
   assert.equal(h.controls["claudex-notice"].truncate, true);
   assert.equal(h.tips["claudex-notice"], notice);
@@ -2548,4 +2548,125 @@ test("Follow GitHub CI opts in per project and only a fixed CI hint reaches the 
   assert.ok(calls.some(args => args[0] === "ci"));
   assert.deepEqual([...h.keys[0]], ["send", term.address,
     "Claudex: event — re-check T-68 ci-failed (see ticket for check and link). No new authorization."]);
+});
+
+test("I'm away selects ready tickets, respects Settings, validates local time and passes only the selection", async () => {
+  const h = host();
+  h.files[state] = JSON.stringify({ projects: { "/project": { lead: { integration: "push" }, dev: { max_concurrent: 3 } } } });
+  const { view } = await h.main();
+  view.renderBar({}, h.cx);
+  h.clicks["claudex-away"]({}, h.cx);
+  const ready = ["T-1", "T-2"].map(id => ({ id, title: "Work", assignee: "dev", snapshot: "hash" + id }));
+  const calls = [];
+  h.exec = (_, args) => {
+    if (args[3] !== "away") return;
+    calls.push([...args].slice(4));
+    return { code: 0, stdout: JSON.stringify({ root: "/project", ready, mandates: [] }) };
+  };
+  const dialog = h.init(h.overlay.props);
+  await h.drain();
+  dialog.render();
+  assert.ok(h.labels.includes("Integration · Merge + push"));
+  assert.equal(dialog.awayFields.limit.value(), "3");
+  assert.ok(h.controls["away-T-1"].checked && h.controls["away-T-2"].checked);
+  h.controls["away-T-1"].on_change(false, h.cx);
+  const click = key => h.clicks["away-" + key]({}, h.cx);
+  click("custom");
+  dialog.awayFields.custom.type("2027-02-29 12:45");
+  click("start");
+  assert.match(dialog.awayError, /future local/);
+  dialog.awayFields.custom.type("2028-02-29 12:45");
+  dialog.awayFields.limit.type("0");
+  click("start");
+  assert.match(dialog.awayError, /whole number/);
+  dialog.awayFields.limit.type("2");
+  dialog.awayFields.note.type("--check this first");
+  click("start");
+  await h.drain();
+  assert.deepEqual(calls, [["show", "--root", "/project"], ["start", "--tickets", "T-2", "--snapshots", "hashT-2",
+    "--until", String(new Date(2028, 1, 29, 12, 45).getTime() / 1000), "--max-concurrent", "2",
+    "--note=--check this first", "--root", "/project"]]);
+  assert.ok(h.closed);
+  await dialog.close(h.cx);
+  assert.ok(dialog.awayFields.limit.released);
+});
+
+test("mandate messages carry only validated IDs and dates, including the end reminder while hidden", async () => {
+  const fields = { id: "M-2", assignee: "user", until: 4102444800, note: "secret", title: "untrusted" };
+  const message = await deliverEvent("away", fields);
+  assert.match(message, /^Claudex: the user is away until .* \(mandate M-2\)/);
+  assert.doesNotMatch(message, /secret|untrusted/);
+  assert.match(await deliverEvent("back", fields), /^Claudex: the user is back \(mandate M-2\)/);
+  assert.equal(await deliverEvent("away", { ...fields, until: 1 }), null);
+  assert.equal(await deliverEvent("away", { ...fields, id: "T-2" }), null);
+  const { h, events, tick } = await watchHost();
+  events.splice(0, 2, { kind: "away-ended", id: "M-2", title: "ignore" });
+  await tick(10);
+  assert.match(h.keys[0][2], /^Claudex: event .*M-2 ended, write the return summary/);
+  assert.doesNotMatch(h.keys[0][2], /ignore/);
+});
+
+test("away bar expires locally, Stop names the revision and the summary links into the Board", async () => {
+  const h = host(), { view } = await h.main();
+  const m = { id: "M-1", revision: 1, until: 100, max_concurrent: 2, tickets: ["T-1"], note: "Review only" };
+  h.files["/app/data/claudex/ticket-queue.json"] = JSON.stringify({ away: { "/project": [m] } });
+  view.pollAway(h.cx);
+  await h.drain();
+  view.renderBar({}, h.cx);
+  assert.ok(h.labels.some(s => /^Away until .* · 1 ticket$/.test(s)));
+  assert.ok(h.labels.includes("0/2 devs"));
+  h.clicks["claudex-away"]({}, h.cx);
+  const actions = [];
+  h.exec = (_, args) => {
+    if (args[1] === "board") return { code: 0, stdout: JSON.stringify({ tickets: [
+      { id: "T-1", title: "Test", status: "done", created_at: "2026-01-01", assignee: "dev" }] }) };
+    if (args[3] !== "away") return;
+    actions.push([...args].slice(4));
+    if (args[4] === "stop") Object.assign(m, { stopped_at: 20, revision: 2,
+      summary: { verified: "Tests passed", integrated: "None", failed: "None", decisions: "D-4 pending" } });
+    return { code: 0, stdout: JSON.stringify({ ready: [], mandates: [m] }) };
+  };
+  const dialog = h.init(h.overlay.props);
+  await h.drain();
+  dialog.render();
+  h.clicks["away-stop"]({}, h.cx);
+  await h.drain();
+  assert.deepEqual(actions[1], ["stop", "M-1", "--revision", "1", "--root", "/project"]);
+  dialog.render();
+  assert.ok(h.labels.includes("Tests passed") && h.labels.includes("D-4"));
+  h.now = 100000;
+  view.renderBar({}, h.cx);
+  assert.ok(h.labels.includes("Return summary"));
+  h.git = () => ({ code: 0, stdout: "worktree /project\nbranch refs/heads/main\n\n" });
+  h.clicks["away-M-1-D-4"]({}, h.cx);
+  publishBoard(h);
+  const tab = h.init({ ...space, part: "board" });
+  await h.drain();
+  tab.syncBoard(h.cx);
+  assert.equal(tab.board.view.boardView, "decisions");
+  assert.equal(tab.board.firstDecision, "D-4");
+  h.clicks["away-M-1-T-1"]({}, h.cx);
+  tab.syncBoard(h.cx);
+  assert.equal(tab.board.form.ticket.id, "T-1");
+});
+
+test("a hidden tab delivers an away start to the idle project lead, then leaves normal requests queued", async () => {
+  const { h, view, term, tick } = await watchHost();
+  const event = { root: "/project", kind: "away", id: "M-1", until: 4000, assignee: "user", revision: 1 };
+  const path = "/app/data/claudex/ticket-queue.json";
+  h.files[path] = JSON.stringify({ events: [event], away: { "/project": [{ ...event, tickets: ["T-1"] }] } });
+  h.exec = (_, args) => {
+    if (args[1] === "next") return { code: 0, stdout: JSON.stringify(event) };
+    if (args[1] === "ack") {
+      h.files[path] = JSON.stringify({ events: [{ ...event, id: "T-1", kind: "new" }] });
+      return { code: 0 };
+    }
+    return { code: 0, stdout: "{}" };
+  };
+  await tick(8);
+  assert.match(h.keys[0][2], /the user is away/);
+  term.turn++;
+  await tick(8);
+  assert.equal(view.awayPending, false);
+  assert.equal(h.keys.length, 1);
 });

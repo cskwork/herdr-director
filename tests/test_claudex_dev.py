@@ -2401,3 +2401,65 @@ def test_inbox_dev_feed_can_find_tools_and_custom_home(settings, monkeypatch, tm
     probe = "import os,shutil; print(os.environ['HERDR_APP_HOME']); print(shutil.which('claudex-dev'))"
     output = subprocess.check_output([*launch[:6], sys.executable, "-c", probe], text=True)
     assert output.splitlines() == [home, str(_PATH.resolve())]
+
+
+def test_away_admission_requires_current_selected_dev_and_both_limits(started, settings, monkeypatch):
+    hc = started([None])
+    root = settings.root
+    cd.ticket(root, "add", "Fix", "--assignee", "dev", "--dev", "fix")
+    cd.ticket(root, "add", "Other", "--assignee", "dev", "--dev", "other")
+    away = ["away", "start", "--root", root, "--tickets", "T-1", "--max-concurrent", "1",
+            "--until", "4102444800"]
+    assert cd.main(away) == 0
+    args = ["start", "fix", "--cwd", root]
+    assert cd.main(args) == 1
+    assert cd.main([*args, "--mandate", "M-2"]) == 1
+    assert cd.main(["start", "other", "--cwd", root, "--mandate", "M-1"]) == 1
+    args += ["--mandate", "M-1"]
+    hc.peers = {"cx-busy": peer(root, 1)}
+    assert cd.main(args) == 75
+    hc.peers = {}
+    cd.ticket(root, "set", "T-1", "--paused", "yes")
+    assert cd.main(args) == 1
+    cd.ticket(root, "set", "T-1", "--paused", "no", "--depends-on", "T-2")
+    assert cd.main(args) == 1
+    cd.ticket(root, "set", "T-1", "--depends-on", "none", "--title", "Changed scope")
+    assert cd.main(args) == 1
+    assert not hc.sent("run")
+    cd.ticket(root, "set", "T-1", "--title", "Fix", "--status", "doing")
+    hc.states = [None, ("idle", 0)]
+    assert cd.main(args) == 0
+    assert cd.main(["away", "stop", "M-1", "--root", root, "--revision", "1"]) == 0
+    assert cd.main(["ask", "fix", "--file", _brief(settings.tmp), "--mandate", "M-1"]) == 1
+    assert cd.main(["reply", "fix", "continue"]) == 1
+    assert not hc.sent("send")
+    assert cd.main(["away", "resume", "M-1", "--root", root]) == 0
+    assert cd.main(args) == 1
+    assert cd.main(args[:-2]) == 0
+    assert cd.main(away) == 1  # still doing
+    cd.ticket(root, "set", "T-1", "--status", "todo")
+    assert cd.main(away) == 0
+    monkeypatch.setattr(cd.time, "time", lambda: 4102444800)
+    assert cd.main([*args[:-1], "M-2"]) == 1
+    assert cd.main(args[:-2]) == 1
+
+
+def test_away_checks_inbox_delivery_only(inbox_dev, tmp_path_factory, monkeypatch):
+    box, target, hc = inbox_dev
+    monkeypatch.setattr(cd, "SETTINGS_DIR", tmp_path_factory.mktemp("herdr"))
+    root = box.root
+    cd.ticket(root, "add", "Fix", "--assignee", "dev", "--dev", "x")
+    assert cd.main(["away", "start", "--tickets", "T-1", "--max-concurrent", "1", "--until", "4102444800"]) == 0
+    cd.ticket(root, "set", "T-1", "--status", "doing")
+    assert cd.main(["note", "x", "Check existing tests"]) == 0
+    assert cd.main(["inbox", "x"]) == 0
+    deliver = ["inbox", "x", "--deliver", json.dumps(target)]
+    assert cd.main(deliver) == 1
+    assert cd.main([*deliver, "--mandate", "M-2"]) == 1
+    assert not hc.sent("send")
+    assert cd.main([*deliver, "--mandate", "M-1"]) == 0
+    assert len(hc.sent("send")) == 1
+    assert cd.main(["away", "stop", "M-1", "--revision", "1"]) == 0
+    assert cd.main(["note", "x", "Save for later"]) == 0
+    assert cd.main(deliver) == 1
+    assert len(hc.sent("send")) == 1

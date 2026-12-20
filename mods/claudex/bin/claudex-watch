@@ -186,11 +186,28 @@ def scan(data, now, snapshot, full):
             meta.close()
 
 
-def reserve(data, now, follow_ci):
+def ended_mandates(directory, root):
+    try:
+        private = json.loads((directory / "ticket-queue.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    return [m["id"] for m in private.get("away", {}).get(root, []) if ticket.away_status(m) != "active"]
+
+
+def observe_away(data, now, ended):
+    seen = data["watch"].get("away", 0)
+    for id_ in ended:
+        number = int(id_[2:])
+        if number > seen:
+            enqueue(data, now, "away-ended", id_)
+            data["watch"]["away"] = number
+
+
+def reserve(data, now, enabled, follow_ci):
     if data.get("claim", {}).get("until", 0) > now:
         return {}
-    events = [e for e in data["events"] if e["kind"] in KINDS
-              and (follow_ci or e["kind"] != "ci-failed")][:64]
+    events = [e for e in data["events"] if e["kind"] == "away-ended" or
+              (enabled and e["kind"] in KINDS and (follow_ci or e["kind"] != "ci-failed"))][:64]
     if not events:
         return {}
     token = secrets.token_hex(16)
@@ -368,17 +385,21 @@ def update(args):
         return poll_ci(args, root)
     if args.cmd in ("scan", "observe"):
         settings = ticket.watch_settings(args.data, root)
-        if settings.get("watch", True) is not True:
+        enabled = settings.get("watch", True) is True
+        ended = ended_mandates(args.data, root) if args.cmd == "scan" else []
+        if not enabled and not ended:
             return {"enabled": False}
     with project_events(args, root) as (data, _):
         now = int(time.time())
         result = {}
         if args.cmd in ("scan", "observe"):
+            observe_away(data, now, ended)
             full = args.cmd == "scan"
-            items = scan(data, now, json.loads(args.devs), full)
-            follow_ci = full and settings.get("follow_ci") is True
+            if enabled:
+                items = scan(data, now, json.loads(args.devs), full)
+            follow_ci = enabled and full and settings.get("follow_ci") is True
             if args.claim and full:
-                result = reserve(data, now, follow_ci)
+                result = reserve(data, now, enabled, follow_ci)
             if follow_ci and due_ci(data, items, now):
                 result["ci_due"] = True
         else:

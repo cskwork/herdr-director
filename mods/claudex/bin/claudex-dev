@@ -1044,7 +1044,8 @@ def send_outcome(term: str, text: str, seen: dict) -> str:
     return "shown" if marker in tail or "[Pastedtext" in tail else "absent"
 
 
-def send_line(term: str, text: str, force: bool = False, seen: dict | None = None) -> None:
+def send_line(term: str, text: str, force: bool = False, seen: dict | None = None,
+              check: Callable[[], None] | None = None) -> None:
     """Paste text into the dev and press enter, retrying while hc says it is still starting.
 
     A send that timed out may still land. For a dev `seen` idle before the first send, the text is sent again
@@ -1056,6 +1057,8 @@ def send_line(term: str, text: str, force: bool = False, seen: dict | None = Non
     timeouts = starting = 0
     pasted = False
     while True:
+        if check:
+            check()
         try:
             hc(*args, timeout=SEND_TIMEOUT_S)
             return
@@ -1414,6 +1417,61 @@ class DevSlotsFull(RuntimeError):
     """The project's running devs occupy all available slots."""
 
 
+def away_parser(sub) -> None:
+    actions = sub.add_parser("away", help="manage this project's away mandate").add_subparsers(
+        dest="action", required=True)
+    for action in ("show", "start", "stop", "resume", "summary"):
+        p = actions.add_parser(action)
+        p.add_argument("--root", type=Path, default=Path.cwd())
+        if action == "start":
+            p.add_argument("--tickets", required=True, metavar="T-1,T-2")
+            p.add_argument("--snapshots", help="expected ticket snapshots from away show")
+            p.add_argument("--until", type=int, required=True, help="Unix seconds")
+            p.add_argument("--max-concurrent", type=int, required=True)
+            p.add_argument("--note", default="")
+        if action in ("stop", "summary", "resume"):
+            p.add_argument("id", metavar="M-N")
+        if action in ("stop", "summary"):
+            p.add_argument("--revision", type=int, required=True)
+        if action == "summary":
+            for key in ("verified", "integrated", "failed", "decisions"):
+                p.add_argument("--" + key, required=True)
+
+
+@lru_cache(maxsize=1)
+def ticket_api() -> SimpleNamespace:
+    return SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
+
+
+def away_command(args) -> dict:
+    api = ticket_api()
+    root = str(api.project_root(args.root).resolve(strict=True))
+    return api.away_command(root, SETTINGS_DIR / "ticket-queue.json", args)
+
+
+def check_mandate(dev: DevTerminal, mandate: str, used: int | None = None, *,
+                  data: Path | None = None) -> None:
+    """Check at admission and again before input, including after a slow engine startup."""
+    snapshot = ticket_api().away_snapshot if mandate else None
+    items = open_tickets(dev) if mandate else []
+    queue = _load_json((data or SETTINGS_DIR) / "ticket-queue.json")
+    if queue is None or not isinstance(queue.get("away", {}), dict):
+        raise ValueError("Cannot verify away mandates. Check the private ticket queue.")
+    records = queue.get("away", {}).get(dev.root, [])
+    m = records[-1] if records else None
+    if not mandate and (not m or m.get("returned_at")):
+        return
+    if not mandate or not m or m["id"] != mandate or m["stopped_at"] is not None or time.time() >= m["until"]:
+        raise ValueError("Dispatch on hold. Check claudex-dev away show and the mandate ID.")
+    if not items or any(t["id"] not in m["tickets"] or snapshot(t) != m["scope"][t["id"]]["snapshot"]
+                        or t.get("assignee") != "dev" or t.get("paused_at")
+                        or t.get("status") not in ("todo", "doing", "review") or t.get("waiting_on")
+                        for t in items):
+        raise ValueError(f"{mandate}: check assigned tickets for {dev.name}, scope, pauses and waits.")
+    if used is not None and used >= m["max_concurrent"]:
+        raise DevSlotsFull(f"{used}/{m['max_concurrent']} devs under {mandate}: waiting for a dev slot.")
+
+
 def check_dev_slots(root: str, used: int) -> None:
     """Read the current limit after acquiring number_lock, even if Settings changed while waiting."""
     state = _load_json(STATE)
@@ -1448,7 +1506,7 @@ def choose_number(dev: DevTerminal, peers: list[dict]) -> int:
     return number
 
 
-def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec) -> tuple[DevTerminal, dict]:
+def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec, mandate: str = "") -> tuple[DevTerminal, dict]:
     """Called under number_lock. Verify the launch before publishing its number on tickets."""
     dev = DevTerminal(name, root)
     old = dev.lookup(include_dead=True)
@@ -1460,6 +1518,7 @@ def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec) -> tupl
     instance = secrets.token_hex(16)
     args = run_args(name, cwd, spec, task, root, instance, number)
     launch = next(a.partition("=")[2] for a in args if a.startswith("claudex.launch="))
+    check_mandate(dev, mandate, None if reuse else len(peers))
     if reuse:
         if (old["labels"].get("claudex.engine") != spec.engine or old["labels"].get("claudex.launch") != launch
                 or old.get("cwd") != cwd):
@@ -1475,6 +1534,7 @@ def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec) -> tupl
             raise EngineMismatch(f"claudex-dev: engine {spec.engine} is not installed. Check claudex-dev engines.")
         if old:
             hc("rm", dev.address)
+            check_mandate(dev, mandate, len(peers))  # removal can outlast the remaining mandate
         # A concurrent creator could acquire the name between lookup and run.
         dev = DevTerminal(name, root, launch=launch, instance=instance, fresh=True)
         hc(*args)
@@ -1492,7 +1552,8 @@ def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec) -> tupl
 
 
 def start(name: str, cwd: str, task: str = "", effort: str | None = None, model: str | None = None,
-          engine: str = "", mode: str = "", dry_run: bool = False, account: str | None = None) -> DevTerminal | str:
+          engine: str = "", mode: str = "", dry_run: bool = False, account: str | None = None,
+          mandate: str = "") -> DevTerminal | str:
     """Return a verified terminal, or a redacted command preview for --dry-run."""
     cwd = str(Path(cwd).resolve())
     root = project_root(cwd)
@@ -1500,7 +1561,7 @@ def start(name: str, cwd: str, task: str = "", effort: str | None = None, model:
     if dry_run:
         return preview(run_args(name, cwd, spec, task, root))
     with number_lock(root):
-        dev, info = launch_dev(name, cwd, task, root, spec)
+        dev, info = launch_dev(name, cwd, task, root, spec, mandate)
     label_project(root)
     term = dev.display()
     if not dev.fresh:
@@ -1670,7 +1731,8 @@ def check_expect(dev: DevTerminal, expect: str, info: dict, cwd: str = "") -> in
 
 
 def ask(name: str, prompt_file: str, expect: str = "", log_path: str = "", timeout: float = 3600,
-        cwd: str = "", run_dev: DevTerminal | None = None, if_clean: str | None = None) -> int:
+        cwd: str = "", run_dev: DevTerminal | None = None, if_clean: str | None = None,
+        mandate: str = "") -> int:
     """Send the prompt file to the dev, wait for its turn to end, check the expected output."""
     dev = run_dev or DevTerminal(name, project_root(cwd or os.getcwd()))
     info = dev.lookup()
@@ -1695,7 +1757,8 @@ def ask(name: str, prompt_file: str, expect: str = "", log_path: str = "", timeo
 
     def send():
         send_line(term, f"Read the file {prompt} and follow it exactly: it is your complete brief "
-                        f"(ignore its first line if it is an HTML comment).", seen=info)
+                        f"(ignore its first line if it is an HTML comment).", seen=info,
+                  check=lambda: check_mandate(dev, mandate))
 
     def finish():
         try:
@@ -1730,7 +1793,7 @@ def wait(name: str, expect: str = "", log_path: str = "", timeout: float = 3600)
 
 
 def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = None,  # pylint: disable=too-many-arguments
-          expect: str = "", log_path: str = "", timeout: float = 3600) -> int:
+          expect: str = "", log_path: str = "", timeout: float = 3600, mandate: str = "") -> int:
     """Answer a blocked or idle dev (text, a file pointer, or keys), then wait for the turn it resumes."""
     dev = DevTerminal(name, project_root(os.getcwd()))
     info = dev.lookup()
@@ -1757,9 +1820,10 @@ def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = No
 
     def send():
         if keys:
+            check_mandate(dev, mandate)
             hc("keys", term, *keys)
         else:
-            send_line(term, text, force=st in STUCK, seen=info)
+            send_line(term, text, force=st in STUCK, seen=info, check=lambda: check_mandate(dev, mandate))
 
     def finish():
         code = await_turn(dev, info.get("turn") or 0, timeout, log_path)
@@ -1778,6 +1842,7 @@ class Inbox:
     def __init__(self, data: Path, root: str, slug: str):
         if not slug or not re.fullmatch(r"[a-z0-9_-]+", slug):
             raise ValueError("expected a dev slug")
+        self.data = data
         self.directory = inbox_dir(data, root)
         self.root, self.slug = root, slug
         self.file = slug + ".json"
@@ -1865,7 +1930,7 @@ class Inbox:
         finally:
             meta.close()
 
-    def deliver(self, target: dict) -> bool:
+    def deliver(self, target: dict, mandate: str = "") -> bool:
         """Reserve only unread notes from this launch. Never hold the writer lock across hc."""
         if (not isinstance(target, dict) or not all(isinstance(target.get(k), str) and target[k]
                 for k in ("instance", "address")) or "/" in target["address"] or target["address"].startswith("-")
@@ -1879,6 +1944,7 @@ class Inbox:
             return False
         if not self.eligible():
             return False
+        check_mandate(dev, mandate, data=self.data)
         now = time.time_ns() // 1000000
         stamp = dict(instance=dev.instance, turn=target["turn"], at=now)
         with self.edit() as box:
@@ -1915,11 +1981,6 @@ class Inbox:
         return False
 
 
-@lru_cache(maxsize=1)
-def ticket_api() -> SimpleNamespace:
-    return SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
-
-
 def inbox_command(args: argparse.Namespace) -> int:
     if getattr(args, "mine", False) and (args.root or args.deliver is not None):
         raise ValueError("--mine uses the calling worktree")
@@ -1933,7 +1994,7 @@ def inbox_command(args: argparse.Namespace) -> int:
     if getattr(args, "deliver", None) is not None:
         for key in ("HC_TERMINAL_ID", "HC_SCOPE"):
             os.environ.pop(key, None)
-        print(json.dumps({"sent": inbox.deliver(json.loads(args.deliver))}))
+        print(json.dumps({"sent": inbox.deliver(json.loads(args.deliver), args.mandate)}))
         return 0
     result = inbox.change(args)
     if args.json:
@@ -2000,9 +2061,12 @@ def parser() -> argparse.ArgumentParser:
     """The CLI."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    away_parser(sub)
     for cmd in ("start", "ask", "run", "wait", "reply", "stop"):
         p = sub.add_parser(cmd)
         p.add_argument("name")
+        if cmd in {"start", "run", "ask", "reply"}:
+            p.add_argument("--mandate", default="", metavar="M-N", help="required during an absence")
         if cmd in {"start", "run"}:
             p.add_argument("--cwd", required=cmd == "run")
             p.add_argument("--task", default="")
@@ -2038,6 +2102,7 @@ def parser() -> argparse.ArgumentParser:
     target.add_argument("name", nargs="?")
     target.add_argument("--mine", action="store_true", help="use this worktree and mark pending notes read")
     target.add_argument("--path", action="store_true", help=argparse.SUPPRESS)
+    inbox.add_argument("--mandate", default="", help=argparse.SUPPRESS)
     action = inbox.add_mutually_exclusive_group()
     action.add_argument("--done", type=int, metavar="N")
     action.add_argument("--read", type=int, metavar="N")
@@ -2066,6 +2131,9 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
             ap.error("start requires --cwd unless --dry-run is given")
         a.cwd = os.getcwd()
     try:
+        if a.cmd == "away":
+            print(json.dumps(away_command(a), ensure_ascii=False))
+            return 0
         if a.cmd in ("start", "run"):
             if a.cmd == "run" and not a.task:
                 with open(a.file, encoding="utf-8") as brief:
@@ -2074,16 +2142,16 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
                         if heading:
                             a.task = re.sub(r"\s+#+$", "", heading[1]).strip()
                             break
-            dev = start(a.name, a.cwd, a.task, a.effort, a.model, a.engine, a.mode, a.dry_run, a.account)
+            dev = start(a.name, a.cwd, a.task, a.effort, a.model, a.engine, a.mode, a.dry_run, a.account, a.mandate)
             if isinstance(dev, str) or a.cmd == "start":
                 print(dev if isinstance(dev, str) else term_name(a.name))
                 return 0
-            code = ask(a.name, a.file, a.expect, a.log, a.timeout, a.cwd, dev)
+            code = ask(a.name, a.file, a.expect, a.log, a.timeout, a.cwd, dev, mandate=a.mandate)
             if not a.keep and code == 0 and dev.fresh and not dev.investigation:
                 stop(a.name, finished=dev)
             return code
         if a.cmd == "ask":
-            return ask(a.name, a.file, a.expect, a.log, a.timeout, if_clean=a.if_clean)
+            return ask(a.name, a.file, a.expect, a.log, a.timeout, if_clean=a.if_clean, mandate=a.mandate)
         if a.cmd == "wait":
             return wait(a.name, a.expect, a.log, a.timeout)
         if a.cmd == "reply":
@@ -2091,7 +2159,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
             if given != 1:
                 log.error("reply needs exactly one of: <text...>, --file F, --keys KEY...")
                 return 1
-            return reply(a.name, " ".join(a.text), a.file, a.keys, a.expect, a.log, a.timeout)
+            return reply(a.name, " ".join(a.text), a.file, a.keys, a.expect, a.log, a.timeout, a.mandate)
         if a.cmd in ("note", "inbox"):
             return inbox_command(a)
         if a.cmd == "stop":

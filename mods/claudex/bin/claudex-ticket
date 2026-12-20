@@ -14,6 +14,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import time
 from datetime import date, datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 from math import ceil
@@ -569,23 +570,32 @@ class Queue:
         os.close(self.fd)
 
     def events(self) -> list[dict]:
-        return read_queue(self.path)
+        # Mandates and notifications share one atomic write. Never discard an unreadable mandate.
+        text = self.dir.read(self.path.name)
+        self.data = json.loads(text) if text is not None else {"version": 1, "events": []}
+        if (not isinstance(self.data, dict) or self.data.get("version") != 1
+                or not isinstance(self.data.get("events"), list) or not isinstance(self.data.get("away", {}), dict)):
+            raise ValueError("invalid private queue")
+        return [e for e in self.data["events"] if isinstance(e, dict)]
 
     def save(self, events: list[dict]) -> None:
-        self.dir.write(self.path.name, dump({"version": 1, "events": events}))
+        self.dir.write(self.path.name, dump({**self.data, "events": events}))
 
 
-def read_queue(path: Path) -> list[dict]:
-    """A missing or unreadable queue holds nothing: nothing is ever delivered from a guess."""
+def read_queue(path: Path, root: str) -> tuple[list[dict], set[str]]:
+    """Pending user events and tickets needed for return links. Never guess on a read failure."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("version") != 1:
+            return [], set()
+        events = [e for e in data["events"] if isinstance(e, dict)]
+        selected = {k for m in data.get("away", {}).get(root, []) for k in m["tickets"]}
+        return events, selected
     except FileNotFoundError:
-        return []
-    except (OSError, ValueError) as exc:
+        return [], set()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         log.warning("ignoring the delivery queue %s: %s", path, exc)
-        return []
-    events = data.get("events") if isinstance(data, dict) and data.get("version") == 1 else None
-    return [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+        return [], set()
 
 
 def matches(event: dict, ticket: dict | None) -> bool:
@@ -615,6 +625,143 @@ def enqueue(queue: Queue, root: str, ticket: dict, event: dict, comment: str | N
         entry["comment"] = comment
     events = [e for e in queue.events() if not (e.get("root") == root and e.get("id") == ticket["id"])]
     queue.save(events + [entry])
+
+
+# ---------------------------------------------------------------- private away mandates
+
+AWAY_EVENTS = ("away", "back")
+
+
+def away_status(m: dict) -> str:
+    if m["stopped_at"] is not None:
+        return "stopped"
+    return "active" if time.time() < m["until"] else "expired"
+
+
+def away_event(root: str, m: dict, kind: str) -> dict:
+    return dict(root=root, id=m["id"], kind=kind, revision=m["revision"], until=m["until"], assignee="user")
+
+
+def matches_away(event: dict, mandates: list[dict]) -> bool:
+    m = next((m for m in mandates if m["id"] == event.get("id")), None)
+    if not m or event.get("kind") not in AWAY_EVENTS:
+        return False
+    if event["kind"] == "away":
+        if m != mandates[-1] or away_status(m) != "active":
+            return False
+    elif m["stopped_at"] is None:
+        return False
+    expected = away_event(event["root"], m, event["kind"])
+    # The lead may have written the summary before receiving the user's Stop.
+    if m["summary"]:
+        expected["revision"] -= 1
+    return all(event.get(k) == v for k, v in expected.items())
+
+
+def ack_away(root: str, args: argparse.Namespace) -> int:
+    with Queue(args.queue) as q:
+        events = q.events()
+        target = (root, args.id, args.kind, args.revision)
+        found = [e for e in events if (e.get("root"), e.get("id"), e.get("kind"), e.get("revision")) == target]
+        if found:
+            q.save([e for e in events if e not in found])
+    print(json.dumps({"acked": bool(found)}))
+    return 0
+
+
+def away_snapshot(ticket: dict) -> str:
+    fields = [ticket.get(k) for k in ("id", "created_at", "title", "detail", "assignee")]
+    return hashlib.sha256(json.dumps(fields + [ticket.get("kind", "change")]).encode()).hexdigest()
+
+
+def away_tickets(meta: Folder, root: str) -> tuple[list[dict], dict]:
+    path = f"{root}/.claudex/tickets.json"
+    store = parse_tickets(meta.read("tickets.json"), path)
+    check_ids(store, path)
+    index = TicketIndex(store["tickets"], now())
+    ready = [dict(id=t["id"], title=t["title"], assignee=t["assignee"], kind=t.get("kind", "change"),
+                  snapshot=away_snapshot(t))
+             for t in store["tickets"] if t["status"] == "todo" and t["assignee"] in ("lead", "dev")
+             and not t.get("paused_at") and not index.waiting_on(t)]
+    return ready, index.by_id
+
+
+def away_command(root: str, path: Path, args: argparse.Namespace) -> dict:
+    if Path(root) in path.resolve().parents:
+        raise ValueError("Away mandates require private Herdr data outside the checkout.")
+    meta, ready, tickets, error = None, [], {}, None
+    try:
+        if args.action in ("start", "show"):
+            try:
+                meta = Folder.metadata(Path(root), False)
+                if meta:
+                    meta.lock(exclusive=False)
+                    ready, tickets = away_tickets(meta, root)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                if args.action != "show":
+                    raise
+                error = f"Cannot read ready tickets: {exc}"  # Stop must remain available.
+        with Queue(path) as q:
+            events = q.events()
+            records = q.data.setdefault("away", {}).setdefault(root, [])
+            last = records[-1] if records else None
+            if args.action == "show":
+                for m in records:
+                    m["status"] = away_status(m)
+                    m["changed"] = [k for k in m["tickets"] if k not in tickets
+                                    or m["scope"][k]["snapshot"] != away_snapshot(tickets[k])]
+                return dict(root=root, mandates=records, ready=ready, error=error)
+            stamp = int(time.time())
+            if args.action == "start":
+                if last and away_status(last) == "active":
+                    raise Refused("Already away. Reopen the dialog to check the mandate.")
+                ids = args.tickets.split(",")
+                eligible = {t["id"]: t for t in ready}
+                if len(ids) != len(set(ids)) or not set(ids) <= eligible.keys():
+                    raise Refused("Select ready tickets only. Reopen the dialog to refresh the list.")
+                scope = {k: dict(title=eligible[k]["title"], snapshot=eligible[k]["snapshot"]) for k in ids}
+                if args.snapshots is not None and args.snapshots.split(",") != [scope[k]["snapshot"] for k in ids]:
+                    raise Refused("A ticket changed. Reopen the dialog to check its scope.")
+                if not stamp < args.until <= 253402300799:
+                    raise Refused("Choose an end time in the future.")
+                if not 1 <= args.max_concurrent <= 2**53 - 1:
+                    raise Refused("Enter a positive whole number of devs.")
+                if len(args.note) > 4000:
+                    raise Refused("Keep the note to 4,000 characters.")
+                number = int(last["id"][2:]) + 1 if last else 1
+                m = dict(id=f"M-{number}", revision=1, started_at=stamp, until=args.until,
+                         tickets=ids, scope=scope, max_concurrent=args.max_concurrent, note=args.note,
+                         stopped_at=None, returned_at=None, summary=None)
+                records[:] = [old for old in records if not old["summary"]] + [m]
+            else:
+                m = next((m for m in records if m["id"] == args.id), None)
+                if not m or (args.action != "resume" and m["revision"] != args.revision):
+                    raise Refused("Mandate changed. Check its current revision.")
+                active = away_status(m) == "active"
+                if args.action == "stop":
+                    if not active:
+                        raise Refused("This mandate has ended.")
+                    m.update(stopped_at=stamp, revision=m["revision"] + 1)
+                elif args.action == "resume":
+                    if active or m != last or m["returned_at"] is not None:
+                        raise Refused("Only the latest ended mandate can be resumed.")
+                    m["returned_at"] = stamp
+                elif args.action == "summary":
+                    if active or m["summary"]:
+                        raise Refused("A summary requires an ended mandate without a summary.")
+                    fields = {k: getattr(args, k).strip() for k in ("verified", "integrated", "failed", "decisions")}
+                    if not all(1 <= len(s) <= 4000 for s in fields.values()):
+                        raise Refused("Use 1 to 4,000 characters in each summary field.")
+                    m.update(summary=fields, revision=m["revision"] + 1)
+            if args.action in ("start", "stop"):
+                events = [e for e in events if e.get("root") != root or e.get("kind") not in AWAY_EVENTS]
+                kind = "away" if args.action == "start" else "back"
+                events.append(dict(away_event(root, m, kind), at=now()))
+            q.save(events)
+            return dict(m, status=away_status(m))
+    finally:
+        if meta:
+            meta.close()
 
 
 # ---------------------------------------------------------------- decisions
@@ -966,12 +1113,18 @@ def result(root: str, data: dict, ticket: dict, changed: bool, event: dict | Non
 
 def next_event(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     """The first deliverable event of this project, or null. Undeliverable events of this project are dropped."""
-    data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
-    by_id = {t.get("id"): t for t in data["tickets"]}
-    by_decision = {d["id"]: d for d in decisions(data["tickets"])}
     with Queue(args.queue) as q:
         events = q.events()
         ours = [e for e in events if e.get("root") == root]
+        # A broken ticket file must not suppress a Stop. These events are entirely private.
+        mandates = q.data.get("away", {}).get(root, [])
+        for event in ours:
+            if event.get("kind") in AWAY_EVENTS and matches_away(event, mandates):
+                print(json.dumps({key: event[key] for key in ("id", "kind", "revision", "assignee", "until")}))
+                return 0
+        data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
+        by_id = {t.get("id"): t for t in data["tickets"]}
+        by_decision = {d["id"]: d for d in decisions(data["tickets"])}
         live = [e for e in ours if matches(e, by_id.get(e.get("id"))) and e.get("kind") in KINDS]
         live.extend(e for e in ours if matches_decision(e, by_decision.get(e.get("id"))))
         if len(live) != len(ours):
@@ -1034,11 +1187,11 @@ def watch_status(directory: Path, root: str) -> dict:
 def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     """What the Tickets view shows, bounded: no history and only the most recently updated closed tickets."""
     data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
-    queued = read_queue(args.queue) if args.queue else []
+    queued, selected = read_queue(args.queue, root) if args.queue else ([], set())
     done = sorted((t for t in data["tickets"] if t.get("status") in CLOSED and not t.get("notify_lead")
                    and not any(d["status"] in ("open", "deferred") for d in t.get("decisions", []))),
                   key=lambda t: str(t.get("updated_at", "")), reverse=True)
-    dropped = {t["id"] for t in done[args.done:]}
+    dropped = {t["id"] for t in done[args.done:]} - selected
     tickets = []
     index = TicketIndex(data["tickets"], now())
     omitted = {}
@@ -1306,7 +1459,7 @@ def parser() -> argparse.ArgumentParser:
         if cmd in ("next", "enqueue", "ack", "implement"):
             p.add_argument("--queue", type=Path, metavar="FILE", required=True)
         if cmd in ("enqueue", "ack"):
-            p.add_argument("--kind", choices=(*KINDS, *DECISION_EVENTS) if cmd == "ack" else KINDS, required=True)
+            p.add_argument("--kind", choices=(*KINDS, *DECISION_EVENTS, *AWAY_EVENTS) if cmd == "ack" else KINDS, required=True)
             p.add_argument("--revision", type=revision, required=True)
         if cmd == "enqueue":
             p.add_argument("--outcome", choices=OUTCOMES)
@@ -1354,6 +1507,8 @@ def main(argv: list[str]) -> int:
             args.dev = branch_slug(args.root)
         root_path = project_root(args.root)
         root = os.path.realpath(root_path)
+        if args.cmd == "ack" and args.kind in AWAY_EVENTS:
+            return ack_away(root, args)
         meta = Folder.metadata(root_path, create=args.cmd == "add")
         if args.cmd == "learned":
             text = meta.read("learned.md") if meta else None

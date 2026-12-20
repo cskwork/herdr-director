@@ -394,6 +394,10 @@ function eventMessage(events) {
   if (!Array.isArray(events) || !events.length) return null;
   const checks = new Set();
   for (const { id, kind } of events) {
+    if (kind === "away-ended" && /^M-[1-9]\d*$/.test(id)) {
+      checks.add(`${id} ended, write the return summary if missing (claudex-dev away show)`);
+      continue;
+    }
     if (!hints.has(kind) || typeof id !== "string" || (id && !/^T-[0-9]+$/.test(id))) return null;
     checks.add((id ? id + " " : "") + hints.get(kind));
   }
@@ -403,6 +407,12 @@ function eventMessage(events) {
 // Only quote text from the private queue. Keep terminal input on a single line.
 function ticketMessage(event, status) {
   const { id, kind, assignee, outcome } = event;
+  if (kind === "away" || kind === "back") {
+    if (!/^M-[1-9]\d*$/.test(id) || !Number.isSafeInteger(event.until)) return;
+    if (kind === "back") return `Claudex: the user is back (mandate ${id}). No new starts. Check claudex-dev away show and write the return summary.`;
+    if (event.until * 1000 <= Date.now()) return;
+    return `Claudex: the user is away until ${commitDate(event.until * 1000)} (mandate ${id}). Check claudex-dev away show before each dispatch. Use --mandate ${id} and Board decisions.`;
+  }
   if (kind === "answer" || kind === "drop") {
     const links = event.linked_tickets;
     if (!Array.isArray(links) || !links.length || !links.every(link => /^T-\d+$/.test(link))) return;
@@ -461,6 +471,30 @@ const commitDate = (iso) => {
   const pad = (n) => String(n).padStart(2, "0");
   return `${month} ${d.getDate()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+
+const awayActive = m => Boolean(m && m.stopped_at == null && m.until * 1000 > Date.now());
+const awayLimit = (limit, m) => awayActive(m) ? Math.min(limit || Infinity, m.max_concurrent) : limit;
+const awayTime = seconds => {
+  const ms = seconds * 1000;
+  return new Date(ms).toDateString() === new Date(Date.now()).toDateString() ? clock(ms) : commitDate(ms);
+};
+function awayDeadline(preset, custom) {
+  const now = Date.now();
+  if (preset === "1h" || preset === "4h") return Math.floor(now / 1000) + (preset === "1h" ? 3600 : 14400);
+  const date = new Date(now);
+  if (preset === "tomorrow") {
+    date.setDate(date.getDate() + 1);
+    date.setHours(9, 0, 0, 0);
+  } else {
+    if (!/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(custom)) return null;
+    const [y, m, d, h, min] = custom.split(/\D/).map(Number);
+    date.setFullYear(y, m - 1, d);
+    date.setHours(h, min, 0, 0);
+    if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d
+      || date.getHours() !== h || date.getMinutes() !== min || date.getTime() <= now) return null;
+  }
+  return date.getTime() / 1000;
+}
 
 function badgeInk(color, engine) {
   if (fullEngine(engine)) return "#101722";
@@ -547,6 +581,7 @@ export default class Claudex extends View {
     if (checking()) return;
     cx.spawn(async (cx) => {
       await this.loadSettings();
+      if (this.part === "away") await this.loadAway();
       if (this.part === "settings") {
         await refreshingAgents;
         if (!this.settingsError) await this.loadEngines();
@@ -559,6 +594,18 @@ export default class Claudex extends View {
       if (this.part === "main") this.followProject(cx);
       cx.notify();
     });
+    if (this.part === "away") {
+      cx.timer.every(1500, cx => {
+        if (!this.ready || this.awaySaving || this.closed) return;
+        const m = this.mandates?.[this.mandates.length - 1];
+        const current = live.get(this.spaceId);
+        if (!this.loadingAway && current?.folder === this.folder()
+            && (current.away?.id !== m?.id || current.away?.revision !== m?.revision
+              || current.away?.returned_at !== m?.returned_at || (m?.status === "active" && !awayActive(m))))
+          cx.spawn(async cx => { await this.loadAway(); cx.notify(); });
+      });
+      return;
+    }
     if (this.part === "settings") { this.draft = null; this.loadAccounts(cx); return; }
     if (this.part === "head") {
       if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollDevCards(cx));
@@ -633,6 +680,7 @@ export default class Claudex extends View {
     });
     cx.timer.every(500, (cx) => this.checkRestart(cx));
     cx.timer.every(500, (cx) => {
+      this.pollAway(cx);
       this.deliverTickets(cx);
       this.watchProject(cx);
       this.pollInboxes(cx);
@@ -685,6 +733,7 @@ export default class Claudex extends View {
     if (this.launcherPane) launchers.delete(this.launcherPane);
     this.board?.closeForm();
     this.board?.closeDecision();
+    for (const field of Object.values(this.awayFields || {})) field.release();
     this.devLimitInput?.release();
     for (const input of this.commandInputs?.values() || []) input.release();
     this.closeLoader();
@@ -1286,7 +1335,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   folder() {
     // Keep an open dialog, editor or in-flight Files refresh bound to its original target.
-    if (this.part === "settings" || this.part === "editor") return norm(props().folder);
+    if (this.part === "settings" || this.part === "away" || this.part === "editor") return norm(props().folder);
     return this.filesFolder || this.panelFolder();
   }
   needsConsent() { return this.nonGit && this.allowedFolder !== this.folder(); }
@@ -1308,6 +1357,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (this.restarting) this.restarting.cancelled = true;
       this.notice = "Restart cancelled. The lead changed projects.";
     }
+    this.live.away = this.live.awayTarget = this.awayStamp = null;
+    this.awayPending = this.returnPending = false;
+    this.nextAway = 0;
     this.live.folder = folder;
     this.live.batch = null;
     this.live.review = {};
@@ -1581,7 +1633,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           if (!ready || now - ready.since < 1500 || view.idle.get(slug) !== ready
               || !notes?.some(n => n.state === "pending" && !n.reminded && (n.attempts || 0) < 3
                   && n.at >= ready.target.created_ms)) return;
-          await noteCommand(root, "inbox", slug, "--deliver", ready.key).catch(() => {});
+          const m = this.live.away;
+          if (m && !m.returned_at && !awayActive(m)) return;
+          const mandate = awayActive(m) ? ["--mandate", m.id] : [];
+          await noteCommand(root, "inbox", slug, ...mandate, "--deliver", ready.key).catch(() => {});
         }));
       } catch { view.dir = null; }
       finally { view.running = false; }
@@ -1865,7 +1920,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         || !Number.isFinite(term.created_ms) || this.leadFolder(term) !== this.folder()
         || !this.ready || (this.building && this.onScreen()) || this.launching || this.restarting || this.restartPending
         || this.settingsError || this.loadingSettings || rev !== this.settingsRev || this.ticketSent
-        || this.needsConsent() || this.roles().lead.watch === false) {
+        || this.needsConsent() || (this.roles().lead.watch === false && !this.returnPending)) {
       this.eventIdle = null;
       return null;
     }
@@ -1880,7 +1935,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   watchProject(cx) {
     const idle = this.eventLead(), root = this.project;
     if (this.watching || !root || !this.ready || this.settingsError || this.loadingSettings
-        || this.needsConsent() || this.roles().lead.watch === false || !this.mine()
+        || this.needsConsent() || (this.roles().lead.watch === false && !this.returnPending) || !this.mine()
         || Date.now() < this.nextWatch) return;
     const warning = "Cannot check project events. Retrying…";
     this.nextWatch = Date.now() + POLL_MS;
@@ -1960,7 +2015,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       // Observed idle (or done) only: blocked, working or unknown restarts the 1.5 s wait.
       if ((state !== "idle" && state !== "done") || !engineIn(lead) || this.ticketSent
         || (this.spaceFolder && this.leadFolder(term) !== this.folder())
-        || !this.ready || this.building || this.launching || this.restarting || this.restartPending || !this.onScreen()) {
+        || !this.ready || this.building || this.launching || this.restarting || this.restartPending || (!this.onScreen()
+          && (!this.awayPending || !localTerminal(term) || term.labels?.[ROLE] === "dev" || this.needsConsent()))) {
         this.ticketIdleSince = null;
         return null;
       }
@@ -1986,7 +2042,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         if (!next) { this.ticketNothing = { key, ok: got?.code === 0, at: Date.now() }; return; }
         if (idleLead() !== terminal || this.folder() !== folder) return;
         const { id, kind, assignee, revision } = next;
-        const validId = kind === "answer" || kind === "drop" ? /^D-\d+$/ : /^T-\d+$/;
+        const mandate = kind === "away" || kind === "back";
+        if (!mandate && !this.onScreen()) return;
+        const validId = mandate ? /^M-[1-9]\d*$/ : kind === "answer" || kind === "drop" ? /^D-\d+$/ : /^T-\d+$/;
         if (typeof kind !== "string" || !validId.test(id)
           || !["lead", "dev", "user"].includes(assignee) || !Number.isSafeInteger(revision)) return;
         // Older "next" responses omit status. Read only the matching ticket and keep the private queue's title.
@@ -2297,6 +2355,219 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     openOverlay({ mod: MOD, kind: "dialog", width, height: 0.86, props: { part: "settings", space: s?.id, folder: this.folder() } });
   }
 
+  // ── Away mandates. Only the CLI writes private state. Keep notes out of shared storage. ──
+  pollAway(cx) {
+    const root = this.project;
+    if (!this.ready || !root || this.readingAway || Date.now() < this.nextAway) return;
+    this.readingAway = true;
+    this.nextAway = Date.now() + 1500;
+    cx.spawn(async cx => {
+      try {
+        const queue = JSON.parse(await readTextFile(`${settingsDir()}/ticket-queue.json`) || "{}");
+        if (this.closed || root !== this.project) return;
+        const records = queue.away?.[root] || [], m = records[records.length - 1];
+        const stamp = JSON.stringify([root, m, awayActive(m)]);
+        this.awayPending = queue.events?.some(e => e.root === root && ["away", "back"].includes(e.kind));
+        this.returnPending = records.some(entry => !awayActive(entry) && !entry.summary);
+        if (stamp !== this.awayStamp) {
+          this.awayStamp = stamp;
+          this.live.away = m;
+          if (m || queue.away) redraw();
+          cx.notify();
+        }
+      } catch { this.notice = "Cannot read away mandates."; cx.notify(); }
+      finally { this.readingAway = false; }
+    });
+  }
+
+  awayButton(t) {
+    const m = this.live?.away, active = awayActive(m), count = m?.tickets.length;
+    const label = active ? `Away until ${awayTime(m.until)} · ${count} ticket${count === 1 ? "" : "s"}`
+      : m && !m.returned_at ? "Return summary" : "I'm away";
+    return this.btn(t, "claudex-away", label, active ? `${m.id} · Review or stop this mandate`
+      : "Choose tickets and a deadline, or view the last return summary", () => {
+      this.measureWindow();
+      openOverlay({ mod: MOD, kind: "dialog", width: this.viewport?.width * 0.9 > 620 ? 620 : 0.9,
+        height: active ? 0.62 : 0.72, props: { part: "away", space: this.spaceId, folder: this.folder() } });
+    }, active ? t.ansi3 : m && !m.returned_at ? t.accent : null);
+  }
+
+  async awayCall(...args) {
+    const result = await exec("env", [`HERDR_APP_HOME=${appHome()}`, "python3", toolPath("claudex-dev"),
+      "away", ...args, "--root", this.folder()], { timeout: 10000 });
+    if (result.code !== 0) throw new Error(result.stderr?.trim() || "Cannot read the mandate.");
+    return JSON.parse(result.stdout);
+  }
+
+  async loadAway() {
+    this.loadingAway = true;
+    try {
+      const data = await this.awayCall("show");
+      if (this.closed) return;
+      // A late return summary must never reselect a box the user cleared in a new draft.
+      if (!this.awayFields || this.mandates.some(m => m.status === "active")) {
+        this.awayReady = data.ready;
+        this.selectedTickets = new Set(data.ready.map(t => t.id));
+      }
+      this.mandates = data.mandates;
+      this.awayError = data.error || this.settingsError;
+      if (!this.awayFields) {
+        this.preset = "1h";
+        this.awayFields = {
+          limit: InputState.new({ placeholder: "1", value: String(this.roles().dev.max_concurrent || 1) }),
+          custom: InputState.new({ placeholder: "YYYY-MM-DD HH:MM", value: "" }),
+          note: InputState.new({ placeholder: "Optional instructions for the lead", value: "" }),
+        };
+        for (const field of Object.values(this.awayFields)) field.on("change", (_, cx) => {
+          this.awayError = null;
+          cx.notify();
+        });
+      }
+    } catch (e) { this.awayError = String(e.message || e); }
+    finally { this.loadingAway = false; }
+  }
+
+  changeAway(action, m, cx) {
+    if (this.awaySaving) return;
+    let args = [];
+    if (action === "start") {
+      const { limit, custom, note } = this.awayFields;
+      const until = awayDeadline(this.preset, custom.value().trim()), value = limit.value().trim();
+      if (!until) this.awayError = "Enter a future local time as YYYY-MM-DD HH:MM.";
+      else if (!/^\d+$/.test(value) || !validDevLimit(Number(value))) this.awayError = "Enter a positive whole number of devs.";
+      else if (!this.selectedTickets.size) this.awayError = "Choose at least one ready ticket.";
+      else this.awayError = null;
+      if (this.awayError) { cx.notify(); return; }
+      const selected = this.awayReady.filter(t => this.selectedTickets.has(t.id));
+      args = ["--tickets", selected.map(t => t.id).join(","), "--snapshots", selected.map(t => t.snapshot).join(","),
+        "--until", String(until),
+        "--max-concurrent", value, `--note=${note.value()}`];
+    } else args = action === "stop" ? [m.id, "--revision", String(m.revision)] : [m.id];
+    this.awaySaving = true;
+    this.awayError = null;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        await this.awayCall(action, ...args);
+        if (this.closed) return;
+        if (action === "stop") await this.loadAway();
+        else closeOverlay(props().overlay);
+      } catch (e) { this.awayError = String(e.message || e); }
+      finally { this.awaySaving = false; cx.notify(); }
+    });
+  }
+
+  awayLinks(t, m) {
+    const ids = new Set([...m.tickets, ...(Object.values(m.summary || {}).join(" ").match(/\bD-\d+\b/g) || [])]);
+    const active = awayActive(m);
+    const links = (active ? v_flex() : h_flex().flex_wrap()).gap(6);
+    for (const id of ids) {
+      const link = this.btn(t, `away-${m.id}-${id}`, id, `Open ${id} on the Board`, cx => {
+        const data = live.get(this.spaceId);
+        if (!data || this.folder() !== data.folder) {
+          this.awayError = "Return to this project before opening its Board.";
+          cx.notify();
+          return;
+        }
+        data.awayTarget = { id, folder: data.folder };
+        this.openBoard();
+        if (this.part === "away") closeOverlay(props().overlay);
+      }, id.startsWith("D-") ? t.ansi3 : t.accent);
+      const title = active && m.scope?.[id]?.title;
+      links.child(title ? h_flex().gap(10).items_center().child(link).child(div().min_w(0).child(title)) : link);
+    }
+    return links;
+  }
+
+  returnCard(t, m) {
+    const card = v_flex().flex_none().min_w(0).gap(8).p(12).rounded(8).border_1().border_color(t.border).bg(t.chrome)
+      .child(div().font_semibold().child(`Return summary · ${m.id} · ${m.stopped_at ? "Stopped" : "Expired"} ${commitDate((m.stopped_at || m.until) * 1000)}`));
+    if (!m.summary) card.child(div().text_color(t.dim).child("Waiting for the lead to report verified results."));
+    else for (const [key, title] of [["verified", "Done and verified"], ["integrated", "Merged / pushed"],
+      ["failed", "Failed or unfinished"], ["decisions", "Open decisions"]]) {
+      card.child(v_flex().gap(2).child(div().text_size(11.5).text_color(t.dim).child(title))
+        .child(div().child(m.summary[key])));
+    }
+    return card.child(this.awayLinks(t, m));
+  }
+
+  renderAway(t) {
+    const m = this.mandates?.[this.mandates.length - 1], active = awayActive(m);
+    const row = () => h_flex().flex_none().items_center().flex_wrap().gap(8);
+    const hint = text => div().text_color(t.dim).text_size(12).child(text);
+    const heading = active ? `Away until ${awayTime(m.until)} · ${m.id}`
+      : m && !m.returned_at && !this.newAway ? "Welcome back" : "I'm away";
+    const root = v_flex().size_full().min_h(0).bg(t.popover ?? t.background).text_color(t.foreground).text_size(13)
+      .child(row().px(18).h(48).border_b_1().border_color(t.border)
+        .child(image("mods/claudex/claudex.svg").size(18))
+        .child(div().font_semibold().text_size(15).child(heading))
+        .child(hint(base(this.folder()))).child(div().flex_1())
+        .child(this.btn(t, "away-close", "Close", "Close the dialog", () => closeOverlay(props().overlay))));
+    const body = v_flex().id("away-scroll").flex_1().min_h(0).overflow_y_scrollbar();
+    const content = v_flex().flex_none().p(18).gap(14);
+    const footer = row().px(18).py(12).border_t_1().border_color(t.border);
+    const action = (key, label, tip, color) => footer.child(this.btn(t, "away-" + key, label, tip,
+      this.awaySaving || (key === "start" && this.settingsError) ? null : cx => this.changeAway(key, m, cx), color));
+    if (this.awayError) root.child(div().px(18).py(8).text_color(t.ansi1).child(this.awayError));
+    if (!this.awayFields) return this.awayError ? root : root.child(hint("Loading tickets…"));
+    const { lead, dev } = this.roles(), integration = INTEGRATIONS.find(i => i.value === lead.integration) || INTEGRATIONS[0];
+    const policy = v_flex().gap(5).p(12).rounded(8).bg(t.chrome)
+      .child(div().font_semibold().child(`Integration · ${integration.label}`))
+      .child(hint(integration.tip + " Sensitive changes wait on the Board under To decide."))
+      .when(lead.watch === false, el => el.child(div().text_color(t.ansi3)
+        .child("Wake on events is off. Only the return reminder will wake the lead automatically.")));
+    if (active) {
+      content.child(policy).child(div().font_semibold().child(`Authorized tickets · ${m.tickets.length}`))
+        .child(this.awayLinks(t, m)).child(hint(`Max concurrent devs · ${awayLimit(dev.max_concurrent, m)}`))
+        .when(Boolean(m.changed?.length), el => el.child(div().text_color(t.ansi3)
+          .child(`On hold after changes · ${m.changed.join(", ")}`)))
+        .when(Boolean(m.note), el => el.child(div().child(m.note)));
+      footer.child(hint("Stopping prevents new starts. Current turns can finish.")).child(div().flex_1());
+      action("stop", "Stop", "End this mandate now", t.ansi3);
+    } else {
+      const summaries = () => {
+        for (const record of [...this.mandates].reverse()) content.child(this.returnCard(t, record));
+      };
+      if (m && !m.returned_at && !this.newAway) {
+        summaries();
+        content.child(hint("New dispatches are on hold. Resume to allow ordinary requests again."));
+        footer.child(this.btn(t, "away-new", "New mandate", "Choose another set of tickets", cx => {
+          this.newAway = true; cx.notify();
+        })).child(div().flex_1());
+        action("resume", "Resume normal dispatch", "End the hold without authorizing any new tickets", t.accent);
+      } else {
+        const { limit, custom, note } = this.awayFields;
+        const field = (state, width) => div().h(30).px(8).rounded(5).border_1().border_color(t.input).bg(t.background)
+          .when(Boolean(width), el => el.w(width)).cursor_text().on_mouse_down("left", (_, cx) => cx.stop_propagation())
+          .child(Input.new(state).h_full().w_full().text_size(13).text_color(t.foreground));
+        const presets = row();
+        for (const [key, label] of [["1h", "1h"], ["4h", "4h"], ["tomorrow", "Tomorrow 09:00"], ["custom", "Custom"]])
+          presets.child(this.btn(t, "away-" + key, label, label, cx => {
+            this.preset = key; this.awayError = null; cx.notify();
+          }, this.preset === key ? t.accent : null));
+        const end = awayDeadline(this.preset, custom.value().trim());
+        content.child(policy).child(v_flex().gap(8).child(div().font_semibold().child("End time")).child(presets)
+          .when(this.preset === "custom", el => el.child(field(custom)))
+          .child(hint(end ? `${commitDate(end * 1000)} · Local time` : "Local time · YYYY-MM-DD HH:MM")))
+          .child(row().child("Max concurrent devs").child(field(limit, 72))
+            .child(hint(dev.max_concurrent ? `Project limit · ${dev.max_concurrent}` : "Across the project")))
+          .child(field(note));
+        const list = v_flex().gap(10).child(div().font_semibold().child(`Ready tickets · ${this.selectedTickets.size} selected`));
+        for (const ticket of this.awayReady) list.child(this.devCheckbox(t, "away-" + ticket.id,
+          `${ticket.id}  ${ticket.title} · ${ticket.assignee === "dev" ? "Dev" : "Lead"}${ticket.kind === "investigation" ? " · Investigation" : ""}`,
+          this.selectedTickets.has(ticket.id), checked => {
+            if (checked) this.selectedTickets.add(ticket.id); else this.selectedTickets.delete(ticket.id);
+          }));
+        if (!this.awayReady.length) list.child(hint("No ready Lead or Dev tickets in todo. Check the Board for waits and pauses."));
+        content.child(list);
+        summaries();
+        footer.child(hint("Only selected tickets. Keep the Claudex tab open.")).child(div().flex_1());
+        action("start", "Start", "Authorize this mandate", t.accent);
+      }
+    }
+    return root.child(body.child(content)).child(footer);
+  }
+
   // ── Layout ──
   // GPUI's window is distinct from Herdr's window() (visibility). Pane and sidebar
   // drags change the bar's size, but leave the window viewport alone.
@@ -2569,15 +2840,17 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   openBoard(decisions = false) {
     const space = this.space();
     if (!space || this.closed) return;
-    this.live.showDecisions = decisions;
+    const data = live.get(this.spaceId);
+    if (!data) return;
+    data.showDecisions = decisions;
     const pane = boardIn(space);
     if (pane) {
-      this.live.openingBoard = null;
+      data.openingBoard = null;
       return run("tab.select", { id: pane.tab });
     }
     // Ignore repeat clicks until Herdr publishes the new pane. Allow a retry if creation failed.
-    if (Date.now() < this.live.openingBoard) return;
-    this.live.openingBoard = Date.now() + 3000;
+    if (Date.now() < data.openingBoard) return;
+    data.openingBoard = Date.now() + 3000;
     run("tab.new", { space: space.id, mod: MOD, name: BOARD_TITLE,
       props: { space: space.id, folder: this.folder(), part: "board" } });
   }
@@ -2621,7 +2894,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     cx.spawn(async cx => {
       const saved = await this.readSettings(board.root).catch(() => null);
       if (this.closed || board !== this.board || board.settingsRev !== rev) return;
-      board.limit = saved?.stateFile.projects?.[saved.stateKey]?.dev?.max_concurrent;
+      board.projectLimit = saved?.stateFile.projects?.[saved.stateKey]?.dev?.max_concurrent;
       cx.notify();
     });
   }
@@ -2658,6 +2931,23 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       });
       return;
     }
+    const target = data?.awayTarget, board = this.board;
+    if (target && board.items && !board.saving && !board.form && !board.decisionDraft && this.boardFolder === target.folder) {
+      data.awayTarget = null;
+      if (target.id.startsWith("D-")) {
+        board.firstDecision = target.id;
+        board.setView({ boardView: "decisions", showDecisions: true }, cx);
+      } else {
+        const ticket = board.items.find(item => item.id === target.id);
+        if (ticket) {
+          if (board.view.boardView === "decisions") board.setView({ boardView: "board" }, cx);
+          board.startForm(ticket, cx);
+        } else {
+          board.closeNotice = `${target.id} is no longer on this Board.`;
+          cx.notify();
+        }
+      }
+    }
     if (data?.showDecisions) {
       data.showDecisions = false;
       this.board.setView({ boardView: "decisions", showDecisions: false }, cx);
@@ -2671,13 +2961,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (this.boardNeedsProject()) return div().p(10).text_size(12).text_color(this.boardError ? t.ansi1 : t.dim)
       .child(this.boardError || "Loading tickets…");
     const devs = this.devs(terminals());
+    this.board.limit = awayLimit(this.board.projectLimit, live.get(this.spaceId)?.away);
     this.board.used = devs.length;
     this.board.slugs = new Set(devs.map(devSlug));
-    const live = new Map(devs.map(d => {
+    const liveDevs = new Map(devs.map(d => {
       const engine = d.labels[ENGINE];
       return [d.name, { state: stateOf(d), engine, tint: this.engineTint(t, engine) }];
     }));
-    return this.board.render(t, FilesPart.prototype.seg, live);
+    return this.board.render(t, FilesPart.prototype.seg, liveDevs);
   }
   boardButton(t) {
     const state = this.reviewState(), files = state?.files;
@@ -2809,6 +3100,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     }
     if (this.part === "head") return this.renderHead(t, cx);
     if (this.part === "inbox") return this.renderInbox(t);
+    if (this.part === "away") return this.renderAway(t);
     if (this.part === "board") return this.renderBoard(t);
     if (this.filesFolder && this.filesFolder !== this.panelFolder() && this.sub.tickets?.form) {
       return v_flex().size_full().child(div().p(8).text_size(12).text_color(t.ansi3)
@@ -2898,14 +3190,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const updateNotice = updates.space === this.spaceId && updates.notice;
     const folder = this.folder(), notice = updateNotice || issue || (guarded ? outsideGit : this.notice);
     const noticeColor = updateNotice ? (updates.failed ? t.ansi1 : t.ansi2) : issue ? t.ansi1 : t.ansi3;
+    const limit = awayLimit(roles?.dev.max_concurrent, this.live?.away);
     const decisions = this.decisionButton(t);
     const label = notice === unverified ? "Panes not verified · ⋯ → Layout" : notice;
     return root
       .child(title)
       .child(this.updateButton(t))
       .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(folder).child(base(folder)))
-      .when(Boolean(roles?.dev.max_concurrent), el => {
-        const used = this.devs(terminals()).length, limit = roles.dev.max_concurrent;
+      .when(Boolean(limit), el => {
+        const used = this.devs(terminals()).length;
         return el.child(this.btn(t, "claudex-dev-slots", slotLabel(used, limit),
           `${freeSlots(used, limit)} · Change Max concurrent devs in Settings`, () => this.openSettings()));
       })
@@ -2925,6 +3218,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         guarded ? `Start the lead in ${folder}` : roles ? this.leadSummary(roles.lead, cx) : "Reload settings and try again",
         (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded ? t.ansi3 : null)))
       .child(this.swapButton(t, roles))
+      .child(this.awayButton(t))
       .child(this.boardButton(t))
       .when(Boolean(decisions), el => el.child(decisions))
       .child(this.btn(t, "claudex-files", "Side panel", "Show or hide the side panel (files, tickets, usage)", cx => this.toggleFiles(cx))
@@ -2954,11 +3248,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     }
     const running = new Set(devs.map(devSlug));
     const reviews = (cards?.reviews || []).filter((item) => item.kind === "investigation" || item.ci || !running.has(item.dev));
-    if (!devs.length && !reviews.length) return root.child(v_flex().p(16).gap(6)
+    const m = live.get(this.spaceId)?.away;
+    const showReturn = m && !awayActive(m) && !m.returned_at;
+    if (!showReturn && !devs.length && !reviews.length) return root.child(v_flex().p(16).gap(6)
       .child(div().font_semibold().child("No dev running."))
       .child(div().text_color(t.dim).child("Ask the lead (left) to hand work to devs with claudex-dev. They show up here, live.")));
     const attached = new Set(panes().map((p) => p.terminal));
     const list = v_flex().id("claudex-dev-list").flex_1().min_h(0).overflow_y_scrollbar();
+    if (showReturn) list.child(this.returnCard(t, m));
     for (const d of devs) {
       const taken = attached.has(d.address), age = devAge(d);
       const tip = [devLabel(d, cards), age && `Time since start: ${age}`, taken ? "Already open in its own pane" : "Show terminal"];
@@ -3059,7 +3356,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   // Devs and the counts never shrink. Plan usage stays in the badge tooltips.
   teamHead(t, root, roles, devs, pub, cx) {
-    const counts = devCounts(devs, roles?.dev.max_concurrent);
+    const counts = devCounts(devs, awayLimit(roles?.dev.max_concurrent, live.get(this.spaceId)?.away));
     const row = bannerLine()
       .child(div().flex_none().font_semibold().child("Devs"))
       .child(div().flex_none().whitespace_nowrap().text_color(t.dim).tooltip(counts.tip).child(counts.label));

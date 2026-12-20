@@ -206,6 +206,28 @@ has stopped or cannot reach the checks. Click **CI failed** to open the failing 
 The editor links each failure. The lead also gets a reminder to verify the failure and resume
 the authorized work. **Show done** keeps the last result visible after closure.
 
+#### I'm away
+
+Click **I'm away** in the bar. Ready **Dev** and **Lead** tickets in `todo` start checked.
+Untick any you want to leave alone. Choose **1h**, **4h**, **Tomorrow 09:00** or **Custom**
+(local time), set the maximum number of live devs and optionally add a note. The limit starts
+at the Settings value or one dev if you have no limit. The lower of the two limits applies.
+
+Click **Start** and keep the Claudex tab open. You can hide it. The bar shows the deadline
+and ticket count. Click it to review the mandate or **Stop** early. Claudex keeps the mandate
+in Herdr's private data for this project. New tickets stay outside it. Pauses and waits still apply.
+
+The lead follows your current **Integration** setting. **Ask** puts merge requests on the Board.
+**Merge** allows local merges after review and passing checks. **Merge + push** also pushes
+that work automatically. Sensitive changes and uncertain choices wait under **To decide**.
+The lead follows these rules through its playbook. Away mode keeps the agents' usual tool permissions.
+
+At Stop or expiry, current turns can finish and new dispatches go on hold. The lead gets a
+return reminder even if **Wake on events** is off. Check **Return summary** in the bar or the
+card in **Dev Team** for verified results, merges and pushes, failures and open decisions.
+Click an ID to open it on the Board. If the lead is busy or offline, the card waits for its report.
+Choose **Resume normal dispatch** to lift the hold or **New mandate** to select another set of tickets.
+
 #### To decide
 
 Click **To decide** in the Claudex bar or on the Board. The count shows open questions across the project,

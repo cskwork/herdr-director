@@ -505,7 +505,9 @@ restarts. Writers flock the project inbox directory across read, change and atom
 - With the tab open, independently of lead wakes, observe a live local dev idle for
   1.5 s on the same turn and launch. `inbox SLUG --deliver JSON` takes the observed
   `{address,instance,created_ms,turn,pid}`, checks tickets and verifies identity and readiness
-  again with hc. Skip notes predating this launch, pauses, blocked, parked, waiting or closed work.
+  again with hc. Only delivery needs the active `--mandate M-3` and dispatch checks below.
+  Leave reminders pending during the dispatch hold. Notes can still be queued and read.
+  Skip notes predating this launch, pauses, blocked, parked, waiting or closed work.
   A successful `run` keeps a dev with outstanding notes open. The feed launcher adds its own
   bin directory to PATH and forwards a non-default HERDR_APP_HOME so the dev sees the same inbox.
 - Send one fixed, unforced message pointing to `inbox --mine` for the pending batch. Never
@@ -789,11 +791,59 @@ a decision. Its revision starts at 1 and increases on every change.
   `claudex-dev ask`, `run` and `wait` exit 5 and print the ticket ID on stderr. Even `run` keeps the
   dev open without `--keep`.
 
+### Away mandates and return summaries
+
+**I'm away** is a user action for one canonical main checkout. The private v1
+`ticket-queue.json` holds an optional `away` map keyed by that root. Keep the mandate
+and its user notification in one atomic replacement under the queue lock. Every queue
+writer preserves the map. Never import these records from project files or store them there.
+Each value is a list in start order. Only the last entry can authorize work. Keep earlier
+pending summaries when starting again. Example entry (times are Unix seconds)
+
+```json
+{"id":"M-3","revision":1,"started_at":1797497000,"until":1797500600,
+ "tickets":["T-2","T-5"],"max_concurrent":2,"note":"Check the import first",
+ "stopped_at":null,"returned_at":null,"summary":null}
+```
+
+- `claudex-dev away show` returns JSON with `root`, `mandates` (including computed status
+  `active`, `expired` or `stopped`) and `ready` tickets (empty with `error` on a Board failure). All actions accept `--root DIR`.
+  `start --tickets T-2,T-5 --until SECONDS --max-concurrent N [--note TEXT]` rechecks a
+  nonempty, explicit subset of ready Lead or Dev todo tickets under the ticket lock. Exclude
+  pauses, unmet dependencies and decision waits. Each ready ticket includes a `snapshot`
+  (SHA-256 of its ID, creation time, title, detail, owner and kind). The dialog sends selected
+  snapshots in ticket order via `--snapshots HASH,HASH`. Reject stale selections. Store each
+  selected title and snapshot in `scope` keyed by ID and check again at dispatch. On show,
+  each mandate lists `changed` IDs with a missing or different snapshot. Board reads with
+  the private queue keep selected tickets available for links even beyond the closed limit.
+  Require a future deadline and a positive
+  safe integer limit (default in the dialog is the project setting or 1). Allocate the next
+  project M-number. Refuse overlapping mandates. The note can only narrow scope.
+- `stop M-3 --revision 1` ends an active mandate immediately. Start and Stop queue
+  `away` and `back` with M-ID, revision, `until`, user assignee and timestamp. Replace
+  the previous event for this mandate. Deliver ahead of ticket requests, even when hidden.
+  Match against private state on next, suppress expired starts and ack only the exact event.
+  Never send notes or titles as terminal input. Expiry never impersonates the user.
+- End authority at the earlier of Stop and the deadline, even offline. On scan enqueue
+  one `away-ended` hint per ended mandate (M-ID, empty instance, deduplicate via
+  `watch.away`), including after reload. Wake off still allows these return reminders alone.
+  A reminder never authorizes dispatch. Leave existing turns running.
+- While active, `claudex-dev start|run|ask|reply` require `--mandate M-3`. Recheck the
+  project, deadline and current slug's open tickets (all selected, unpaused Dev tickets
+  in todo, doing or review with no waits). Apply both concurrency limits under the
+  number lock on launch (exit 75 when full). An ended or superseded ID never works.
+  After Stop or expiry, ordinary dispatch waits for **Resume normal dispatch**
+  (`away resume M-3`) or a new mandate. Resume grants no new work.
+- `summary M-3 --revision N --verified TEXT --integrated TEXT --failed TEXT --decisions TEXT`
+  records those four fields once after the end. Use ticket and decision IDs for Board links.
+  Stop and summary each increment the revision. Resume stamps `returned_at` independently
+  so it cannot invalidate a pending summary. Keep the latest card until the next start.
+
 ### Private project events and `claudex-watch`
 
 `state.json` → `projects[<root>].lead.watch` is a boolean, on when absent. **Settings → Lead →
 Wake on events** applies on Save and stays with the project through Swap. Off suspends collection
-and delivery. Pending work survives and is checked again on enable. User notifications are independent.
+and delivery except for away return reminders. Pending work survives and is checked again on enable. User notifications are independent.
 
 Each main checkout has one private file under `<appHome>/data/claudex/events/<key>.json`.
 The key is the lowercase SHA-256 hex of the canonical absolute root encoded as UTF-8. Writers hold

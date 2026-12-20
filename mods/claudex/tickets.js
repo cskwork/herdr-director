@@ -781,7 +781,8 @@ export class TicketsPart {
       this.closeDecision(); this.saveError = null; cx.notify();
     });
     const decisions = this.decisions.filter(d => d.status === "open" || this.view.showDecisions)
-      .sort((a, b) => Number(b.status === "open") - Number(a.status === "open"));
+      .sort((a, b) => Number(b.id === this.firstDecision) - Number(a.id === this.firstDecision)
+        || Number(b.status === "open") - Number(a.status === "open"));
     const list = v_flex().id("cxt-decisions").flex_1().min_h(0).min_w(0).overflow_y_scrollbar()
       .child(v_flex().flex_none().w_full().max_w(920).gap(10).p(12)
         .when(draft?.mode === "add", el => el.child(this.newDecision(t, seg, draft, cancel)))
