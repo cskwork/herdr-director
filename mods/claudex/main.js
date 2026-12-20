@@ -3001,7 +3001,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       }
       activityBadge(t, ticket, live, compact) {
         if (this.limit && this.used >= this.limit && ticket.status === "todo" && ticket.assignee === "dev"
-            && !ticket.paused_at && !ticket.waiting_on?.length && (!ticket.dev || (this.identified && !TicketsPart.matchDev(ticket, live)))
+            && !ticket.paused_at && !ticket.waiting_on?.length && !TicketsPart.matchDev(ticket, live)
             && !(ticket.notify_lead && ticket.notify_queued === false)) {
           return div().text_size(11).text_color(t.ansi3).child("waiting for a dev slot")
             .tooltip("The lead rechecks ready tickets when a dev exits.");
@@ -3089,8 +3089,6 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const devs = this.devs(terminals());
     this.board.limit = awayLimit(this.board.projectLimit, live.get(this.spaceId)?.away);
     this.board.used = devs.length;
-    // Legacy slots with no slug count towards capacity, but can't establish which named ticket is waiting.
-    this.board.identified = devs.every(d => d.labels["claudex.slug"]);
     const liveDevs = TicketsPart.liveDevs(this.board.root, devs, engine => this.engineTint(t, engine));
     return this.board.render(t, FilesPart.prototype.seg, liveDevs);
   }

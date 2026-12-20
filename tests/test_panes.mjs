@@ -1108,7 +1108,8 @@ test("Board renders the linked checkout's live devs, polls only while visible an
   await h.drain();
   const { tab } = publishBoard(h);
   const dev = { address: "t1", state: "live", status: { state: "working" }, name: "cx-fix",
-    labels: { "claudex.role": "dev", "claudex.engine": "codex", "claudex.project": "/project" } };
+    labels: { "claudex.role": "dev", "claudex.engine": "codex", "claudex.project": "/project",
+      "claudex.slug": "fix", "claudex.task": "Fix the issue", "claudex.instance": "launch-1" } };
   h.terms.push(dev, { ...dev, address: "t2", state: "exited" }, { ...dev, address: "remote/t3" },
     { ...dev, address: "t4", labels: { ...dev.labels, "claudex.project": "/next" } });
   const board = h.init({ ...linked, part: "board" });
@@ -2053,7 +2054,8 @@ test("Board and List show slot waits only for ready dev tickets, until exit or a
   h.git = () => ({ code: 0, stdout: "worktree /project\nbranch refs/heads/main\n\n" });
   publishBoard(h);
   const dev = { address: "t1", state: "live", status: "idle", name: "cx-fix",
-    labels: { "claudex.role": "dev", "claudex.project": "/project", "claudex.engine": "codex" } };
+    labels: { "claudex.role": "dev", "claudex.project": "/project", "claudex.engine": "codex",
+      "claudex.slug": "fix", "claudex.task": "Fix the issue", "claudex.instance": "launch-1" } };
   h.terms.push(dev, { ...dev, address: "remote/t2" }, { ...dev, address: "t3", state: "exited" });
   const board = h.init({ ...space, part: "board" });
   await h.drain();

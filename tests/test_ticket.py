@@ -1154,7 +1154,9 @@ let clock = 1_000_000;
 Date.now = () => clock;
 globalThis.localStorage = { getItem: () => null, setItem() {} };
 const lead = { address: "t1", status: "idle", turn: 5, state: "live" };
-const dev = { address: "t2", name: "cx-worker", status: "working", state: "live", labels: { "claudex.role": "dev" } };
+const dev = { address: "t2", name: "cx-worker", status: "working", state: "live",
+  labels: { "claudex.role": "dev", "claudex.project": process.env.ROOT, "claudex.slug": "worker",
+    "claudex.task": "Fix it", "claudex.instance": "launch-1" } };
 let list = [lead, dev];
 const sends = [], interrupts = [];
 const real = (cmd, args) => new Promise((resolve) => execFile(cmd, args, (e, stdout, stderr) =>

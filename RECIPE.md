@@ -248,7 +248,9 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   - While editing, untouched fields follow changes on disk. A simultaneous edit to the same field
     keeps your draft and shows **Changed by Lead meanwhile: status**, for example. The author reads
     **someone else** if history cannot identify them. Review the warning and click **Save** a second
-    time to overwrite. A further change to that field requires confirmation again.
+    time to overwrite. A further change to that field requires confirmation again. If another
+    update lands during **Save**, the editor keeps the draft open and refreshes the other fields.
+    Review them before saving again.
   - **Pause** rechecks the dev's address and identity after saving before attempting an interrupt.
     **Resume** asks the lead to continue. **Force now** asks the lead to do the ticket first and is
     hidden on `NOW` tickets.

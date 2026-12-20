@@ -120,6 +120,7 @@ export async function ticketCommand(args, run = exec) {
 // The CLI arguments for the user's change. A pause is queued only once its interrupt is settled.
 export function saveArgs(root, id, changes, queue) {
   const by = ["--root", root, "--by", "user", "--json"];
+  if (id && changes.ifRevision) by.push("--if-revision", changes.ifRevision);
   if (changes.kind) by.push(`--kind=${changes.kind}`);
   if (changes.estimate_min !== undefined) by.push("--estimate", String(changes.estimate_min ?? "none"));
   if (changes.depends_on !== undefined) by.push(`--depends-on=${changes.depends_on || "none"}`);
@@ -142,7 +143,7 @@ export function saveArgs(root, id, changes, queue) {
   return args;
 }
 
-// A terminal name can represent several full slugs. Only the labels identify the dev.
+// The terminal name alone is never proof of a dev's identity.
 function projectSlug(d, root) {
   const labels = d.labels;
   return d.state === "live" && !d.machine && d.address && !d.address.includes("/")
@@ -153,7 +154,7 @@ function projectSlug(d, root) {
 // Snapshot the address and launch at the click, before the asynchronous save.
 export function devTerminal(dev, root, list = terminals(), instance) {
   const match = TicketsPart.matchDev({ dev, dev_instance: instance }, TicketsPart.liveDevs(root, list));
-  return match && match.name === termName(dev) ? match : null;
+  return match && match.name === `cx-${dev}` ? match : null;
 }
 
 // After saving the pause, interrupt only the same terminal, still that ticket's dev, still working.
@@ -212,9 +213,6 @@ function watchLabel(watch) {
   const last = watch.last_woken ? " · lead woken " + age(watch.last_woken * 1000, true) : "";
   return (watch.enabled ? "" : "Wake off · ") + pending + last;
 }
-
-// Match claudex-dev's terminal name, including its 32-character limit.
-const termName = (dev) => `cx-${dev.replace(/^-+/, "").replace(/^cx-/, "")}`.slice(0, 32).replace(/-+$/, "");
 
 const statusColor = (t, status) => status === "doing" ? t.accent
   : status === "blocked" ? t.ansi1 : status === "review" ? t.ansi5 : t.dim;
@@ -408,6 +406,12 @@ function activeConflicts(form) {
   return [...form.conflicts.keys()].filter(key => draftValue(form, key) !== fields[key]);
 }
 
+// Both a poll and a failed conditional write can uncover conflicting edits.
+function overwriteKey(form) {
+  const keys = activeConflicts(form);
+  return keys.length ? JSON.stringify(keys.map(key => [key, draftValue(form, key)])) : null;
+}
+
 export class TicketsPart {
   static decisionCount(decisions) {
     const open = decisions.filter(d => d.status === "open").length;
@@ -596,9 +600,10 @@ export class TicketsPart {
   }
 
   async readTicket(id) {
-    const ticket = JSON.parse(await ticketCommand(["show", id, "--root", this.root, "--json"]));
+    const ticket = JSON.parse(await ticketCommand(["show", id, "--root", this.root, "--json", "--with-revision"]));
     if (ticket?.id !== id || !STATUSES.includes(ticket.status) || !OWNERS.some(([k]) => k === ticket.assignee)
-      || typeof ticket.title !== "string") throw new Error(`Cannot verify ${id}. Try again.`);
+      || typeof ticket.title !== "string" || typeof ticket.revision !== "string" || !ticket.revision)
+      throw new Error(`Cannot verify ${id}. Try again.`);
     return ticket;
   }
 
@@ -719,20 +724,32 @@ export class TicketsPart {
         if (action && !form.action) return;
         changes = this.formChanges(cx, confirmed);
         if (!changes) return;
-        const conflicts = activeConflicts(form);
-        const edits = JSON.stringify(conflicts.map(key => [key, draftValue(form, key)]));
-        if (conflicts.length && edits !== form.overwrite) {
+        const edits = overwriteKey(form);
+        if (edits && edits !== form.overwrite) {
           form.overwrite = edits;
           form.confirmClose = false;
           return;
         }
         form.confirmClose = false;
+        changes.ifRevision = current.revision;
       }
-      await saveTicket(this.root, id, changes, expected, { onSaved: out => {
-        this.closeForm();
-        this.closeNotice = out.unresolved_decisions?.length
-          ? `${id} closed. Still unresolved in To decide: ${out.unresolved_decisions.join(", ")}` : null;
-      } });
+      try {
+        await saveTicket(this.root, id, changes, expected, { onSaved: out => {
+          this.closeForm();
+          this.closeNotice = out.unresolved_decisions?.length
+            ? `${id} closed. Still unresolved in To decide: ${out.unresolved_decisions.join(", ")}` : null;
+        } });
+      } catch (e) {
+        // Exit 4 also covers unrelated refusals. Only a different revision indicates a lost race.
+        if (e.code !== 4 || !changes.ifRevision || this.form !== form) throw e;
+        const latest = await this.readTicket(id);
+        if (this.form !== form || latest.revision === changes.ifRevision) throw e;
+        mergeForm(form, latest);
+        conflictAuthors(form, latest);
+        form.overwrite = overwriteKey(form);
+        if (!form.overwrite && !form.actionNotice)
+          form.actionNotice = "Ticket changed meanwhile. Review the updated fields and save again.";
+      }
     });
   }
 

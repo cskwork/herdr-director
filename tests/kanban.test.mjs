@@ -170,9 +170,16 @@ function host() {
       if (args[1] === "show") {
         h.reads.push(args);
         const item = h.items.find(t => t.id === args[2]);
-        return item ? { code: 0, stdout: JSON.stringify(item) } : { code: 3, stderr: "unknown ticket" };
+        const revision = args.includes("--with-revision") ? h.revision : undefined;
+        return item ? { code: 0, stdout: JSON.stringify({ ...item, revision }) } : { code: 3, stderr: "unknown ticket" };
       }
       commands.push([cmd, ...args]);
+      if (args[1] === "set" && args.includes("--if-revision")) {
+        h.beforeSet?.();
+        if (args[args.indexOf("--if-revision") + 1] !== h.revision)
+          return { code: 4, stderr: args[2] + " no longer matches the requested conditions" };
+        if (h.refusal) return { code: 4, stderr: h.refusal };
+      }
       if (cmd === "hc") return { code: h.interruptError ? 1 : 0 };
       if (args[1] === "set" && args.includes("--paused") && args.includes("yes")) return { code: 0,
         stdout: JSON.stringify({ notify: { kind: "pause", revision: 3 }, root: "/repo", dev: "fix" }) };
@@ -189,7 +196,7 @@ function host() {
   const live = new Map([["fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
     labels, colors, scroll, tips, styles, widths, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
-    elements, live, cx, pulses, reads: [], now: Date.parse(today) + 300000,
+    elements, live, cx, pulses, reads: [], revision: "opaque-1", now: Date.parse(today) + 300000,
     async open(layout, root = "/repo") {
       h.part = new TicketsPart(root, layout && { layout });
       h.part.poll(cx);
@@ -686,7 +693,8 @@ test("a card opens the existing editor, offers backlog and saves a status-only c
   h.part.refresh(h.cx);
   await h.render();
   assert.deepEqual(h.commands[1], ["python3", "/app/mods/claudex/bin/claudex-ticket", "set", "T-2",
-    "--root", "/repo", "--by", "user", "--json", "--status=doing", "--queue", "/app/data/claudex/ticket-queue.json"]);
+    "--root", "/repo", "--by", "user", "--json", "--if-revision", "opaque-1", "--status=doing",
+    "--queue", "/app/data/claudex/ticket-queue.json"]);
   assert.equal(h.commands[2][2], "board");
   assert.deepEqual(h.cards(), ["T-1", "T-3", "T-10", "T-11", "T-2", "T-12"]);
 });
@@ -894,7 +902,8 @@ test("a required reason gates both Save and Enter and goes with the status in on
     await h.render();
     await h.click("save");
     assert.deepEqual(h.commands[1].slice(2), ["set", "T-1", "--root", "/repo", "--by", "user", "--json",
-      "--estimate", "12", "--comment=--reason\nmore", "--status=" + status, "--queue", "/app/data/claudex/ticket-queue.json"]);
+      "--if-revision", "opaque-1", "--estimate", "12", "--comment=--reason\nmore", "--status=" + status,
+      "--queue", "/app/data/claudex/ticket-queue.json"]);
     assert.equal(h.commands.length, 3);
     assert.equal(h.part.form, null);
   }
@@ -1393,14 +1402,14 @@ test("Pause snapshots a verified full slug and launch, then rechecks both at the
   assert.equal(await pause(worker, "cx-fix"), "unverified");
   assert.equal(await pause({ ...worker, status: "idle" }), "not-working");
   assert.equal(await pause({ ...worker, address: "t3" }), "not-running");
-  const stem = "x".repeat(29);
-  const a = { ...worker, name: "cx-" + stem, labels: { ...worker.labels, "claudex.slug": stem + "aaa" } };
-  const b = { ...a, address: "t3", labels: { ...a.labels, "claudex.slug": stem + "bbb" } };
-  const live = TicketsPart.liveDevs("/repo", [a, b]);
-  assert.equal(TicketsPart.matchDev({ dev: stem + "aaa" }, live).address, "t2");
-  assert.equal(TicketsPart.matchDev({ dev: stem + "bbb" }, live).address, "t3");
-  assert.equal(TicketsPart.matchDev({ dev: stem }, live), null);
-  assert.equal(TicketsPart.matchDev({ dev: stem + "aaa", dev_instance: "second" }, live), null);
+  const slug = "x".repeat(29);
+  const term = { ...worker, name: "cx-" + slug, labels: { ...worker.labels, "claudex.slug": slug } };
+  const live = TicketsPart.liveDevs("/repo", [term]);
+  assert.equal(devTerminal(slug, "/repo", [term]).address, "t2");
+  assert.equal(TicketsPart.matchDev({ dev: slug + "a" }, live), null);
+  assert.equal(TicketsPart.matchDev({ dev: slug, dev_instance: "second" }, live), null);
+  const alias = { ...worker, labels: { ...worker.labels, "claudex.slug": "cx-fix" } };
+  assert.equal(devTerminal("cx-fix", "/repo", [alias]), null);
   assert.equal(calls.length, 0);
   assert.equal(await pause(worker), "interrupted");
   assert.deepEqual(calls, [["hc", ["interrupt", "t2"]]]);
@@ -1483,7 +1492,8 @@ test("an open draft follows every untouched field and live action while preservi
     assert.ok(!h.labels.some(s => s.startsWith("Changed by")));
     await h.click("save");
     const set = h.commands.find(c => c[2] === "set");
-    assert.deepEqual(set.slice(9), ["--comment=My local comment", "--queue", "/app/data/claudex/ticket-queue.json"]);
+    assert.deepEqual(set.slice(9), ["--if-revision", "opaque-1", "--comment=My local comment",
+      "--queue", "/app/data/claudex/ticket-queue.json"]);
     assert.ok(!h.commands.some(c => c[0] === "hc"));
   }
 });
@@ -1599,4 +1609,79 @@ test("a reused slug at the same address during Pause cannot receive the interrup
   assert.ok(!h.commands.some(c => c[0] === "hc"));
   assert.ok(h.commands.some(c => c[2] === "enqueue" && c.includes("unverified")));
   assert.ok(h.labels.some(s => s.includes("nothing was interrupted")));
+});
+
+test("a write between show and set keeps the draft, warns and guards the next Save with the new revision", async () => {
+  const h = host();
+  h.items = [ticket(1, "doing", { dev: "fix", assignee: "dev" })];
+  h.terminals.push(worker);
+  await h.open("board");
+  await h.click("card-T-1");
+  await h.click("form-user");
+  await h.click("T-1-pause");
+  const form = h.part.form;
+  form.comment.set_value("Hold");
+  h.beforeSet = () => {
+    h.beforeSet = null;
+    h.revision = "opaque-2";
+    h.items[0] = { ...h.items[0], detail: "Fresh", assignee: "lead",
+      history: [{ field: "assignee", by: "lead", from: "dev", to: "lead" }] };
+  };
+  await h.click("save");
+  assert.ok(h.labels.includes("Changed by Lead meanwhile: assignee"));
+  assert.ok(h.labels.includes("Save again to overwrite these changes."));
+  assert.equal(form.assignee, "user");
+  assert.equal(form.detail.value(), "Fresh");
+  assert.equal(form.comment.value(), "Hold");
+  assert.equal(h.part.saveError, null);
+  assert.deepEqual(h.commands.map(c => c[2]), ["board", "set", "board"]);
+  assert.equal(h.reads.length, 2);
+  assert.ok(h.reads.every(args => args.includes("--with-revision")));
+  await h.click("save");
+  const sets = h.commands.filter(c => c[2] === "set");
+  assert.deepEqual(sets.map(c => c[c.indexOf("--if-revision") + 1]), ["opaque-1", "opaque-2"]);
+  assert.ok(sets[1].includes("--assignee=user") && !sets[1].some(s => s.startsWith("--detail")));
+  assert.equal(h.commands.filter(c => c[0] === "hc").length, 1);
+  assert.equal(h.commands.filter(c => c[2] === "enqueue").length, 1);
+  assert.equal(h.part.form, null);
+});
+
+test("a revision race on untouched fields asks for review without overwriting them or retrying automatically", async () => {
+  const h = host();
+  h.items = [ticket(1, "doing")];
+  await h.open();
+  await h.click("T-1-edit");
+  h.part.form.detail.set_value("My draft");
+  h.beforeSet = () => {
+    h.beforeSet = null;
+    h.items[0].title = "Updated elsewhere";
+    h.revision = "new";
+  };
+  await h.click("save");
+  assert.equal(h.part.form.title.value(), "Updated elsewhere");
+  assert.equal(h.part.form.detail.value(), "My draft");
+  assert.ok(h.labels.some(s => s.includes("Review the updated fields")));
+  assert.equal(h.commands.filter(c => c[2] === "set").length, 1);
+  await h.click("save");
+  assert.ok(h.commands.at(-2).includes("--detail=My draft"));
+  assert.ok(!h.commands.at(-2).some(s => s.startsWith("--title")));
+  assert.equal(h.part.form, null);
+});
+
+test("an absent revision prevents a blind write and exit 4 on the same revision keeps the CLI error", async () => {
+  const h = host();
+  h.items = [ticket(1, "doing")];
+  await h.open();
+  await h.click("T-1-edit");
+  h.part.form.title.set_value("Draft");
+  h.revision = null;
+  await h.click("save");
+  assert.ok(h.labels.includes("Cannot verify T-1. Try again."));
+  assert.ok(!h.commands.some(c => c[2] === "set"));
+  h.revision = "same";
+  h.refusal = "Use Implement to approve this investigation";
+  await h.click("save");
+  assert.ok(h.labels.includes(h.refusal));
+  assert.ok(!h.labels.some(s => s.includes("meanwhile")));
+  assert.equal(h.part.form.title.value(), "Draft");
 });
