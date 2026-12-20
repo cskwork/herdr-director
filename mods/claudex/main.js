@@ -154,8 +154,18 @@ async function hcSend(terminal, text) {
 const updates = globalThis[Symbol.for("claudex.updates")] ??= {};
 let nextUpdateCheck = 0;
 
+const APPLY_MS = 180000;
+// install.sh reloads this mod, which can end the task awaiting apply while `updates` (on globalThis)
+// survives. A busy flag older than the apply timeout belongs to such a lost task: drop it and re-check.
+function expireUpdate() {
+  if (!updates.busy || Date.now() - (updates.busyAt || 0) < APPLY_MS + 30000) return false;
+  updates.busy = false;
+  nextUpdateCheck = 0;
+  return true;
+}
+
 async function updateTool(command, args = []) {
-  const result = await tool("claudex-update", [command, ...args], command === "apply" ? 180000 : 60000);
+  const result = await tool("claudex-update", [command, ...args], command === "apply" ? APPLY_MS : 60000);
   if (result.code !== 0) throw new Error(result.stderr?.trim() || `claudex-update ${command} failed`);
   return JSON.parse(result.stdout);
 }
@@ -221,6 +231,7 @@ function checkNow(cx) {
 function applyUpdate(cx, space, version) {
   if (updates.busy || !version || updates.latest !== version) return;
   updates.busy = true;
+  updates.busyAt = Date.now();
   updates.space = space;
   updates.notice = null;
   redraw();
@@ -715,6 +726,7 @@ export default class Claudex extends View {
       this.feedCheck = this.syncFeed(cx) ? now : 0;
     });
     cx.timer.every(POLL_MS, (cx) => {
+      if (expireUpdate()) redraw();
       if (!updates.busy && Date.now() >= nextUpdateCheck) {
         nextUpdateCheck = Date.now() + 3600000;
         cx.spawn(checkUpdates, { owner: null });

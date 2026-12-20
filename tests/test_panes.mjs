@@ -1335,6 +1335,24 @@ test("bar click applies once, updates the notice and offers a separate idle rest
   assert.ok(h.render().includes("Restart queued. Waiting for the lead to be idle."));
 });
 
+test("a lost apply (mod reloaded during install) stops showing Updating after the apply timeout", async () => {
+  const h = await updateHost();
+  await h.poll(4000);
+  h.render();
+  const exec = h.exec;
+  h.exec = (cmd, args) => args[1] === "apply" ? new Promise(() => {}) : exec(cmd, args);
+  h.click("claudex-update");
+  h.drain(); // takes the lost apply task off the queue; it never settles
+  assert.ok(h.render().includes("Updating…"));
+  await h.poll(60000);
+  assert.ok(h.render().includes("Updating…"));
+  h.check = { current: "0.1.5", latest: "0.1.5", checked_at: 456, available: false, error: null };
+  await h.poll(200000);
+  const labels = h.render();
+  assert.ok(!labels.includes("Updating…"));
+  assert.deepEqual(labels.slice(0, 3), ["Claudex", "v0.1.5", "Check for updates"]);
+});
+
 test("a late hourly check cannot restore an update after a successful click", async () => {
   const h = await updateHost();
   await h.poll(4000);
