@@ -423,9 +423,10 @@ def ticket_revision(ticket: dict) -> str:
 
 def check_guards(tickets: list[dict], ticket: dict, args: argparse.Namespace) -> None:
     expected = {"status": args.if_status, "dev": args.if_dev, "assignee": args.if_assignee}
-    if not (args.if_ready or args.if_revision is not None or any(v is not None for v in expected.values())):
+    requires_unpaused = args.if_ready or any(v is not None for v in expected.values())
+    if not requires_unpaused and args.if_revision is None:
         return
-    if (ticket.get("paused_at")
+    if ((requires_unpaused and ticket.get("paused_at"))
             or any(v is not None and ticket.get(k) != v for k, v in expected.items())
             or (args.if_revision is not None and args.if_revision != ticket_revision(ticket))
             or (args.if_ready and TicketIndex(tickets, now()).waiting_on(ticket))):

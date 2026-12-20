@@ -166,6 +166,26 @@ def test_conditional_set_checks_snapshot_before_any_writes(tmp_path):
     assert saved["status"] == "review" and [c["text"] for c in saved["comments"]] == ["Finished"]
 
 
+def test_paused_ticket_accepts_current_revision_only_and_keeps_automatic_guards(tmp_path):
+    ticket(tmp_path, "add", "Job", "--assignee", "dev", "--dev", "x", "--status", "doing")
+    ticket(tmp_path, "set", "T-1", "--paused", "yes")
+    stale = json.loads(ticket(tmp_path, "show", "T-1", "--json", "--with-revision"))["revision"]
+    ticket(tmp_path, "set", "T-1", "--title", "Updated", "--if-revision", stale)
+    current = json.loads(ticket(tmp_path, "show", "T-1", "--json", "--with-revision"))["revision"]
+    path = tmp_path / FILE
+    before = path.read_bytes()
+    resume = ["set", "T-1", "--by", "user", "--paused", "no", "--if-revision"]
+    ticket(tmp_path, *resume, stale, exit_code=4)
+    assert path.read_bytes() == before
+    for guard in (["--if-status", "doing"], ["--if-dev", "x"], ["--if-assignee", "dev"], ["--if-ready"]):
+        ticket(tmp_path, "set", "T-1", "--status", "review", "--if-revision", current, *guard, exit_code=4)
+        assert path.read_bytes() == before
+    ticket(tmp_path, *resume, current)
+    saved = json.loads(path.read_text())["tickets"][0]
+    assert saved["paused_at"] is None and saved["notify_lead"] == "resume"
+    assert saved["title"] == "Updated" and saved["status"] == "doing"
+
+
 def test_conditional_rework_rechecks_other_tickets(tmp_path):
     ticket(tmp_path, "add", "Base", "--status", "done")
     ticket(tmp_path, "add", "Job", "--status", "review", "--depends-on", "T-1")

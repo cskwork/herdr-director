@@ -640,7 +640,8 @@ current folder). Outside Git, that folder is the root.
   sets status to `done`. `learned` prints `.claudex/learned.md`, where the view records user reassignments.
 - With `--json --with-revision`, `list` and `show` include an opaque `revision` of the stored ticket. Pass it to
   `set ID --if-revision TOKEN --if-status doing --if-dev SLUG --if-assignee dev` for a conditional
-  edit. Any guard requires an unpaused ticket. `--if-ready` also requires empty `waiting_on`.
+  edit. `--if-revision` alone checks only the revision, even on a paused ticket. `--if-status`, `--if-dev`,
+  `--if-assignee` and `--if-ready` require an unpaused ticket. `--if-ready` also requires empty `waiting_on`.
   Check all supplied conditions under the writer lock. A mismatch exits 4 without writing.
 - `set ID --activity preparing|reviewing|integrating|fixing|none` sets `activity` to
   `{"by":"lead","phase":"reviewing","at":"2026-12-20T12:00:00Z"}` with the selected phase
