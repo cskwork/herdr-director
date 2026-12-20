@@ -9,8 +9,8 @@ and copying messages between agent sessions.
   and plan usage.
 - **Queue work without prompting each dev.** On the [Board](#tickets-and-the-board), set estimates and
   dependencies, move tickets from `backlog` to `todo` for the lead and flag priorities with **Force now**.
-- **Pick the right agent for each job.** Mix in Antigravity or other Herdr agents as devs, or click **Swap**
-  twice to reverse the default roles of Claude Code (lead) and Codex (dev).
+- **Pick the right agent for each job.** Mix in Antigravity or other Herdr agents as devs, or open **⋯** and
+  click **⇄ Swap** twice to reverse the default roles of Claude Code (lead) and Codex (dev).
 - **Keep parallel edits separate.** The lead briefs each dev in its own Git worktree, reviews each diff
   and reruns the relevant checks.
 - **Choose how much to automate.** Choose **Ask** (default), **Merge**, **Merge + push** or
@@ -95,9 +95,12 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 ### The Claudex tab
 
 - **Bar**, across the top: the Claudex logo and version, with a quiet **Check for updates** beside it that
-  becomes **Update to v…** when a new version is out, then the project name and notices, and **Start lead** when the lead is not running. On the right:
-  **⇄ Swap** to exchange the lead and dev roles, **Board** with the open ticket count, **Side panel**, and **⋯**
-  for **Settings** and **Layout** (rebuild the panes).
+  becomes **Update to v…** when a new version is out, then the project name and notices, and **Start lead** when the lead is not running.
+  On the right, **Integration** shows the project's current level and highlights **Full auto** when active.
+  Open the menu and hover over a level for its meaning. Click to apply it immediately.
+  Next come **I'm away**, **Board** with the open ticket count, **To decide** when needed, and **Side panel**.
+  Open **⋯** for **Settings**, **⇄ Swap** (click twice within four seconds to exchange roles and restart the lead)
+  and **Layout** (rebuild the panes).
 - **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
   above the lead's own terminal. This is where you type.
 - **Devs**, in the middle: a header listing every agent allowed for new devs (the default ringed, missing ones
@@ -252,7 +255,7 @@ dropped. Other waits, pauses and manual blocks stay in place.
 
 #### Full auto
 
-Select **Settings → Lead → Integration → Full auto** and click **Save**. The lead follows
+Choose **Integration → Full auto** in the bar. The lead follows
 **Merge + push** and records its recommendation under **To decide → Decided by lead** before
 acting on a product choice. Each entry shows the tickets, options, chosen answer and reason.
 
@@ -299,7 +302,8 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
 - **Lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
   each merge. **Merge** lets the lead merge locally when checks pass, without pushing. **Merge + push** also
   pushes the branch after merging. [**Full auto**](#full-auto) also delegates product choices.
-  Click **Save** to apply the choice without restarting the lead.
+  Click **Save** to apply the choice. The **Integration** menu in the bar changes the same setting immediately.
+  The lead reads it before each integration without restarting.
 - **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
   Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
   account and shows its weekly limit). Other agents Herdr knows have **basic support** (mode and an optional

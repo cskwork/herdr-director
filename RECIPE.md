@@ -21,9 +21,11 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    on hover) for 5 s. When a release is known, from that click or the hourly check, it becomes **Update to vX** in
    the accent color. Hover for release notes. Settings → Changelog shows the same button.
    The project and any notice follow. The notice shortens first and shows its full text on hover. A bare shell
-   offers **Start lead** or **Start anyway**. On the right, hover over **⇄ Swap** to see the roles and click twice
-   within four seconds to swap them and restart the lead. Next come **Board** with its open ticket count,
-   **Side panel** filled while open, and the **⋯** button for **Settings** and **Layout**.
+   offers **Start lead** or **Start anyway**. On the right, **Integration** shows the project's current level
+   with a dropdown arrow. **Full auto** uses `ansi3` for the text and border. The menu marks the current level
+   with a check, explains each choice on hover and saves a selection immediately without restarting the lead.
+   Next come **I'm away**, **Board** with its open ticket count, **To decide** when needed and **Side panel**
+   filled while open. The **⋯** menu holds **Settings**, **⇄ Swap** (hover to see the roles) and **Layout**.
    During setup the bar shows a loader with
    `claudex.svg` 40px, "Setting up Claudex…" 15px, a dim 12px phase and a 240×5px progress bar in the theme
    accent. Below 140px high it switches to a row with a 16px icon, "Claudex" 13px, the same phase and a
@@ -324,6 +326,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   chosen engine and its header fills (model, access, context) within a few seconds.
 - `claudex-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
   pulsing dot; clicking it shows the dev's terminal; **← Devs** returns to the list.
+- **Integration** changes the level in the bar, Settings and **I'm away** without restarting the lead.
 - **⋯ → ⇄ Swap** clicked twice within 4 s swaps the roles in the headers and restarts the lead.
 - Files lists a changed file with `+`/`−` counts; clicking it opens the editor; Ctrl+S saves it.
 - **+ New** in Tickets delivers `Claudex: the user added T-n: "…"` to the idle lead.

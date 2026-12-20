@@ -109,7 +109,7 @@ fields into the current project and reports conflicting edits. A final expected-
 ```
 
 - Lead and dev engines default independently to Claude and Codex. Both roles can use the same engine.
-  Selecting the current engine leaves both roles untouched. Swap exchanges the engines, accounts, models,
+  Selecting the current engine leaves both roles untouched. **⋯ → ⇄ Swap** exchanges the engines, accounts, models,
   effort and mode even when the engines match. Dev permissions stay with the dev role.
 - `lead.integration` controls how the lead integrates reviewed work. `ask` waits for the user's go,
   `merge` permits a guarded merge into the task's base branch without pushing, and `push` also permits
@@ -118,8 +118,10 @@ fields into the current project and reports conflicting edits. A final expected-
   money, data outside the repo, rewriting pushed history or deleting remote branches, and
   outward/public actions. Repo file deletions, CI workflows, dependency manifests and lockfiles,
   and new dependencies proceed with a flag. Review, conflict and combined test guards still apply.
-  Integration is per project only (no `config.json` default), so the CLI
-  always matches what Settings shows. Missing, invalid or unreadable means `ask`.
+  Integration is per project only (no `config.json` default). The bar's **Integration** menu saves
+  this field immediately through the same guarded write as **Settings → Lead → Integration**.
+  The lead reads it with `claudex-dev integration` before each integration without restarting.
+  Missing, invalid or unreadable means `ask`.
 - Optional `dev.engines` lists the allowed dev keys. The default (`dev.engine` > `roles.dev` > `codex`)
   is always allowed, even with an empty list. With a list, only the default and listed known keys
   are allowed, regardless of `lead_as_dev` or `multi_account`. A refusal exits 2 and lists the allowed

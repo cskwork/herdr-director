@@ -1,7 +1,7 @@
 // Claudex — two AIs at full speed, one in charge. A Herdr mod.
 //
 // One cockpit per space, plus an optional Board tab:
-//   [ bar: Claudex · version · Check for updates or Update · project · status · Start lead · Swap · Board · Side panel · ⋯ (Settings, Layout) ]
+//   [ bar: Claudex · version · updates · project · status · Start lead · Integration · I'm away · Board · To decide · Side panel · ⋯ (Settings, Swap, Layout) ]
 //   [ lead header  | Dev Team header               ]
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
@@ -608,6 +608,23 @@ export default class Claudex extends View {
       if (this.part === "main") this.followProject(cx);
       cx.notify();
     });
+    this.settingsRev = shared("claudex.settings.rev") || 0;
+    if (this.part !== "main") {
+      let folder = this.folder();
+      cx.timer.every(500, cx => {
+        if (!this.ready || this.closed || (this.part === "settings" && !this.draft)) return;
+        const rev = shared("claudex.settings.rev") || 0;
+        if (rev === this.settingsRev && folder === this.folder()) return;
+        folder = this.folder();
+        this.settingsRev = rev;
+        cx.spawn(async cx => {
+          // Keep unsaved edits and their original conflict checks in an open Settings dialog.
+          if (await this.loadSettings() && this.draft && this.draft.lead.integration === this.draftBase.lead.integration)
+            this.draft.lead.integration = this.draftBase.lead.integration = this.roles().lead.integration;
+          cx.notify();
+        });
+      });
+    }
     if (this.part === "away") {
       cx.timer.every(1500, cx => {
         if (!this.ready || this.awaySaving || this.closed) return;
@@ -623,20 +640,9 @@ export default class Claudex extends View {
     if (this.part === "settings") { this.draft = null; this.loadAccounts(cx); return; }
     if (this.part === "head") {
       if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollDevCards(cx));
-      // The status batch from main refreshes the figures; saved settings (roles, multiple account devs) are re-read here.
-      this.settingsRev = shared("claudex.settings.rev") || 0;
-      this.headFolder = this.folder();
-      cx.timer.every(500, (cx) => {
-        const rev = shared("claudex.settings.rev") || 0;
-        if (rev === this.settingsRev && this.headFolder === this.folder()) return;
-        this.headFolder = this.folder();
-        this.settingsRev = rev;
-        cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
-      });
       return;
     }
     // ── main ──
-    this.settingsRev = shared("claudex.settings.rev") || 0;
     this.bornAt = Date.now();
     const kick = cx.timer.every(150, (cx) => {
       if (!this.ready || window()?.visible === false) return;
@@ -988,14 +994,18 @@ export default class Claudex extends View {
     }
   }
   async saveRoles(roles, original = this.draftBase || this.roles()) {
+    // The bar edits just lead.integration. Skip dev defaults and legacy agent migration.
+    const integrationOnly = !roles.dev;
+    const folder = this.folder();
     const latest = await this.readSettings(), current = this.roles(latest);
     const { stateFile, stateText, stateKey } = latest;
     const project = { ...stateFile.projects?.[stateKey] };
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    for (const name of ["lead", "dev"]) {
+    for (const name of Object.keys(roles)) {
       const before = original[name], now = current[name], edit = roles[name];
       const next = { ...project[name] };
-      const fields = name === "dev" ? ["engine"] : ["engine", "model", "effort", "account", "mode"];
+      const fields = integrationOnly ? ["integration"]
+        : name === "dev" ? ["engine"] : ["engine", "model", "effort", "account", "mode"];
       // Integration stays with the project's lead when Swap exchanges the engines.
       if (name === "lead" && this.part === "settings") fields.push("integration", "watch", "follow_ci");
       const devSettings = name === "dev" && this.part === "settings";
@@ -1018,11 +1028,17 @@ export default class Claudex extends View {
     const next = { ...stateFile, projects: { ...stateFile.projects, [stateKey]: project } };
     const dir = settingsDir(), text = JSON.stringify(next, null, 2) + "\n";
     await exec("mkdir", ["-p", dir]);
+    if (folder !== this.folder()) throw new Error("Project changed. Try again.");
     await writeTextFile(`${dir}/state.json`, text, stateText);
-    Object.assign(this, latest, { stateFile: next, stateText: text, leadBase: null });
-    const rev = Date.now();
-    // Swap reloads before restarting. Avoid a second reload from our own revision during Ctrl-C.
-    if (this.part === "main" && this.leadOf(this.inTab()) && !this.restarting) this.settingsRev = rev;
+    const rev = Math.max(Date.now(), (shared("claudex.settings.rev") || 0) + 1);
+    if (folder === this.folder()) {
+      if (integrationOnly) Object.assign(this, { stateKey, stateFile: next, stateText: text });
+      else {
+        Object.assign(this, latest, { stateFile: next, stateText: text, leadBase: null });
+        // Swap reloads before restarting. Avoid a second reload from our own revision during Ctrl-C.
+        if (this.part === "main" && this.leadOf(this.inTab()) && !this.restarting) this.settingsRev = rev;
+      }
+    }
     setShared("claudex.settings.rev", rev);
   }
   // The environment takes precedence over this configured fallback (see prepareLead).
@@ -1376,6 +1392,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     this.awayPending = this.returnPending = false;
     this.nextAway = 0;
     this.live.folder = folder;
+    this.openBarMenu = null;
+    this.swapArmed = 0;
     this.live.batch = null;
     this.live.review = {};
     this.project = this.leadBase = this.prompts = null;
@@ -2353,7 +2371,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return;
     }
     this.swapArmed = 0;
-    this.moreOpen = false;
+    this.openBarMenu = null;
     cx.notify();
     if (this.settingsError || this.restarting || this.loadingSettings) return;
     const original = this.roles();
@@ -3184,20 +3202,60 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       canSwap ? cx => this.swapRoles(cx) : null, armed ? t.ansi3 : null);
   }
 
-  barMenu(t) {
-    const trigger = this.buttonFrame(t, "claudex-more", "Settings and Layout", true).text_size(16).child("⋯");
-    const setOpen = (open, cx) => { this.moreOpen = open; this.swapArmed = 0; cx.notify(); };
-    const menu = Popover.new("claudex-actions").anchor("top_right").trigger(trigger).open(Boolean(this.moreOpen))
-      .on_open_change(setOpen);
-    if (!this.moreOpen) return menu;
-    return menu.content(v_flex().w(156).gap(4).p(5).rounded(8).shadow_md().bg(t.popover ?? t.background)
-      .border_1().border_color(t.border)
+  barPopover(t, id, trigger, content) {
+    const setOpen = (open, cx) => {
+      if (!open && this.openBarMenu !== id) return;
+      this.openBarMenu = open ? id : null;
+      if (this.openBarMenu !== "claudex-actions") this.swapArmed = 0;
+      cx.notify();
+    };
+    const open = this.openBarMenu === id;
+    const menu = Popover.new(id).anchor("top_right").trigger(trigger).open(open).on_open_change(setOpen);
+    if (!open) return menu;
+    const panel = v_flex().w(156).gap(4).p(5).rounded(8).shadow_md().bg(t.popover ?? t.background)
+      .border_1().border_color(t.border);
+    return menu.content(content(panel, cx => setOpen(false, cx)));
+  }
+
+  pickIntegration(cx, folder, roles, value) {
+    if (roles.lead.integration === value || this.savingIntegration) return;
+    this.savingIntegration = true;
+    cx.spawn(async cx => {
+      try {
+        if (folder === this.folder()) await this.saveRoles({ lead: { integration: value } }, roles);
+      } catch (e) { this.notice = String(e?.message ?? e); }
+      finally { this.savingIntegration = false; cx.notify(); }
+    });
+  }
+
+  integrationMenu(t, roles) {
+    const current = INTEGRATIONS.find(i => i.value === roles?.lead.integration);
+    if (!current) return this.btn(t, "claudex-integration", "Integration", this.settingsError || "Loading settings…");
+    const trigger = this.buttonFrame(t, "claudex-integration", current.tip, true, current.value === "auto" ? t.ansi3 : null)
+      .child(`Integration · ${current.label} ▾`);
+    const folder = this.folder();
+    return this.barPopover(t, "claudex-integrations", trigger, (panel, close) => {
+      for (const { value, label, tip } of INTEGRATIONS) {
+        const selected = current.value === value;
+        panel.child(this.btn(t, `claudex-integration-${value}`, selected ? `✓ ${label}` : label, tip, cx => {
+          close(cx);
+          this.pickIntegration(cx, folder, roles, value);
+        }, selected ? t.accent : null));
+      }
+      return panel;
+    });
+  }
+
+  barMenu(t, roles) {
+    const trigger = this.buttonFrame(t, "claudex-more", "Settings, Swap and Layout", true).text_size(16).child("⋯");
+    return this.barPopover(t, "claudex-actions", trigger, (panel, close) => panel
       .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", cx => {
-        setOpen(false, cx);
+        close(cx);
         this.openSettings();
       }))
+      .child(this.swapButton(t, roles))
       .child(this.btn(t, "claudex-layout", "Layout", "Recreate missing panes and set the sizes again.", cx => {
-        setOpen(false, cx);
+        close(cx);
         this.ensure(true, cx);
       })));
   }
@@ -3249,13 +3307,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .when(Boolean(lead?.program?.shell), (el) => el.child(this.btn(t, "claudex-start", guarded ? "Start anyway" : "Start lead",
         guarded ? `Start the lead in ${folder}` : roles ? this.leadSummary(roles.lead, cx) : "Reload settings and try again",
         (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded ? t.ansi3 : null)))
-      .child(this.swapButton(t, roles))
+      .child(this.integrationMenu(t, roles))
       .child(this.awayButton(t))
       .child(this.boardButton(t))
       .when(Boolean(decisions), el => el.child(decisions))
       .child(this.btn(t, "claudex-files", "Side panel", "Show or hide the side panel (files, tickets, usage)", cx => this.toggleFiles(cx))
         .when(this.filesWanted(), el => el.bg(t.selected).border_color(t.accent)))
-      .child(this.barMenu(t));
+      .child(this.barMenu(t, roles));
   }
 
   // The team banner's bottom border aligns with Herdr's divider under the lead.
