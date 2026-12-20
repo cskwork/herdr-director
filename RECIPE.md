@@ -91,8 +91,9 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      (`12 files · +340 −25`), and the files: name, folder dim, `+n` in `ansi2`, `−n` in `ansi1`, and a status
      letter (M `ansi3`, A `ansi2`, D `ansi1`, R `ansi6`, U conflict in `ansi9`). Outside Git, a plain tree of the folder.
    - **Tickets** shows the open count, **+ New** and **Show done** above a compact list. Each ticket
-     fits on one line with its `NOW` badge when applicable, ID, title, status pill, owner dot and progress
-     or estimate when available. `NOW` comes first, then `blocked`, `review`, `doing`, `todo` and `backlog`,
+     shows its `NOW` badge when applicable, ID, title, status pill, owner dot and progress
+     or estimate when available. Lead activity and warnings wrap under the title.
+     `NOW` comes first, then `blocked`, `review`, `doing`, `todo` and `backlog`,
      newest first in each group. Hover over the title for details, time and comment count.
    - **Plan usage** card, at the bottom (top border, 11px text, at most 4 rows and 190px). One row per account
      with usage data, from the main copy's 4 s poll (the accounts the Dev Team header reads, then the lead's
@@ -137,10 +138,20 @@ Empty sections start collapsed. **Filters · N** expands the status, owner, **On
 and **Hide waiting** choices. The count tracks changes from the default filters. Filtering hides empty
 groups. Both modes share filters and the editor drawer. Switching modes keeps any open draft.
 
-Both ticket views use `ansi1` for `blocked`, `ansi5` for `review` and the accent for `doing`. When available,
-**Dev #N** appears beside the owner dot and in the editor's **Assign to** row. The live terminal's
-number takes precedence over the number saved on the ticket. Hover over the dot for the assignee,
-dev slug, activity and current task, even without a number. A canceled dependency appears in red with
+Both ticket views use `ansi1` for `blocked`, `ansi5` for `review` and the accent for `doing`.
+The assignee remains the owner. Board, List, side rows and the editor's **Assign to** row show
+who is working alongside the owner. Hover for the owner, current activity, last dev, slug and task.
+
+- A working **Dev #N** has a pulsing dot. Claudex checks the local terminal's project and full slug,
+  plus the launch instance when known. The live number takes precedence over the saved number.
+  A stopped dev in review keeps a static dim dot and **stopped** on hover.
+- Otherwise, **Lead · preparing**, **reviewing**, **integrating** or **fixing** appears in the lead
+  color for 30 minutes. Then it dims and gains a question mark. Hover to see how many minutes
+  ago the lead set the activity.
+- **Dev working on a Lead ticket** or **Dev working on a You ticket** flags a different owner.
+  **still working** warns when the dev is active despite a pause, block, dependency or decision wait.
+
+A canceled dependency appears in red with
 instructions on hover. **Show done** includes done and canceled tickets with struck-through titles.
 Board filters also let you select these two statuses separately. The side panel and Claudex Board remember their
 settings independently for each project.
@@ -234,8 +245,13 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   includes it with the other edits. Moving to `blocked` or `canceled` requires a fresh comment.
   - Select `done` or `canceled` to close, or an open status to reopen. Closing a ticket with a live dev
     requires **Confirm** after **Save** or Enter in the title. **Cancel** at the prompt restores the status.
-  - **Pause** interrupts the working dev on save. **Resume** asks the lead to continue. **Force now** asks
-    the lead to do the ticket first and is hidden on `NOW` tickets. A working dev's owner dot pulses.
+  - While editing, untouched fields follow changes on disk. A simultaneous edit to the same field
+    keeps your draft and shows **Changed by Lead meanwhile: status**, for example. The author reads
+    **someone else** if history cannot identify them. Review the warning and click **Save** a second
+    time to overwrite. A further change to that field requires confirmation again.
+  - **Pause** rechecks the dev's address and identity after saving before attempting an interrupt.
+    **Resume** asks the lead to continue. **Force now** asks the lead to do the ticket first and is
+    hidden on `NOW` tickets.
   - Queued actions reach the lead as one terminal line once it has been idle for 1.5 s. `dispatching`
     blinks while waiting for pickup or dev startup. Requests imported with the project files are never
     delivered. Only Lead and Dev tickets show `not sent` for these requests.

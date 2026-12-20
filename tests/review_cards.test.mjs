@@ -267,7 +267,7 @@ test("only review tickets with a checked-out dev branch survive refresh", async 
 
 function liveDev(slug, project = "/repo") {
   return { address: "t1", state: "live", status: "working", name: "cx-short",
-    labels: { "claudex.role": "dev", "claudex.project": project, "claudex.slug": slug } };
+    labels: { "claudex.role": "dev", "claudex.project": project, "claudex.task": "Test task", "claudex.slug": slug } };
 }
 
 test("the Devs board poll shows the latest report for a live project slug, including blocked work", async () => {
@@ -481,4 +481,35 @@ test("the bar keeps unreviewed lead choices separate from open questions", async
   choice.acknowledged_at = "2026-12-20T13:00:00Z";
   await h.tick(2000);
   assert.equal(h.main.decisionButton({}), null);
+});
+
+test("Board, List and Files share the verified live number and task and reject a reused instance", async () => {
+  const h = host(), dev = liveDev(ticket.dev);
+  Object.assign(dev.labels, { "claudex.number": "7", "claudex.task": "Fix login", "claudex.instance": "first" });
+  h.terms = [dev];
+  h.tickets = [{ ...ticket, dev_number: 2, dev_instance: "first" }];
+  const files = await h.openFiles();
+  files.showTickets = true;
+  const board = h.main.board = h.main.createBoard("/repo");
+  h.main.boardNeedsProject = () => false;
+  Object.assign(board, { items: h.tickets, open: h.tickets, decisions: [] });
+  const render = () => {
+    h.labels.length = h.tips.length = 0;
+    for (const boardView of ["board", "list"]) {
+      board.view.boardView = boardView;
+      h.main.renderBoard({});
+    }
+    files.render({});
+  };
+  render();
+  assert.equal(h.labels.filter(s => s === "Dev #7").length, 3);
+  assert.equal(h.tips.filter(tip => tip.includes("Dev #7 · readme-overview · working\nFix login")).length, 3);
+  const sig = files.devSig();
+  dev.labels["claudex.instance"] = "replacement";
+  assert.notEqual(files.devSig(), sig);
+  render();
+  assert.equal(h.labels.filter(s => s === "Dev #2").length, 3);
+  assert.ok(!h.labels.includes("Dev #7") && !h.tips.some(t => t.includes("Fix login")));
+  await h.tick(2000);
+  assert.ok(h.render().includes("in review"));
 });

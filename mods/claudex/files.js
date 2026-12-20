@@ -63,21 +63,21 @@ export class FilesPart {
     const tickets = files ? (files.tickets?.error ? [] : files.tickets?.open || [])
       : JSON.parse(await ticketCommand(["board", "--root", folder, "--done", "0"])).tickets;
     const progress = Object.create(null);
-    for (const { status, dev, progress: pct, progress_at } of tickets) {
+    for (const { status, dev, dev_instance, progress: pct, progress_at } of tickets) {
       if ((status !== "doing" && status !== "blocked") || typeof dev !== "string" || !dev
         || !Number.isFinite(pct) || pct < 0 || pct > 100) continue;
       // One dev can have several tickets. Show its most recent report.
       const at = typeof progress_at === "string" ? Date.parse(progress_at) : NaN;
       if (!progress[dev] || at > (progress[dev].at ?? -Infinity))
-        progress[dev] = { pct, at: Number.isFinite(at) ? at : null };
+        progress[dev] = { dev, dev_instance, pct, at: Number.isFinite(at) ? at : null };
     }
     const reviews = tickets.filter((t) => t.status === "review" && typeof t.dev === "string" && t.dev
       && typeof t.title === "string" && /^T-\d+$/.test(t.id));
     if (!reviews.length) return { progress, reviews: [] };
     const list = files ? files.worktrees : (await worktreeList(folder)).list;
     const branches = new Set(list.slice(1).map((w) => w.branch));
-    const cards = reviews.map(({ id, title, dev, dev_number }) =>
-      ({ id, title, dev, dev_number, branch: `claudex/${dev}` }))
+    const cards = reviews.map(({ id, title, dev, dev_instance, dev_number }) =>
+      ({ id, title, dev, dev_instance, dev_number, branch: `claudex/${dev}` }))
       .filter((card) => branches.has(card.branch));
     return { progress, reviews: cards };
   }
@@ -196,9 +196,7 @@ export class FilesPart {
     } catch { return []; }
   }
   devSig() {
-    return this.devs().map((d) => [d.address, d.name, d.labels?.["claudex.engine"], termState(d),
-      d.cwd || d.foreground?.cwd, d.labels?.["claudex.slug"], d.labels?.["claudex.number"],
-      d.labels?.["claudex.task"]].join(":")).join("|");
+    return TicketsPart.devSig(this.devs());
   }
 
   // ── Watch the selected worktree while Files is visible. ──
@@ -400,10 +398,11 @@ export class FilesPart {
       .when(v.d > 0, (el) => el.child(div().text_color(t.ansi1).child(`−${thousands(v.d)}`)));
   }
 
-  devTag(t, d) {
+  devTag(t, d, live = TicketsPart.liveDevs(this.tickets?.root || this.mainPath, [d])) {
     const st = termState(d), eng = d.labels?.["claudex.engine"];
-    const slug = d.labels?.["claudex.slug"] || d.name?.replace(/^cx-/, "");
-    const tickets = slug && !this.tickets?.error ? (this.tickets?.open || []).filter((ticket) => ticket.dev === slug) : [];
+    const slug = d.labels?.["claudex.slug"];
+    const tickets = this.tickets?.error ? [] : (this.tickets?.open || []).filter(ticket =>
+      TicketsPart.matchDev(ticket, live)?.address === d.address);
     const task = d.labels?.["claudex.task"];
     const number = TicketsPart.devNumber(d.labels?.["claudex.number"])
       ?? tickets.map((ticket) => TicketsPart.devNumber(ticket.dev_number)).find(Boolean);
@@ -419,11 +418,11 @@ export class FilesPart {
     return { dot, tip };
   }
 
-  wtChip(t, w, devs) {
+  wtChip(t, w, devs, live) {
     const on = w.path === this.sel, isMain = w.path === this.mainPath;
     const name = isMain ? w.branch || w.head?.slice(0, 7) || "detached"
       : w.branch ? w.branch.replace(/^claudex\//, "") : base(w.path);
-    const tags = devs.map((d) => this.devTag(t, d));
+    const tags = devs.map((d) => this.devTag(t, d, live));
     const tip = [isMain ? "Main checkout" : "", w.path, w.branch ? `Branch ${w.branch}` : w.detached ? "Detached HEAD" : "",
       ...tags.map((tag) => tag.tip)].filter(Boolean).join("\n");
     return h_flex().id(`cxf-wt-${w.path}`).flex_none().max_w_full().gap(5).px(7).h(22).items_center().rounded(7)
@@ -436,7 +435,8 @@ export class FilesPart {
 
   selector(t) {
     const paths = this.worktrees.map((w) => w.path), byWt = new Map();
-    for (const d of this.devs()) {
+    const devs = this.devs(), live = TicketsPart.liveDevs(this.tickets?.root || this.mainPath, devs);
+    for (const d of devs) {
       const p = devWorktree(d.cwd || d.foreground?.cwd, paths);
       if (p) { if (!byWt.has(p)) byWt.set(p, []); byWt.get(p).push(d); }
     }
@@ -446,7 +446,7 @@ export class FilesPart {
     const shown = many && !this.allWorktrees ? this.worktrees.filter(mine) : this.worktrees;
     const hidden = this.worktrees.length - shown.length;
     return h_flex().flex_none().flex_wrap().gap(4).px(8).py(5).items_center().border_b_1().border_color(t.border)
-      .children(shown.map((w) => this.wtChip(t, w, byWt.get(w.path) || [])))
+      .children(shown.map((w) => this.wtChip(t, w, byWt.get(w.path) || [], live)))
       .when(many && (hidden > 0 || this.allWorktrees), (el) => el.child(this.seg(t, "cxf-wt-more", this.allWorktrees ? "Fewer" : `+${hidden}`, false,
         this.allWorktrees ? "Show the main checkout, Claudex worktrees and worktrees with a dev only" : "Show every worktree of the repository",
         (cx) => { this.allWorktrees = !this.allWorktrees; cx.notify(); })));
@@ -596,11 +596,7 @@ export class FilesPart {
     if (!this.ready) return root; // not initialised (herdr-app check)
     if (this.local || w) root.child(this.place(t, w));
     if (this.showTickets && this.tickets) {
-      const live = new Map(this.devs().map((d) => {
-        const engine = d.labels?.["claudex.engine"];
-        return [d.name, { state: termState(d), engine, tint: this.view.engineTint(t, engine),
-          number: TicketsPart.devNumber(d.labels?.["claudex.number"]), task: d.labels?.["claudex.task"] }];
-      }));
+      const live = TicketsPart.liveDevs(this.tickets.root, this.devs(), engine => this.view.engineTint(t, engine));
       return root.child(this.tickets.render(t, this.seg, live));
     }
     const list = v_flex().id("cxf-list").flex_1().min_h(0).overflow_hidden().px(4).py(2);

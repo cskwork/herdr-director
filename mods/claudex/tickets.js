@@ -3,7 +3,7 @@
  * layout: "panel" (default). root is the project's absolute main checkout or local folder.
  * render(t, seg, live) returns the full tab or a flex child for Files. Pass theme(),
  * FilesPart.prototype.seg (t, id, text, selected, tooltip, action(cx)) and a Map of
- * this project's live devs keyed by terminal name ("cx-…") with { state, engine, tint, number, task }.
+ * live devs keyed by full slug from TicketsPart.liveDevs().
  * Call poll(cx) on mount and every 500 ms while visible (reads at most every 2 s).
  * Notify on dev changes, defer project switches during edits and closeForm() on teardown.
  */
@@ -142,21 +142,29 @@ export function saveArgs(root, id, changes, queue) {
   return args;
 }
 
-const sameProject = (t, roots) => !t.labels?.["claudex.project"] || roots.map(norm).includes(norm(t.labels["claudex.project"]));
+// A terminal name can represent several full slugs. Only the labels identify the dev.
+function projectSlug(d, root) {
+  const labels = d.labels;
+  return d.state === "live" && !d.machine && d.address && !d.address.includes("/")
+    && labels?.["claudex.role"] === "dev" && labels["claudex.project"] && norm(labels["claudex.project"]) === norm(root)
+    && labels["claudex.task"] && labels["claudex.slug"];
+}
 
-// The dev terminal of a ticket as the user sees it at the click: its address is what Pause may interrupt.
-export function devTerminal(dev, root, list = terminals()) {
-  if (!dev) return null;
-  return list.find((t) => t.name === termName(dev) && t.state === "live" && t.labels?.["claudex.role"] === "dev"
-    && sameProject(t, [root])) || null;
+// Snapshot the address and launch at the click, before the asynchronous save.
+export function devTerminal(dev, root, list = terminals(), instance) {
+  const match = TicketsPart.matchDev({ dev, dev_instance: instance }, TicketsPart.liveDevs(root, list));
+  return match && match.name === termName(dev) ? match : null;
 }
 
 // After saving the pause, interrupt only the same terminal, still that ticket's dev, still working.
 export async function interruptPaused(expected, dev, roots, { list = terminals, run = exec } = {}) {
   if (!dev || !expected) return "not-running";
-  const now = list().find((t) => t.address === expected.address);
+  const all = list(), now = all.find((t) => t.address === expected.address);
   if (!now || now.state !== "live") return "not-running";
-  if (now.name !== termName(dev) || now.labels?.["claudex.role"] !== "dev" || !sameProject(now, roots)) return "unverified";
+  const root = roots[0], match = devTerminal(dev, root, all, expected.instance);
+  if (!match || match.address !== expected.address || match.slug !== expected.slug
+    || match.instance !== expected.instance || match.created !== expected.created
+    || roots.some(r => r && norm(r) !== norm(root))) return "unverified";
   if (termState(now) !== "working") return "not-working";
   const r = await run("hc", ["interrupt", now.address]).catch(() => null);
   return r?.code === 0 ? "interrupted" : "failed";
@@ -168,7 +176,8 @@ export async function saveTicket(root, id, changes, expected, deps = {}) {
   // The edit (including any comment) is committed even if the interrupt or enqueue fails.
   deps.onSaved?.(out);
   if (changes.paused !== true || out?.notify?.kind !== "pause") return;
-  const outcome = await interruptPaused(expected, out.dev, [root, out.root], { list: deps.list || terminals, run });
+  const outcome = out.dev_instance && expected && out.dev_instance !== expected.instance ? "unverified"
+    : await interruptPaused(expected, out.dev, [root, out.root], { list: deps.list || terminals, run });
   try {
     await ticketCommand(["enqueue", id, "--root", root, "--kind", "pause", "--revision", String(out.notify.revision),
       "--outcome", outcome, "--queue", queue, ...(changes.comment ? [`--comment=${changes.comment}`] : [])], run);
@@ -223,15 +232,42 @@ function commentPreview(t, ticket, el) {
   return el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(line));
 }
 
-function ticketDev(ticket, live) {
+function ticketDev(ticket, live, view) {
   const slug = ticket?.dev;
-  const terminal = slug && live.get(termName(slug));
+  const terminal = TicketsPart.matchDev(ticket, live);
   const number = TicketsPart.devNumber(terminal?.number) ?? TicketsPart.devNumber(ticket?.dev_number);
   const label = number ? `Dev #${number}` : null;
-  const state = terminal ? terminal.state || "idle" : "stopped";
-  const task = terminal?.task;
-  const tip = slug ? `${label || "Dev"} · ${slug} · ${state}` + (task && task !== slug ? `\n${task}` : "") : label;
-  return { terminal, label, tip };
+  const state = terminal ? terminal.state || "unknown" : "stopped";
+  const working = state === "working", task = terminal?.task;
+  const last = slug ? `${label || "Dev"} · ${slug} · ${state}` + (task && task !== slug ? `\n${task}` : "")
+    : ticket?.status === "review" && ticket.assignee === "dev" ? `${label || "Dev"} · stopped` : label;
+  const activity = ticket?.activity;
+  let lead, stale, minutes;
+  if (!working && activity?.by === "lead" && ["preparing", "reviewing", "integrating", "fixing"].includes(activity.phase)) {
+    const at = Date.parse(activity.at);
+    minutes = Math.floor((Date.now() - at) / 60000);
+    if (minutes >= 0) {
+      stale = minutes >= 30;
+      lead = `Lead · ${activity.phase}${stale ? "?" : ""}`;
+      // Activity does not change updated_at. Redraw at expiry and as the tooltip ages.
+      view.nextDevDeadline = Math.min(view.nextDevDeadline, at + (stale ? minutes + 1 : 30) * 60000);
+    }
+  }
+  const owner = OWNERS.find(([key]) => key === ticket?.assignee)?.[1];
+  const now = working ? label || "Dev" : lead && !stale ? lead : "unknown";
+  const tip = [`Owner: ${owner}`, `Now: ${now}`, stale && `${lead} · set ${minutes} min ago`,
+    last && `Last dev: ${last}`].filter(Boolean).join("\n");
+  const mismatch = working && ticket.assignee !== "dev";
+  const held = working && Boolean(ticket.paused_at || ticket.waiting_on?.length || ticket.status === "blocked");
+  return { terminal, label, tip, owner, working, lead, stale, mismatch, held, stopped: !terminal && ticket?.status === "review" };
+}
+
+function workWarnings(t, dev) {
+  const warnings = [];
+  if (dev.mismatch) warnings.push(pill(`Dev working on a ${dev.owner} ticket`, t.ansi3).tooltip(dev.tip));
+  if (dev.held) warnings.push(pill("still working", t.ansi3)
+    .tooltip("The dev is still working. The interrupt may have failed."));
+  return warnings;
 }
 
 function progressTip(ticket, dev) {
@@ -268,16 +304,21 @@ function ticketFooter(t, ticket, el, dev) {
   return el.child(line);
 }
 
-function ticketOwner(t, assignee, { terminal, label, tip }, showName = false) {
-  const owner = OWNERS.find(([key]) => key === assignee)[1];
-  const color = assignee === "user" ? t.ansi2 : assignee === "lead" ? t.ansi5 : terminal?.tint || t.accent;
-  const dot = div().size(8).rounded_full().flex_none().bg(color)
-    .when(assignee === "dev" && terminal?.state === "working",
-      (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
-  const name = assignee === "dev" && label ? label : owner;
-  const tooltip = assignee !== "dev" && tip ? `${owner} · ${tip}` : tip || owner;
-  if (!showName && name === owner) return dot.tooltip(tooltip);
-  return h_flex().flex_none().items_center().gap(4).text_size(11).tooltip(tooltip).child(dot).child(name);
+function ticketOwner(t, assignee, dev, showName = false, editor = false) {
+  const { terminal, label, tip, owner, working, lead, stale, stopped } = dev;
+  const color = assignee === "user" ? t.ansi2 : assignee === "lead" ? t.ansi5
+    : stopped ? t.dim : terminal?.tint || t.accent;
+  const row = h_flex().flex_none().items_center().gap(4).text_size(11).tooltip(tip);
+  if (!editor && !(working && assignee === "dev")) {
+    row.child(div().size(8).rounded_full().flex_none().bg(color));
+    if (assignee === "dev" && label) row.child(label);
+    else if (showName || dev.mismatch) row.child(owner);
+  }
+  if (working) row.child(div().size(8).rounded_full().flex_none().bg(terminal.tint || t.accent)
+    .loop("opacity", { from: 0.4, to: 1, period: 1200 }))
+    .child(div().text_color(t.foreground).child(label || "Dev"));
+  else if (lead) row.child(pill(lead, stale ? t.dim : t.ansi5));
+  return row;
 }
 
 // A pending notification the user did not make in this Herdr (it came with the project files): never sent.
@@ -292,7 +333,7 @@ export function listTickets(items, showDone) {
 }
 
 const missingDev = (ticket, live) => ticket.status === "doing" && ticket.assignee === "dev"
-  && !ticket.paused_at && ticket.dev && !live.has(termName(ticket.dev));
+  && !ticket.paused_at && ticket.dev && !TicketsPart.matchDev(ticket, live);
 
 export function dispatching(ticket, live) {
   const queued = ticket.notify_lead && !notSent(ticket);
@@ -307,6 +348,65 @@ export function dispatching(ticket, live) {
 }
 
 const investigationReview = ticket => ticket?.kind === "investigation" && ticket.status === "review";
+
+// Compare the values as displayed, so optional defaults do not count as edits.
+function editorFields(ticket) {
+  return {
+    title: ticket.title, detail: ticket.detail ?? "", estimate: String(ticket.estimate_min ?? ""),
+    dependsOn: ticket.depends_on?.join(", ") ?? "", kind: ticket.kind ?? "change",
+    status: ticket.status, assignee: ticket.assignee,
+    revision: ticket.ci?.revision ?? "", pr: ticket.ci?.pr ?? "",
+  };
+}
+
+const fieldName = { estimate: "estimate_min", dependsOn: "depends_on", revision: "ci.revision", pr: "ci.pr" };
+const draftValue = (form, key) => typeof form[key] === "string" ? form[key] : form[key].value();
+
+function mergeForm(form, current) {
+  const previous = form.ticket, before = editorFields(previous), after = editorFields(current);
+  const rebound = previous.dev !== current.dev || previous.dev_instance !== current.dev_instance;
+  if (rebound || previous.status !== current.status) form.confirmClose = false;
+  // A staged Pause must never turn into Resume or follow a replacement dev.
+  if (form.action && (rebound || previous.status !== current.status || previous.paused_at !== current.paused_at
+      || (form.action === "force" && previous.priority !== current.priority))) {
+    form.action = null;
+    form.actionNotice = "Ticket changed. Check the on-save action again.";
+  }
+  for (const [key, value] of Object.entries(after)) {
+    const local = draftValue(form, key);
+    if (local === value) form.conflicts.delete(key);
+    else if (before[key] !== value) {
+      if (local === before[key]) {
+        if (typeof form[key] === "string") form[key] = value;
+        else form[key].set_value(value);
+        if (key === "status") form.index = STATUSES.indexOf(value);
+        form.conflicts.delete(key);
+      } else {
+        form.conflicts.set(key, null);
+        form.overwrite = null;
+      }
+    }
+  }
+  if (!previous.ci && current.ci) form.ciOpen = true;
+  form.ticket = current;
+}
+
+function conflictAuthors(form, current) {
+  if (!form.conflicts.size) return;
+  const history = Array.isArray(current.history) ? [...current.history].reverse() : [];
+  for (const key of form.conflicts.keys()) {
+    const entry = history.find(e => e?.field === (fieldName[key] || key));
+    // Lead title and detail edits are not logged. Never credit an older user edit.
+    const by = entry && JSON.stringify(entry.to) === JSON.stringify(current[entry.field]) ? entry.by : null;
+    form.conflicts.set(key, OWNERS.find(([k]) => k === by)?.[1] || "someone else");
+  }
+}
+
+function activeConflicts(form) {
+  if (!form.conflicts.size) return [];
+  const fields = editorFields(form.ticket);
+  return [...form.conflicts.keys()].filter(key => draftValue(form, key) !== fields[key]);
+}
 
 export class TicketsPart {
   static decisionCount(decisions) {
@@ -386,6 +486,33 @@ export class TicketsPart {
       .when(Boolean(action.error), el => el.child(div().text_color(t.ansi1).child(action.error)));
   }
 
+  static liveDevs(root, devs, tint = () => null) {
+    const live = new Map();
+    for (const d of devs) {
+      const slug = projectSlug(d, root);
+      if (!slug) continue;
+      const engine = d.labels["claudex.engine"];
+      // Don't pick an arbitrary address if more than one live terminal claims the same slug.
+      live.set(slug, live.has(slug) ? null : {
+        slug, address: d.address, name: d.name, created: d.created_ms, instance: d.labels["claudex.instance"],
+        state: termState(d), engine, tint: tint(engine), task: d.labels["claudex.task"],
+        number: TicketsPart.devNumber(d.labels["claudex.number"]),
+      });
+    }
+    return live;
+  }
+
+  static matchDev(ticket, live) {
+    const dev = ticket?.dev && live?.get(ticket.dev);
+    return dev && (!ticket.dev_instance || ticket.dev_instance === dev.instance) ? dev : null;
+  }
+
+  static devSig(devs) {
+    return JSON.stringify(devs.map(d => [d.address, d.name, d.created_ms, termState(d),
+      d.cwd || d.foreground?.cwd, d.labels?.["claudex.project"], d.labels?.["claudex.slug"],
+      d.labels?.["claudex.instance"], d.labels?.["claudex.engine"], d.labels?.["claudex.number"], d.labels?.["claudex.task"]]));
+  }
+
   // Terminal labels are strings, ticket numbers are integers.
   static devNumber(value) {
     if (typeof value === "string" && /^[1-9]\d*$/.test(value)) value = Number(value);
@@ -430,7 +557,7 @@ export class TicketsPart {
       try {
         // Through the CLI: the whole store is read there, the view gets a bounded board.
         const text = await ticketCommand(["board", "--root", this.root, "--queue", ticketQueue()]);
-        if (this.lastAt == null) return; // a save finished while this read was in flight
+        if (this.lastAt == null || this.saving) return; // a save started while this read was in flight
         if (text !== this.text || this.error) {
           const board = JSON.parse(text), items = board?.tickets;
           if (!Array.isArray(items) || items.some((t) => !/^T-\d+$/.test(t?.id) || typeof t.title !== "string"
@@ -445,6 +572,18 @@ export class TicketsPart {
           for (const ticket of items) this.byId.set(ticket.id, ticket);
           this.open = this.items.filter((item) => !closed(item.status));
           this.text = text; this.error = null;
+          const form = this.form;
+          if (form?.ticket) {
+            const current = this.byId.get(form.ticket.id);
+            if (current?.id) mergeForm(form, current);
+            // Board omits history and older closed tickets. Read only the open edit when needed.
+            if (!current?.id || [...form.conflicts.values()].includes(null)) {
+              const full = await this.readTicket(form.ticket.id);
+              if (this.form !== form || this.saving || this.lastAt == null) return;
+              mergeForm(form, full);
+              conflictAuthors(form, full);
+            }
+          }
           cx.notify();
         }
       } catch (e) {
@@ -456,11 +595,18 @@ export class TicketsPart {
     });
   }
 
+  async readTicket(id) {
+    const ticket = JSON.parse(await ticketCommand(["show", id, "--root", this.root, "--json"]));
+    if (ticket?.id !== id || !STATUSES.includes(ticket.status) || !OWNERS.some(([k]) => k === ticket.assignee)
+      || typeof ticket.title !== "string") throw new Error(`Cannot verify ${id}. Try again.`);
+    return ticket;
+  }
+
   startForm(ticket, cx) {
     if (this.saving || this.form) return;
     this.saveError = null;
     const form = this.form = {
-      kind: ticket?.kind ?? "change", ticket, assignee: ticket?.assignee ?? "dev",
+      kind: ticket?.kind ?? "change", ticket, assignee: ticket?.assignee ?? "dev", conflicts: new Map(),
       status: ticket?.status ?? "backlog", focus: cx.focus_handle(),
       trigger: cx.focus_handle(), menu: cx.focus_handle(), thread: ticket ? ScrollHandle.new() : null,
       title: InputState.new({ placeholder: "Title (required)", value: ticket?.title ?? "" }),
@@ -509,8 +655,7 @@ export class TicketsPart {
     this.saveError = null;
   }
 
-  submit(cx, confirmed = false) {
-    if (this.saving || !this.form) return;
+  formChanges(cx, confirmed) {
     const { ticket, status, assignee } = this.form;
     const title = this.form.title.value(), detail = this.form.detail.value();
     if (!title.trim()) {
@@ -532,7 +677,7 @@ export class TicketsPart {
     const dependsOn = this.form.dependsOn.value().trim();
     if (dependsOn !== (ticket?.depends_on?.join(", ") ?? "")) changes.depends_on = dependsOn;
     if (comment) changes.comment = comment;
-    if (!ticket) return this.save(null, { ...changes, title, detail, assignee, status }, cx);
+    if (!ticket) return { ...changes, title, detail, assignee, status };
     const revision = this.form.revision.value().trim(), pr = this.form.pr.value().trim();
     if (revision !== (ticket.ci?.revision ?? "") || pr !== (ticket.ci?.pr ?? ""))
       changes.ci = { revision, pr };
@@ -540,8 +685,7 @@ export class TicketsPart {
     if (title !== ticket.title) changes.title = title.trim();
     if (detail !== (ticket.detail ?? "")) changes.detail = detail;
     if (status !== ticket.status) changes.status = status;
-    const current = this.byId.get(ticket.id) ?? ticket;
-    if (closed(changes.status) && !closed(current.status) && current.dev && devTerminal(current.dev, this.root)
+    if (closed(changes.status) && !closed(ticket.status) && ticket.dev && devTerminal(ticket.dev, this.root, terminals(), ticket.dev_instance)
       && !(confirmed && this.form.confirmClose)) {
       this.form.confirmClose = true;
       cx.notify(); return;
@@ -549,16 +693,47 @@ export class TicketsPart {
     if (this.form.action === "force") changes.priority = "now";
     if (this.form.action === "pause") changes.paused = !ticket.paused_at;
     if (!Object.keys(changes).length) { this.closeForm(); cx.notify(); return; }
-    this.form.confirmClose = false;
-    this.save(ticket.id, changes, cx, changes.paused ? devTerminal(current.dev, this.root) : null);
+    return changes;
   }
 
-  save(id, changes, cx, expected) {
-    this.write(id, cx, () => saveTicket(this.root, id, changes, expected, { onSaved: out => {
-      this.closeForm();
-      this.closeNotice = out.unresolved_decisions?.length
-        ? `${id} closed. Still unresolved in To decide: ${out.unresolved_decisions.join(", ")}` : null;
-    } }));
+  submit(cx, confirmed = false) {
+    if (this.saving || !this.form) return;
+    const changes = this.formChanges(cx, confirmed);
+    if (!changes) return;
+    const { ticket } = this.form;
+    const expected = changes.paused ? devTerminal(ticket.dev, this.root, terminals(), ticket.dev_instance) : null;
+    this.save(ticket?.id, changes, cx, expected, confirmed);
+  }
+
+  save(id, changes, cx, expected, confirmed) {
+    const form = this.form;
+    this.write(id, cx, async () => {
+      if (form?.ticket) {
+        // A click can fall between polls. Rebase the draft before building the final CLI arguments,
+        // keeping the original interrupt target even if a terminal restarts during this read.
+        const current = await this.readTicket(id);
+        if (this.form !== form) return;
+        const action = form.action;
+        mergeForm(form, current);
+        conflictAuthors(form, current);
+        if (action && !form.action) return;
+        changes = this.formChanges(cx, confirmed);
+        if (!changes) return;
+        const conflicts = activeConflicts(form);
+        const edits = JSON.stringify(conflicts.map(key => [key, draftValue(form, key)]));
+        if (conflicts.length && edits !== form.overwrite) {
+          form.overwrite = edits;
+          form.confirmClose = false;
+          return;
+        }
+        form.confirmClose = false;
+      }
+      await saveTicket(this.root, id, changes, expected, { onSaved: out => {
+        this.closeForm();
+        this.closeNotice = out.unresolved_decisions?.length
+          ? `${id} closed. Still unresolved in To decide: ${out.unresolved_decisions.join(", ")}` : null;
+      } });
+    });
   }
 
   postComment(cx) {
@@ -572,6 +747,7 @@ export class TicketsPart {
 
   write(id, cx, action) {
     if (this.saving) return;
+    this.lastAt = null; // discard an in-flight board read
     this.saving = id || "new"; this.saveError = this.closeNotice = null;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -833,16 +1009,16 @@ export class TicketsPart {
 
   editor(t, seg, live) {
     const form = this.form, ticket = form.ticket, id = ticket?.id;
-    // Read live details without replacing the snapshot used to diff the user's edits.
-    const current = this.byId.get(id) ?? ticket;
-    const comments = current?.comments ?? [];
+    const conflicts = activeConflicts(form);
+    const comments = ticket?.comments ?? [];
     const pending = this.decisions.filter(d => ["open", "deferred"].includes(d.status) && d.linked_tickets.includes(id));
-    const dev = ticketDev(current, live);
+    const dev = ticketDev(ticket, live, this);
     const required = commentRequired(ticket?.status, form.status);
     const { comment, error } = formComment(form);
     const dependencies = new Set(form.dependsOn.value().split(",").map((s) => s.trim()).filter((s) => s && s !== "none"));
     const action = (key, label, tip) => seg(t, `cxt-${id}-${key}`, label, form.action === key, tip, (cx) => {
       form.action = form.action === key ? null : key;
+      form.actionNotice = null;
       cx.notify();
     });
     const canPause = id && !closed(ticket.status) && !["blocked", "backlog"].includes(ticket.status);
@@ -869,6 +1045,12 @@ export class TicketsPart {
         .child(seg(t, "cxt-keep", "Cancel", false, null, (cx) => {
           form.confirmClose = false; form.status = ticket.status; cx.notify();
         }))))
+      .children(conflicts.map(key => div().flex_none().text_size(11.5).text_color(t.ansi3)
+        .child(`Changed by ${form.conflicts.get(key) || "someone else"} meanwhile: ${fieldName[key] || key}`)))
+      .when(Boolean(conflicts.length && form.overwrite), el => el.child(div().flex_none().text_size(11.5)
+        .text_color(t.ansi3).child("Save again to overwrite these changes.")))
+      .when(Boolean(form.actionNotice), el => el.child(div().flex_none().text_size(11.5)
+        .text_color(t.ansi3).child(form.actionNotice)))
       .when(pending.length > 0, el => el.child(div().flex_none().text_size(11.5).text_color(t.ansi3)
         .tooltip(pending.map(d => d.question).join("\n"))
         .child(`Closing leaves these decisions unresolved in Board → To decide · ${pending.map(d => d.id).join(", ")}`)))
@@ -876,32 +1058,32 @@ export class TicketsPart {
       .child(h_flex().flex_none().items_center().gap(4)
         .child(div().text_size(11).text_color(t.dim).child("Kind"))
         .children([["change", "Change", "Deliver code for review"], ["investigation", "Investigation", "Deliver a Markdown report"]]
-          .map(([value, label, tip]) => value === "change" && investigationReview(current)
+          .map(([value, label, tip]) => value === "change" && investigationReview(ticket)
             ? disabledButton(t, "cxt-kind-change", label, "Use Implement to approve a change")
             : seg(t, `cxt-kind-${value}`, label, form.kind === value, tip, cx => { form.kind = value; cx.notify(); }))))
-      .when(investigationReview(current), el => {
+      .when(investigationReview(ticket), el => {
         const dirty = () => form.action || form.status !== ticket.status || form.assignee !== ticket.assignee
           || form.kind !== ticket.kind || form.comment.value() || form.title.value() !== ticket.title
           || form.detail.value() !== (ticket.detail ?? "") || form.estimate.value() !== String(ticket.estimate_min ?? "")
           || form.dependsOn.value() !== (ticket.depends_on?.join(", ") ?? "");
-        return el.child(TicketsPart.reportActions(t, this, this.root, current, cx => {
+        return el.child(TicketsPart.reportActions(t, this, this.root, ticket, cx => {
           if (this.form === form && !dirty()) this.closeForm();
           this.refresh(cx);
         }, dirty() ? "Save or cancel your edits first" : ""));
       })
       .when(!id && required, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi3)
         .child("Detail is required and will also be posted as the reason.")))
-      .when(Boolean(id && (current.ci || (!closed(current.status) && form.kind === "change"))), el => {
-        const editable = !closed(current.status);
+      .when(Boolean(id && (ticket.ci || (!closed(ticket.status) && form.kind === "change"))), el => {
+        const editable = !closed(ticket.status);
         el.child(h_flex().items_center().gap(6).flex_none()
           .when(editable, row => row.child(seg(t, "cxt-ci-toggle", "GitHub CI " + (form.ciOpen ? "▾" : "▸"),
             form.ciOpen, "Set the pushed revision and optional pull request", cx => {
               form.ciOpen = !form.ciOpen; cx.notify();
             })))
-          .when(Boolean(current.ci), row => row.child(TicketsPart.ciBadge(t, current, "editor")))
-          .when(Boolean(current.ci?.checked_at), row => row.child(div().text_size(11).text_color(t.dim)
-            .child(age(current.ci.checked_at)))));
-        if (Array.isArray(current.ci?.failures)) for (const run of current.ci.failures) {
+          .when(Boolean(ticket.ci), row => row.child(TicketsPart.ciBadge(t, ticket, "editor")))
+          .when(Boolean(ticket.ci?.checked_at), row => row.child(div().text_size(11).text_color(t.dim)
+            .child(age(ticket.ci.checked_at)))));
+        if (Array.isArray(ticket.ci?.failures)) for (const run of ticket.ci.failures) {
           if (typeof run?.name !== "string" || typeof run.link !== "string") continue;
           el.child(TicketsPart.ciLink(t, div().id(`cxt-${id}-check-${run.id}`).flex_none().min_w(0).truncate()
             .tooltip(run.link).text_size(11.5).text_color(t.ansi1).child(`↗ ${run.name}`), run.link));
@@ -909,7 +1091,7 @@ export class TicketsPart {
         if (editable && form.ciOpen) el
           .child(field("revision", form.revision, Input.new(form.revision), 24))
           .child(field("pr", form.pr, Input.new(form.pr), 24))
-          .when(!current.ci || current.ci.state === "not_followed", row => row.child(div()
+          .when(!ticket.ci || ticket.ci.state === "not_followed", row => row.child(div()
             .text_size(11).text_color(t.dim).child("Check Follow GitHub CI in Settings → Lead.")));
         return el;
       })
@@ -932,11 +1114,13 @@ export class TicketsPart {
       .child(h_flex().flex_none().gap(6).items_center()
         .child(div().text_size(11).text_color(t.dim).child("Status"))
         .child(div().w(110).child(this.statusSelect(t))))
-      .child(h_flex().flex_none().gap(4).items_center()
+      .child(h_flex().flex_none().gap(4).items_center().flex_wrap()
         .child(div().text_size(11).text_color(t.dim).child("Assign to"))
         .children(OWNERS.map(([value, label]) => seg(t, `cxt-form-${value}`,
-          value === "dev" && dev.label ? dev.label : label, form.assignee === value,
-          value === "dev" ? dev.tip : null, (cx) => { form.assignee = value; cx.notify(); }))))
+          value === "dev" && !dev.working && dev.label ? dev.label : label, form.assignee === value,
+          value === "dev" && id ? dev.tip : null, (cx) => { form.assignee = value; cx.notify(); })))
+        .when(Boolean(dev.working || dev.lead), row => row.child(ticketOwner(t, ticket.assignee, dev, false, true)))
+        .children(workWarnings(t, dev)))
       .when((canPause || canForce) && form.status === ticket.status, (el) =>
         el.child(h_flex().flex_none().gap(4).items_center()
           .child(div().text_size(11).text_color(t.dim).child("On save"))
@@ -996,8 +1180,9 @@ export class TicketsPart {
 
   row(t, ticket, live) {
     const { id, status, title, detail, updated_at, paused_at } = ticket;
-    const grouped = this.layout === "board", narrow = grouped && !this.wide;
-    const dev = ticketDev(ticket, live);
+    const dev = ticketDev(ticket, live, this);
+    const grouped = this.layout === "board";
+    const narrow = (grouped && !this.wide) || dev.held || dev.mismatch || (dev.lead && !grouped);
     const badge = this.activityBadge(t, ticket, live, Boolean(ticket.waiting_on?.length));
     const progress = ticketProgress(ticket);
     const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
@@ -1023,7 +1208,7 @@ export class TicketsPart {
       .when(Boolean(paused_at), (el) => el.child(div().text_color(t.ansi3).tooltip("Paused").child("Ⅱ")));
     const details = narrow ? h_flex().items_center().flex_wrap().gap(5) : row;
     const flagged = grouped && flaggedBadge(t, ticket);
-    details
+    details.children(workWarnings(t, dev))
       .when(Boolean(flagged), el => el.child(flagged))
       .when(Boolean(ticket.ci), el => el.child(TicketsPart.ciBadge(t, ticket, "row")))
       .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)))
@@ -1037,7 +1222,7 @@ export class TicketsPart {
         details.child(h_flex().flex_none().items_center().text_size(11).text_color(t.dim)
           .when(!narrow, (el) => el.w(width)).when(Boolean(content), (el) => el.child(content)));
       };
-      cell(80, ticketOwner(t, ticket.assignee, dev, true));
+      cell(dev.lead ? 198 : 80, ticketOwner(t, ticket.assignee, dev, true));
       cell(156, (estimate || spent) && h_flex().gap(5).tooltip(info)
         .when(Boolean(estimate), (line) => line.child(div().child(`est ${estimate}`)))
         .when(Boolean(spent), (line) => line.child(div().text_color(overEstimate(ticket) ? t.ansi3 : t.dim)
@@ -1046,12 +1231,13 @@ export class TicketsPart {
       cell(52, count > 0 && commentBadge(t, count));
       return narrow ? row.child(heading).child(details) : row;
     }
-    return row
+    details
       .child(pill(status, statusColor(t, status)))
       .child(ticketOwner(t, ticket.assignee, dev))
       .when(progress != null, (el) => el.child(percent()))
       .when(progress == null && Boolean(estimate || spent), (el) => el.child(div().flex_none().text_size(11)
         .text_color(overEstimate(ticket) ? t.ansi3 : t.dim).tooltip(info).child(estimate ? `est ${estimate}` : spent)));
+    return narrow ? row.child(heading).child(details) : row;
   }
 
   filters(t, seg, doneTip) {
@@ -1076,7 +1262,7 @@ export class TicketsPart {
 
   card(t, ticket, live) {
     const { id, title, detail, status } = ticket;
-    const dev = ticketDev(ticket, live), tint = dev.terminal?.tint;
+    const dev = ticketDev(ticket, live, this), tint = dev.terminal?.tint;
     const badge = this.activityBadge(t, ticket, live);
     // Auto columns can get very narrow: keep titles on one line; the tooltip has the full text.
     const fit = this.view.boardWidth === "auto" && this.wide;
@@ -1093,11 +1279,12 @@ export class TicketsPart {
           .when(closed(status), (el) => el.line_through()).child(title))
         .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
         .when(status === "backlog", el => el.child(this.moveToTodoButton(t, id))))
-      .when(Boolean(ticket.paused_at || ticket.waiting_on?.length || badge), (el) =>
+      .when(Boolean(ticket.paused_at || ticket.waiting_on?.length || badge || dev.mismatch || dev.held), (el) =>
         el.child(h_flex().gap(4).items_center().flex_wrap()
           .when(Boolean(ticket.paused_at), (row) => row.child(pill("PAUSED", t.ansi3)))
           .when(Boolean(ticket.waiting_on?.length), (row) => row.child(this.waitingBadge(t, ticket)))
-          .when(Boolean(badge), (row) => row.child(badge))));
+          .when(Boolean(badge), (row) => row.child(badge))
+          .children(workWarnings(t, dev))));
     if (ticket.ci) card.child(h_flex().child(TicketsPart.ciBadge(t, ticket, "card")));
     const flagged = flaggedBadge(t, ticket);
     if (flagged) card.child(h_flex().child(flagged));

@@ -314,7 +314,7 @@ test("Tickets switches from dispatching to a static dev stopped pill on the firs
     assert.deepEqual(render(), ["dev stopped"]);
   }
   ticket.updated_at = new Date(now - 120000).toISOString();
-  live.set("cx-fix", { state: "idle" });
+  live.set("fix", { state: "idle" });
   assert.deepEqual(render(), []);
   ticket.updated_at = new Date(now).toISOString();
   assert.deepEqual(render(), []);
@@ -347,7 +347,7 @@ function files(exec, store = new Map()) {
     ...git, ...terms, fileState: git.stateOf, ...view.imports, exec, localStorage, openEditor: path => opened.push(path),
   });
   const part = new FilesPart({ folder: () => "/repo" });
-  Object.assign(part, { sel: "/repo", mainPath: "/repo", worktrees: [{ path: "/repo" }], tickets: {}, ready: true });
+  Object.assign(part, { sel: "/repo", mainPath: "/repo", worktrees: [{ path: "/repo" }], tickets: { root: "/repo" }, ready: true });
   return { part, opened, ...view };
 }
 
@@ -373,8 +373,8 @@ test("worktree chips show a branch with state dots, keeping dev and ticket detai
   part.worktrees = [{ path: "/repo", branch: "main" }, { path, branch: "claudex/auth" }];
   part.view.engineName = () => "Claude Code";
   part.devs = () => [
-    { address: "t1", name: "cx-auth", cwd: path + "/src", status: { state: "working" },
-      labels: { "claudex.slug": "auth", "claudex.task": task, "claudex.engine": "claude" } },
+    { address: "t1", name: "cx-auth", state: "live", cwd: path + "/src", status: { state: "working" },
+      labels: { "claudex.role": "dev", "claudex.project": "/repo", "claudex.slug": "auth", "claudex.task": task, "claudex.engine": "claude" } },
     { address: "t2", name: "cx-docs", foreground: { cwd: path }, status: "blocked" },
   ];
   part.tickets.open = [{ id: "T-6", dev: "auth", title: "Rotate refresh tokens" }];
@@ -393,8 +393,8 @@ test("worktree chips show a branch with state dots, keeping dev and ticket detai
 
 test("Files tracks live dev numbers in worktree tooltips and the Tickets map", () => {
   const { part, tooltips } = files();
-  const labels = { "claudex.number": "5", "claudex.slug": "auth", "claudex.task": "Fix login" };
-  part.devs = () => [{ address: "t1", name: "cx-auth", cwd: "/repo", status: "working", labels }];
+  const labels = { "claudex.role": "dev", "claudex.project": "/repo", "claudex.number": "5", "claudex.slug": "auth", "claudex.task": "Fix login" };
+  part.devs = () => [{ address: "t1", name: "cx-auth", state: "live", cwd: "/repo", status: "working", labels }];
   part.tickets.open = [{ id: "T-1", dev: "auth", title: "Check sessions", dev_number: 2 }];
   part.selector({});
   assert.equal(tooltips.filter(tip => tip.includes("Dev #5 · auth") && tip.includes("Fix login")
@@ -402,7 +402,7 @@ test("Files tracks live dev numbers in worktree tooltips and the Tickets map", (
   part.view.engineTint = () => "#4E8DEB";
   part.showTickets = true;
   let live;
-  part.tickets.render = (_t, _seg, devs) => { live = devs.get("cx-auth"); };
+  part.tickets.render = (_t, _seg, devs) => { live = devs.get("auth"); };
   part.render();
   assert.equal(live.number, 5);
   assert.equal(live.task, "Fix login");
@@ -412,6 +412,12 @@ test("Files tracks live dev numbers in worktree tooltips and the Tickets map", (
   part.render();
   assert.equal(live.number, null);
   assert.match(part.devTag({}, part.devs()[0]).tip, /^Dev #2 · auth/);
+  part.tickets.open[0].dev_instance = "first";
+  labels["claudex.instance"] = "replacement";
+  assert.doesNotMatch(part.devTag({}, part.devs()[0]).tip, /T-1|Dev #2/);
+  delete part.tickets.open[0].dev_instance;
+  delete labels["claudex.slug"];
+  assert.doesNotMatch(part.devTag({}, part.devs()[0]).tip, /T-1|Dev #2/);
 });
 
 test("Files keeps the ticket's dev number for review cards after exit", async () => {

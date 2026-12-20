@@ -270,15 +270,17 @@ const base = (f) => norm(f).split("/").pop() || f;
 const stateOf = (t) => (typeof t?.status === "string" ? t.status : t?.status?.state) || null;
 const devSlug = (d) => d.labels?.["claudex.slug"] || d.name?.replace(/^cx-/, "");
 const numberedTitle = (number, title) => number ? `Dev #${number} · ${title}` : title;
-const devLabel = (t, cards) => {
+const devNumber = (t, cards) => {
   const label = t.labels?.["claudex.number"];
-  const number = (label && TicketsPart.devNumber(label)) || cards?.numbers?.[devSlug(t)];
-  return numberedTitle(number, t.labels?.[TASK] || t.name || t.address || "?");
+  const number = label && TicketsPart.devNumber(label);
+  const saved = cards?.numbers?.[t.labels?.["claudex.slug"]];
+  if (number || !saved) return number;
+  return TicketsPart.matchDev(saved, TicketsPart.liveDevs(cards.root, [t])) ? saved.number : null;
 };
+const devLabel = (t, cards) => numberedTitle(devNumber(t, cards), t.labels?.[TASK] || t.name || t.address || "?");
 // "Dev #3", or the dev's task or name before it has a number.
 const devShort = (t, cards) => {
-  const label = t.labels?.["claudex.number"];
-  const number = (label && TicketsPart.devNumber(label)) || cards?.numbers?.[devSlug(t)];
+  const number = devNumber(t, cards);
   return number ? `Dev #${number}` : cut(t.labels?.[TASK] || t.name || t.address || "?", 24);
 };
 
@@ -1773,11 +1775,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         let files = state.files;
         if (!files) {
           // Share the Devs poll with the bar when Files is closed. Even --done 0 includes pending closures.
-          const { tickets } = JSON.parse(await ticketCommand(["board", "--root", folder, "--done", "0"]));
+          const { tickets, root } = JSON.parse(await ticketCommand(["board", "--root", folder, "--done", "0"]));
           const open = tickets.filter(t => t.status !== "done" && t.status !== "canceled");
           const worktrees = open.some(t => t.status === "review" && t.dev && t.kind !== "investigation")
             ? await projectWorktrees(folder).catch(() => []) : [];
-          files = { tickets: { open, items: tickets }, worktrees };
+          files = { tickets: { root, open, items: tickets }, worktrees };
         }
         count = openCount(files.tickets);
         decisions = decisionCount(files.tickets);
@@ -1789,10 +1791,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           if (review) review.ci = ticket.ci;
           else cards.reviews.push({ id: ticket.id, title: ticket.title, dev_number: ticket.dev_number, ci: ticket.ci });
         }
+        cards.root = files.tickets?.root || this.project || folder;
         cards.numbers = Object.create(null);
         // Older terminals have no number label. Reuse the board that already supplies progress.
-        if (!files.tickets?.error) for (const { dev, dev_number } of files.tickets?.open || []) {
-          if (typeof dev === "string" && dev) cards.numbers[dev] ??= TicketsPart.devNumber(dev_number);
+        if (!files.tickets?.error) for (const { dev, dev_instance, dev_number } of files.tickets?.open || []) {
+          const number = TicketsPart.devNumber(dev_number);
+          if (typeof dev === "string" && dev && number) cards.numbers[dev] ??= { dev, dev_instance, number };
         }
       } catch {} // Clear stale ticket data and retry on the next poll.
       finally { this.readingCards = false; }
@@ -2997,7 +3001,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       }
       activityBadge(t, ticket, live, compact) {
         if (this.limit && this.used >= this.limit && ticket.status === "todo" && ticket.assignee === "dev"
-            && !ticket.paused_at && !ticket.waiting_on?.length && !this.slugs.has(ticket.dev)
+            && !ticket.paused_at && !ticket.waiting_on?.length && (!ticket.dev || (this.identified && !TicketsPart.matchDev(ticket, live)))
             && !(ticket.notify_lead && ticket.notify_queued === false)) {
           return div().text_size(11).text_color(t.ansi3).child("waiting for a dev slot")
             .tooltip("The lead rechecks ready tickets when a dev exits.");
@@ -3075,7 +3079,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       this.board.setView({ boardView: "decisions", showDecisions: false }, cx);
     }
     this.pollBoard(cx);
-    const sig = JSON.stringify(this.devs(terminals()).map(d => [d.address, d.name, d.labels[ENGINE], stateOf(d)]));
+    const sig = TicketsPart.devSig(this.devs(terminals()));
     if (sig !== this.boardSig) { this.boardSig = sig; cx.notify(); }
   }
   renderBoard(t) {
@@ -3085,11 +3089,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const devs = this.devs(terminals());
     this.board.limit = awayLimit(this.board.projectLimit, live.get(this.spaceId)?.away);
     this.board.used = devs.length;
-    this.board.slugs = new Set(devs.map(devSlug));
-    const liveDevs = new Map(devs.map(d => {
-      const engine = d.labels[ENGINE];
-      return [d.name, { state: stateOf(d), engine, tint: this.engineTint(t, engine) }];
-    }));
+    // Legacy slots with no slug count towards capacity, but can't establish which named ticket is waiting.
+    this.board.identified = devs.every(d => d.labels["claudex.slug"]);
+    const liveDevs = TicketsPart.liveDevs(this.board.root, devs, engine => this.engineTint(t, engine));
     return this.board.render(t, FilesPart.prototype.seg, liveDevs);
   }
   boardButton(t) {
@@ -3418,9 +3420,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(team);
     const addr = this.shownDev();
     const cards = this.reviewState()?.cards;
+    const running = cards?.root && TicketsPart.liveDevs(cards.root, devs);
     const card = (dev, opened) => {
-      const slug = devSlug(dev);
-      const progress = !opened && slug && cards?.progress[slug];
+      const slug = running ? dev.labels?.["claudex.slug"] : devSlug(dev);
+      const report = !opened && slug && cards?.progress[slug];
+      const progress = running && TicketsPart.matchDev(report, running)?.address !== dev.address ? null : report;
       return this.devBanner(t, dev, status?.[dev.address], roles, opened, progress, cx);
     };
     if (addr) {
@@ -3428,8 +3432,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const dev = devs.find((d) => d.address === addr) || { address: addr };
       return root.child(card(dev, true));
     }
-    const running = new Set(devs.map(devSlug));
-    const reviews = (cards?.reviews || []).filter((item) => item.kind === "investigation" || item.ci || !running.has(item.dev));
+    const reviews = (cards?.reviews || []).filter(item => item.kind === "investigation" || item.ci
+      || !TicketsPart.matchDev(item, running));
     const m = live.get(this.spaceId)?.away;
     const showReturn = m && !awayActive(m) && !m.returned_at;
     if (!showReturn && !devs.length && !reviews.length) return root.child(v_flex().p(16).gap(6)

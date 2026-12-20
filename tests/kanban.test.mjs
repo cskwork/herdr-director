@@ -109,7 +109,7 @@ test("filtered columns skip empty groups and keep status and ticket order", () =
 
 function host() {
   const storage = new Map(), clicks = new Map(), labels = [], colors = [], scroll = [], commands = [], tasks = [];
-  const tips = [], styles = [], widths = [], sizes = new Map(), fields = new Map(), jumps = [];
+  const pulses = [], tips = [], styles = [], widths = [], sizes = new Map(), fields = new Map(), jumps = [];
   const keys = new Map(), elements = new Map(), nodes = new WeakMap();
   function element(state, direction) {
     let id, color;
@@ -137,6 +137,7 @@ function host() {
         styles.push([args[0], color]);
       }
       if (method === "bg") colors.push(args[0]);
+      if (method === "loop") pulses.push(args[1].period);
       if (method === "on_click") clicks.set(id, args[0]);
       if (method === "on_key_down") keys.set(id, args[0]);
       if (method === "on_confirm") keys.set(state, args[0]);
@@ -163,9 +164,14 @@ function host() {
     Popup: { new: element }, Select: { new: element },
     ScrollHandle: { new: () => ({ scroll_to_item: i => jumps.push(i), release() {} }) },
     settings: () => ({ zoom: h.zoom }), terminals: () => h.terminals,
-    Date: class extends Date { static now() { return Date.parse(today) + 300000; } },
+    Date: class extends Date { static now() { return h.now; } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     async exec(cmd, args) {
+      if (args[1] === "show") {
+        h.reads.push(args);
+        const item = h.items.find(t => t.id === args[2]);
+        return item ? { code: 0, stdout: JSON.stringify(item) } : { code: 3, stderr: "unknown ticket" };
+      }
       commands.push([cmd, ...args]);
       if (cmd === "hc") return { code: h.interruptError ? 1 : 0 };
       if (args[1] === "set" && args.includes("--paused") && args.includes("yes")) return { code: 0,
@@ -180,10 +186,10 @@ function host() {
   };
   const TicketsPart = load("tickets", "TicketsPart", imports);
   const seg = load("files", "FilesPart.prototype.seg", imports);
-  const live = new Map([["cx-fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
+  const live = new Map([["fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
     labels, colors, scroll, tips, styles, widths, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
-    elements, live, cx,
+    elements, live, cx, pulses, reads: [], now: Date.parse(today) + 300000,
     async open(layout, root = "/repo") {
       h.part = new TicketsPart(root, layout && { layout });
       h.part.poll(cx);
@@ -194,7 +200,7 @@ function host() {
       h.draw();
     },
     draw() {
-      labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
+      pulses.length = labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
       sizes.clear(); fields.clear(); keys.clear();
       clicks.clear(); elements.clear();
       h.part.render({ ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
@@ -246,23 +252,23 @@ test("List, Board and editor prefer the live dev number and keep the ticket numb
   for (const layout of ["panel", "board"]) {
     const h = host();
     h.items = [ticket(1, "doing", { assignee: "dev", dev: "fix", dev_number: 2, progress: 40, progress_at: today })];
-    const terminal = h.live.get("cx-fix");
+    const terminal = h.live.get("fix");
     Object.assign(terminal, { number: "7", task: "Fix login" });
     await h.open(layout);
     assert.ok(h.labels.includes("Dev #7"));
     assert.ok(!h.labels.includes("Dev #2") && !h.labels.includes("fix") && !h.labels.includes("Fix login"));
-    assert.ok(h.tips.includes("Dev #7 · fix · idle\nFix login"));
+    assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev #7 · fix · idle\nFix login"));
     assert.ok(h.tips.includes("Reported by Dev #7 5 min ago"));
     await h.click(layout === "panel" ? "T-1-edit" : "card-T-1");
     const copies = layout === "board" ? 2 : 1;
     assert.equal(h.labels.filter(s => s === "Dev #7").length, copies);
-    assert.equal(h.tips.filter(s => s === "Dev #7 · fix · idle\nFix login").length, copies);
+    assert.equal(h.tips.filter(s => s === "Owner: Dev\nNow: unknown\nLast dev: Dev #7 · fix · idle\nFix login").length, copies);
     terminal.number = "0";
     await h.render();
     assert.equal(h.labels.filter(s => s === "Dev #2").length, copies);
     h.live.clear();
     await h.render();
-    assert.ok(h.tips.includes("Dev #2 · fix · stopped"));
+    assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev #2 · fix · stopped"));
     await h.click("cancel");
     assert.ok(h.labels.includes("Dev #2"));
     assert.ok(h.tips.includes("Reported by Dev #2 5 min ago"));
@@ -277,15 +283,15 @@ test("Dev numbers preserve other owners and legacy tickets fall back to their sl
     ticket(3, "done", { assignee: "dev", dev: "archive", dev_number: 9 }),
   ];
   await h.open();
-  assert.ok(h.tips.includes("You · Dev #4 · fix · idle"));
-  assert.ok(h.tips.includes("Dev · old · stopped"));
+  assert.ok(h.tips.includes("Owner: You\nNow: unknown\nLast dev: Dev #4 · fix · idle"));
+  assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · old · stopped"));
   assert.ok(!h.labels.some(s => s.startsWith("Dev #")));
   await h.click("done");
   assert.ok(h.labels.includes("Dev #9"));
-  assert.ok(h.tips.includes("Dev #9 · archive · stopped"));
+  assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev #9 · archive · stopped"));
   await h.click("T-2-edit");
   assert.ok(h.labels.includes("Dev"));
-  assert.ok(h.tips.includes("Dev · old · stopped"));
+  assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · old · stopped"));
 });
 
 test("Board stacks collapsible groups and switches to fixed columns at 700 logical px", async () => {
@@ -313,8 +319,8 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
     ...["backlog", "todo", "doing", "blocked", "review"].map(s => ["cxt-column-" + s, "overflow_y_scrollbar"])]);
   assert.deepEqual(h.cards(), ["T-1", "T-3", "T-10", "T-2", "T-11", "T-12"]);
   for (const label of ["Task 3", "NOW", "PAUSED"]) assert.ok(h.labels.includes(label), label);
-  assert.ok(h.tips.includes("Dev · fix · idle"));
-  assert.equal(h.tips.filter(label => label === "You").length, 2);
+  assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · fix · idle"));
+  assert.equal(h.tips.filter(label => label === "Owner: You\nNow: unknown").length, 2);
   assert.ok(!h.labels.includes("You"));
   assert.ok(h.colors.includes("#4E8DEB14"));
   assert.equal(h.labels[h.labels.lastIndexOf("todo") + 1], "4");
@@ -488,7 +494,7 @@ test("Board List shows timing alongside progress, comments, owners and dependenc
     ticket(2, "review", { assignee: "user", waiting_on: ["T-1"] }),
     ticket(3, "todo", { priority: "now", paused_at: today }),
   ];
-  h.live.get("cx-fix").number = "7";
+  h.live.get("fix").number = "7";
   h.omitted = { "T-5": { title: "Discarded", status: "canceled" } };
   await h.open("board");
   await h.click("view-list");
@@ -675,8 +681,10 @@ test("a card opens the existing editor, offers backlog and saves a status-only c
   await h.click("status-trigger");
   assert.ok(h.clicks.has("cxt-form-backlog"));
   await h.click("form-doing");
-  h.items = tickets.map(t => t.id === "T-2" ? { ...t, status: "doing" } : t);
   await h.click("save");
+  h.items = tickets.map(t => t.id === "T-2" ? { ...t, status: "doing" } : t);
+  h.part.refresh(h.cx);
+  await h.render();
   assert.deepEqual(h.commands[1], ["python3", "/app/mods/claudex/bin/claudex-ticket", "set", "T-2",
     "--root", "/repo", "--by", "user", "--json", "--status=doing", "--queue", "/app/data/claudex/ticket-queue.json"]);
   assert.equal(h.commands[2][2], "board");
@@ -937,7 +945,7 @@ test("List only offers row clicks, Show done and New, and only flags undelivered
     if (board) await h.open("board");
     assert.equal(h.labels.filter(s => s === "not sent").length, 2);
     assert.ok(h.labels.includes("est 1h") && !h.labels.includes("0m"));
-    assert.ok(h.tips.includes("You"));
+    assert.ok(h.tips.includes("Owner: You\nNow: unknown"));
     assert.ok(!h.labels.includes("You"));
   }
 });
@@ -956,7 +964,8 @@ test("empty List and Board agree when all tickets are closed or none exist", asy
 });
 
 const worker = { name: "cx-fix", state: "live", status: "working", address: "t2",
-  labels: { "claudex.role": "dev", "claudex.project": "/repo" } };
+  labels: { "claudex.role": "dev", "claudex.project": "/repo", "claudex.task": "Fix login",
+    "claudex.slug": "fix", "claudex.instance": "first" } };
 
 test("Save and Enter both require explicit confirmation to close a live dev's ticket", async () => {
   for (const status of ["done", "canceled"]) {
@@ -1285,8 +1294,10 @@ test("CI targets save atomically with edits and GitHub failures stay linked in r
   h.part.form.revision.set_value(revision);
   h.part.form.pr.set_value(pr);
   h.part.form.title.set_value("Updated");
-  h.items[0] = ticket(1, "review", { ci });
   await h.click("save");
+  h.items[0] = ticket(1, "review", { ci });
+  h.part.refresh(h.cx);
+  await h.render();
   assert.ok(h.commands[1].includes("--ci-revision=" + revision));
   assert.ok(h.commands[1].includes("--ci-pr=" + pr));
   assert.ok(h.commands[1].includes("--title=Updated"));
@@ -1361,4 +1372,231 @@ test("a refreshed decision cannot silently retarget an open Revert confirmation"
   await h.click("decision-cancel");
   assert.ok(h.labels.includes("Revert"));
   assert.equal(h.commands.filter(c => c[2] === "decide").length, 0);
+});
+
+test("Pause snapshots a verified full slug and launch, then rechecks both at the same address", async () => {
+  const { devTerminal, interruptPaused, TicketsPart } = load("tickets", "({ devTerminal, interruptPaused, TicketsPart })");
+  const expected = devTerminal("fix", "/repo", [worker], "first");
+  const calls = [];
+  const pause = async (term, dev = "fix") => interruptPaused(expected, dev, ["/repo"], {
+    list: () => [term], run: async (...args) => { calls.push(args); return { code: 0 }; },
+  });
+  assert.equal(devTerminal("cx-fix", "/repo", [worker]), null);
+  assert.equal(devTerminal("fix", "/repo", [worker], "other"), null);
+  assert.equal(devTerminal("fix", "/repo", [worker, { ...worker, address: "t3" }]), null);
+  for (const labels of [{ "claudex.slug": "cx-fix" }, { "claudex.slug": "" }, { "claudex.project": "" },
+    { "claudex.project": "/other" }, { "claudex.task": "" }, { "claudex.role": "lead" },
+    { "claudex.instance": "second" }, { "claudex.instance": undefined }]) {
+    const changed = { ...worker, labels: { ...worker.labels, ...labels } };
+    assert.equal(await pause(changed), "unverified");
+  }
+  assert.equal(await pause(worker, "cx-fix"), "unverified");
+  assert.equal(await pause({ ...worker, status: "idle" }), "not-working");
+  assert.equal(await pause({ ...worker, address: "t3" }), "not-running");
+  const stem = "x".repeat(29);
+  const a = { ...worker, name: "cx-" + stem, labels: { ...worker.labels, "claudex.slug": stem + "aaa" } };
+  const b = { ...a, address: "t3", labels: { ...a.labels, "claudex.slug": stem + "bbb" } };
+  const live = TicketsPart.liveDevs("/repo", [a, b]);
+  assert.equal(TicketsPart.matchDev({ dev: stem + "aaa" }, live).address, "t2");
+  assert.equal(TicketsPart.matchDev({ dev: stem + "bbb" }, live).address, "t3");
+  assert.equal(TicketsPart.matchDev({ dev: stem }, live), null);
+  assert.equal(TicketsPart.matchDev({ dev: stem + "aaa", dev_instance: "second" }, live), null);
+  assert.equal(calls.length, 0);
+  assert.equal(await pause(worker), "interrupted");
+  assert.deepEqual(calls, [["hc", ["interrupt", "t2"]]]);
+});
+
+test("the lead chip expires at 30 minutes even without a ticket write, including in the editor", async () => {
+  for (const layout of ["panel", "board"]) {
+    const h = host();
+    h.now = Date.parse(today) + 1800000 - 1;
+    const activity = { by: "lead", phase: "reviewing", at: today };
+    h.items = [ticket(1, "review", { assignee: "dev", dev: "gone", dev_number: 3, activity })];
+    await h.open(layout);
+    assert.ok(h.styles.some(([s, color]) => s === "Lead · reviewing" && color === "purple"));
+    assert.ok(h.colors.includes("dim") && !h.pulses.length);
+    assert.ok(h.tips.includes("Owner: Dev\nNow: Lead · reviewing\nLast dev: Dev #3 · gone · stopped"));
+    await h.click(layout === "panel" ? "T-1-edit" : "card-T-1");
+    assert.ok(h.labels.includes("Lead · reviewing"));
+    let redraws = 0;
+    h.now++;
+    h.part.poll({ notify() { redraws++; } });
+    assert.equal(redraws, 1);
+    h.draw();
+    assert.ok(h.styles.some(([s, color]) => s === "Lead · reviewing?" && color === "dim"));
+    assert.ok(h.tips.some(s => s.includes("Now: unknown") && s.includes("set 30 min ago")));
+    assert.equal(h.part.nextDevDeadline, h.now + 60000);
+  }
+});
+
+test("working overrides lead activity without hiding the owner, and warns about conflicts on each view", async () => {
+  for (const layout of ["board", "list", "panel"]) {
+    const h = host();
+    const activity = { by: "lead", phase: "fixing", at: today };
+    h.items = [{ paused_at: today }, { waiting_on: ["D-4"] }, { waiting_on: ["T-5"] }, { status: "blocked" }]
+      .map((fields, i) => ticket(i + 1, "doing", { dev: "fix", assignee: i % 2 ? "user" : "lead", activity, ...fields }));
+    Object.assign(h.live.get("fix"), { state: "working", number: 7 });
+    await h.open(layout === "panel" ? "panel" : "board");
+    if (layout === "list") await h.click("view-list");
+    assert.equal(h.pulses.filter(ms => ms === 1200).length, 4);
+    for (const owner of ["Lead", "You"]) {
+      assert.ok(h.labels.includes(owner));
+      assert.ok(h.labels.includes(`Dev working on a ${owner} ticket`));
+      assert.ok(h.tips.some(t => t.includes(`Owner: ${owner}\nNow: Dev #7`)));
+    }
+    assert.equal(h.labels.filter(s => s === "still working").length, 4);
+    assert.ok(h.tips.some(s => s.includes("interrupt may have failed")));
+    assert.ok(!h.labels.includes("Lead · fixing"));
+    await h.click(layout === "board" ? "card-T-1" : "T-1-edit");
+    assert.ok(h.labels.includes("Dev #7") && h.labels.includes("still working"));
+    h.live.get("fix").state = "idle";
+    h.draw();
+    assert.ok(!h.labels.includes("still working") && !h.labels.some(s => s.startsWith("Dev working")));
+    assert.ok(h.labels.includes("Lead · fixing") && !h.pulses.length);
+  }
+});
+
+test("an open draft follows every untouched field and live action while preserving a local comment", async () => {
+  for (const layout of ["panel", "board"]) {
+    const h = host();
+    h.items = [ticket(1, "doing", { dev: "fix", assignee: "dev" })];
+    await h.open(layout);
+    await h.click(layout === "panel" ? "T-1-edit" : "card-T-1");
+    const form = h.part.form;
+    form.comment.set_value("My local comment");
+    await h.click("T-1-pause");
+    h.items = [ticket(1, "review", { title: "Revised", detail: "Details", estimate_min: 60, depends_on: ["T-2"],
+      kind: "investigation", paused_at: today, priority: "now", ci: { revision: "a".repeat(40), pr: "url" } })];
+    h.part.refresh(h.cx);
+    await h.render();
+    assert.equal(form.title.value(), "Revised");
+    assert.equal(form.detail.value(), "Details");
+    assert.equal(form.estimate.value(), "60");
+    assert.equal(form.dependsOn.value(), "T-2");
+    assert.equal(form.kind, "investigation");
+    assert.equal(form.status, "review");
+    assert.equal(form.assignee, "lead");
+    assert.equal(form.revision.value(), "a".repeat(40));
+    assert.equal(form.pr.value(), "url");
+    assert.equal(form.comment.value(), "My local comment");
+    assert.ok(h.labels.includes("Resume") && !h.labels.includes("Force now") && !form.action);
+    assert.ok(!h.labels.some(s => s.startsWith("Changed by")));
+    await h.click("save");
+    const set = h.commands.find(c => c[2] === "set");
+    assert.deepEqual(set.slice(9), ["--comment=My local comment", "--queue", "/app/data/claudex/ticket-queue.json"]);
+    assert.ok(!h.commands.some(c => c[0] === "hc"));
+  }
+});
+
+test("conflicts name each writer, survive unrelated refreshes and require a second Save against the latest values", async () => {
+  const h = host();
+  h.items = [ticket(1, "doing", { assignee: "dev" })];
+  await h.open("board");
+  await h.click("card-T-1");
+  const form = h.part.form;
+  form.title.set_value("My title");
+  await h.click("form-user");
+  await h.status("review");
+  const other = ticket(1, "todo", { title: "Other", history: [
+    { field: "title", by: "user", to: "Other" }, { field: "assignee", by: "lead", to: "lead" },
+    { field: "status", by: "lead", to: "todo" },
+  ] });
+  h.items = [other];
+  h.part.refresh(h.cx);
+  await h.render();
+  assert.ok(h.labels.includes("Changed by You meanwhile: title"));
+  assert.ok(h.labels.includes("Changed by Lead meanwhile: status"));
+  assert.ok(h.labels.includes("Changed by Lead meanwhile: assignee"));
+  assert.equal(form.title.value(), "My title");
+  assert.equal(form.status, "review");
+  assert.equal(form.assignee, "user");
+  assert.ok(h.reads.length);
+  form.title.submit();
+  await h.render();
+  assert.ok(h.labels.includes("Save again to overwrite these changes."));
+  assert.ok(!h.commands.some(c => c[2] === "set"));
+  // A second concurrent edit between polls invalidates the first confirmation.
+  h.items = [{ ...other, status: "backlog", history: [...other.history, { field: "status", by: "user", to: "backlog" }] }];
+  await h.click("save");
+  assert.ok(h.labels.includes("Changed by You meanwhile: status"));
+  assert.ok(!h.commands.some(c => c[2] === "set"));
+  h.items[0].detail = "Fresh";
+  h.part.refresh(h.cx);
+  await h.render();
+  await h.click("save");
+  const writes = h.commands.filter(c => c[2] === "set");
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].includes("--title=My title") && writes[0].includes("--assignee=user"));
+  assert.ok(writes[0].includes("--status=review") && !writes[0].some(s => s.startsWith("--detail")));
+});
+
+test("Save detects a change before polling, merges CI fields separately and skips convergent edits", async () => {
+  const h = host();
+  h.items = [ticket(1, "review", { ci: { revision: "a".repeat(40), pr: "old" } })];
+  await h.open();
+  await h.click("T-1-edit");
+  const form = h.part.form;
+  form.title.set_value("Same");
+  form.detail.set_value("Mine");
+  form.revision.set_value("b".repeat(40));
+  h.items[0] = { ...h.items[0], title: "Same", detail: "New", ci: { ...h.items[0].ci, pr: "updated" } };
+  await h.click("save");
+  assert.ok(h.labels.includes("Changed by someone else meanwhile: detail"));
+  assert.ok(!h.labels.some(s => s.endsWith("meanwhile: title")));
+  assert.ok(!h.commands.some(c => c[2] === "set"));
+  assert.equal(form.pr.value(), "updated");
+  form.detail.set_value("New");
+  await h.click("save");
+  const set = h.commands.find(c => c[2] === "set");
+  assert.ok(set.includes("--ci-pr=updated") && set.includes("--ci-revision=" + "b".repeat(40)));
+  assert.ok(!set.some(s => /^--(title|detail)=/.test(s)));
+});
+
+test("Save fails closed on a disappeared ticket and cancels Pause when the binding changed between polls", async () => {
+  const h = host();
+  h.terminals.push(worker);
+  h.items = [ticket(1, "doing", { dev: "fix" })];
+  await h.open();
+  await h.click("T-1-edit");
+  await h.click("T-1-pause");
+  h.items[0].dev = "replacement";
+  await h.click("save");
+  assert.ok(h.labels.includes("Ticket changed. Check the on-save action again."));
+  assert.equal(h.part.form.action, null);
+  h.part.form.title.set_value("Draft");
+  h.items = [];
+  await h.click("save");
+  assert.ok(h.labels.includes("unknown ticket"));
+  assert.equal(h.part.form.title.value(), "Draft");
+  assert.ok(!h.commands.some(c => c[0] === "hc" || c[2] === "set"));
+});
+
+test("activity alone updates an open editor and invalid or cleared signals are ignored", async () => {
+  const h = host();
+  h.items = [ticket(1, "todo", { assignee: "dev" })];
+  await h.open();
+  await h.click("T-1-edit");
+  const fresh = { by: "lead", phase: "preparing", at: today };
+  for (const activity of [fresh, { ...fresh, by: "user" }, { ...fresh, at: "bad" }, { ...fresh, phase: "other" }, null]) {
+    h.items[0].activity = activity;
+    h.part.refresh(h.cx);
+    await h.render();
+    assert.equal(h.labels.some(s => s.startsWith("Lead · ")), activity === fresh);
+  }
+  assert.equal(h.reads.length, 0);
+});
+
+test("a reused slug at the same address during Pause cannot receive the interrupt", async () => {
+  const h = host();
+  h.terminals.push({ ...worker, labels: { ...worker.labels } });
+  h.items = [ticket(1, "doing", { dev: "fix", dev_instance: "first" })];
+  await h.open();
+  await h.click("T-1-edit");
+  await h.click("T-1-pause");
+  h.part.submit(h.cx);
+  h.terminals[0].labels["claudex.instance"] = "new";
+  await h.render();
+  assert.ok(!h.commands.some(c => c[0] === "hc"));
+  assert.ok(h.commands.some(c => c[2] === "enqueue" && c.includes("unverified")));
+  assert.ok(h.labels.some(s => s.includes("nothing was interrupted")));
 });
