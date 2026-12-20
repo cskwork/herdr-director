@@ -2399,6 +2399,18 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return JSON.parse(result.stdout);
   }
 
+  defaultAwayLimit() {
+    const cap = this.roles().dev.max_concurrent;
+    const count = this.awayReady.filter(t => t.assignee === "dev" && this.selectedTickets.has(t.id)).length;
+    return String(cap || Math.max(1, count));
+  }
+
+  syncAwayLimit() {
+    if (this.awayLimitEdited) return;
+    const value = this.defaultAwayLimit();
+    if (this.awayFields.limit.value() !== value) this.awayFields.limit.set_value(value);
+  }
+
   async loadAway() {
     this.loadingAway = true;
     try {
@@ -2408,17 +2420,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (!this.awayFields || this.mandates.some(m => m.status === "active")) {
         this.awayReady = data.ready;
         this.selectedTickets = new Set(data.ready.map(t => t.id));
+        if (this.awayFields) this.syncAwayLimit();
       }
       this.mandates = data.mandates;
       this.awayError = data.error || this.settingsError;
       if (!this.awayFields) {
         this.preset = "1h";
         this.awayFields = {
-          limit: InputState.new({ placeholder: "1", value: String(this.roles().dev.max_concurrent || 1) }),
+          limit: InputState.new({ placeholder: "1", value: this.defaultAwayLimit() }),
           custom: InputState.new({ placeholder: "YYYY-MM-DD HH:MM", value: "" }),
           note: InputState.new({ placeholder: "Optional instructions for the lead", value: "" }),
         };
         for (const field of Object.values(this.awayFields)) field.on("change", (_, cx) => {
+          if (field === this.awayFields.limit && field.value() !== this.defaultAwayLimit()) this.awayLimitEdited = true;
           this.awayError = null;
           cx.notify();
         });
@@ -2557,6 +2571,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           `${ticket.id}  ${ticket.title} · ${ticket.assignee === "dev" ? "Dev" : "Lead"}${ticket.kind === "investigation" ? " · Investigation" : ""}`,
           this.selectedTickets.has(ticket.id), checked => {
             if (checked) this.selectedTickets.add(ticket.id); else this.selectedTickets.delete(ticket.id);
+            this.syncAwayLimit();
           }));
         if (!this.awayReady.length) list.child(hint("No ready Lead or Dev tickets in todo. Check the Board for waits and pauses."));
         content.child(list);

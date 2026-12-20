@@ -211,7 +211,8 @@ the authorized work. **Show done** keeps the last result visible after closure.
 Click **I'm away** in the bar. Ready **Dev** and **Lead** tickets in `todo` start checked.
 Untick any you want to leave alone. Choose **1h**, **4h**, **Tomorrow 09:00** or **Custom**
 (local time), set the maximum number of live devs and optionally add a note. The limit starts
-at the Settings value or one dev if you have no limit. The lower of the two limits applies.
+at the project cap in Settings. Without a cap, it follows the number of selected **Dev** tickets
+(minimum 1) until you edit it. The project cap always applies when set.
 
 Click **Start** and keep the Claudex tab open. You can hide it. The bar shows the deadline
 and ticket count. Click it to review the mandate or **Stop** early. Claudex keeps the mandate

@@ -86,7 +86,8 @@ function host() {
     ...Object.fromEntries(["Checkbox", "Popover", "Popup", "ScrollHandle", "Select", "Switch"].map(name => [name, { new: element }])),
     InputState: { new: ({ placeholder, value }) => ({
       placeholder, value: () => value, on(event, handler) { this[event] = handler; },
-      type(text) { value = text; this.change({}, cx); }, set_step() {}, focus() {}, blur() {}, release() { this.released = true; },
+      set_value(text) { value = text; this.change({}, cx); },
+      type(text) { this.set_value(text); }, set_step() {}, focus() {}, blur() {}, release() { this.released = true; },
     }) },
     Input: { new(input) { h.input = input; return element(); } },
     closeOverlay() { h.closed = true; },
@@ -2570,6 +2571,7 @@ test("I'm away selects ready tickets, respects Settings, validates local time an
   assert.equal(dialog.awayFields.limit.value(), "3");
   assert.ok(h.controls["away-T-1"].checked && h.controls["away-T-2"].checked);
   h.controls["away-T-1"].on_change(false, h.cx);
+  assert.equal(dialog.awayFields.limit.value(), "3");
   const click = key => h.clicks["away-" + key]({}, h.cx);
   click("custom");
   dialog.awayFields.custom.type("2027-02-29 12:45");
@@ -2589,6 +2591,43 @@ test("I'm away selects ready tickets, respects Settings, validates local time an
   assert.ok(h.closed);
   await dialog.close(h.cx);
   assert.ok(dialog.awayFields.limit.released);
+});
+
+test("without a project cap the away limit follows selected Dev tickets until edited", async () => {
+  const h = host();
+  await h.main();
+  const ready = ["dev", "dev", "lead", "dev"].map((assignee, i) => ({
+    id: `T-${i + 1}`, title: "Work", assignee, kind: i === 3 ? "investigation" : "change", snapshot: "hash" + i,
+  }));
+  let start;
+  h.exec = (_, args) => {
+    if (args[3] !== "away") return;
+    if (args[4] === "start") start = [...args];
+    return { code: 0, stdout: JSON.stringify({ ready, mandates: [] }) };
+  };
+  const dialog = h.init({ ...space, part: "away", folder: "/project" });
+  await h.drain();
+  dialog.render();
+  const { limit } = dialog.awayFields;
+  const select = (n, checked) => h.controls[`away-T-${n}`].on_change(checked, h.cx);
+  assert.equal(limit.value(), "3");
+  select(3, false);
+  assert.equal(limit.value(), "3");
+  select(3, true);
+  select(1, false);
+  assert.equal(limit.value(), "2");
+  select(2, false);
+  select(4, false);
+  assert.equal(limit.value(), "1");
+  select(1, true);
+  select(2, true);
+  assert.equal(limit.value(), "2");
+  limit.type("1");
+  select(4, true);
+  assert.equal(limit.value(), "1");
+  h.clicks["away-start"]({}, h.cx);
+  await h.drain();
+  assert.equal(start[start.indexOf("--max-concurrent") + 1], "1");
 });
 
 test("mandate messages carry only validated IDs and dates, including the end reminder while hidden", async () => {

@@ -816,9 +816,10 @@ pending summaries when starting again. Example entry (times are Unix seconds)
   selected title and snapshot in `scope` keyed by ID and check again at dispatch. On show,
   each mandate lists `changed` IDs with a missing or different snapshot. Board reads with
   the private queue keep selected tickets available for links even beyond the closed limit.
-  Require a future deadline and a positive
-  safe integer limit (default in the dialog is the project setting or 1). Allocate the next
-  project M-number. Refuse overlapping mandates. The note can only narrow scope.
+  Require a future deadline and a positive safe integer limit. The dialog defaults to the
+  project cap when set. Otherwise it tracks the number of selected Dev tickets (minimum 1)
+  until the user edits the field. Allocate the next project M-number. Refuse overlapping
+  mandates. The note can only narrow scope.
 - `stop M-3 --revision 1` ends an active mandate immediately. Start and Stop queue
   `away` and `back` with M-ID, revision, `until`, user assignee and timestamp. Replace
   the previous event for this mandate. Deliver ahead of ticket requests, even when hidden.
