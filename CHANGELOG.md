@@ -2,6 +2,13 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.27] - 2026-12-20
+
+- Allow revision-only edits and Resume on paused tickets (99425a4)
+- Guard editor saves with the ticket revision and refresh on conflicts (0d57d3c)
+- Verify ticket dev identity, show live activity and reconcile concurrent edits (166f6f5)
+- Tell the lead to show its activity on dev tickets (c150bed)
+
 ## [0.1.26] - 2026-12-20
 
 - Detect outdated lead playbooks and request a full re-read (8e94c82)
