@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.25] - 2026-12-20
+
+- Choose the project integration level from the bar and move Swap to the ⋯ menu (1821fe7)
+
 ## [0.1.24] - 2026-12-20
 
 - Clear a stuck "Updating…" when a mod reload ends the apply task (12c5522)
