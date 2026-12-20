@@ -2,6 +2,12 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.22] - 2026-12-20
+
+- Keep UI sandbox sockets below the macOS path limit (22df35a)
+- RECIPE: new tickets default to backlog, play button moves them to todo (07eddf5)
+- Default new tickets to backlog in the UI and add a one-click move to todo (db6cff6)
+
 ## [0.1.21] - 2026-12-20
 
 - Default uncapped away concurrency to the selected Dev ticket count (4ce59f9)
