@@ -183,10 +183,25 @@ they arrive and review finished work.
 | 3 | dev blocked: it asks something | the screen is printed on stderr (else `hc read cx-<slug>`); **answer it yourself** with `claudex-dev reply` (it waits for the turn) |
 | 4 | dev gone | read `<log>`, restart with `start` (same slug, same worktree) and a brief that says what is already done |
 | 5 | ticket paused by the user | leave the ticket and its dev alone until the user resumes it (section 2) |
+| 75 | `start` or `run` found no free dev slot | keep the ticket in `todo`, comment once and retry when a dev exits (below) |
 
 On exit 3, decide like a tech lead: technical questions, scope reading, "may I run X" inside the brief: answer.
 An approval prompt (a dev in `safe` mode): approve only what the brief allows. Only a user matter (section 1)
 goes to the user, batched with your other questions; tell the dev to continue with the rest meanwhile.
+
+### Waiting for a dev slot
+
+On exit 75, check `claudex-ticket show <ID> --json` again. Respect changes the user made in the
+meantime. For a still-ready dev ticket, leave it in `todo` (return it there if you just set
+`doing`) and comment once per wait, e.g. "Waiting for a dev slot. I'll retry when a dev exits."
+Keep its priority, worktree and brief. Don't change engines, raise the limit or loop on the refusal.
+
+Keep monitoring running devs (§5). An idle or blocked dev still holds a slot. Stop finished devs
+you no longer need (§8), leaving paused devs alone. **After each dev exits**, run
+`claudex-ticket list --json` and dispatch ready, authorized `todo` dev tickets, `NOW` first,
+until full again. Recheck each ticket before dispatch. Never bypass `waiting_on`, a pause,
+the current assignment, plan limits or a user budget, even for `NOW`. A waiting comment alone
+never authorizes work (§2). Reuse the same slug and brief and record `doing` at handoff.
 
 ## 7. Review: never trust a report alone
 

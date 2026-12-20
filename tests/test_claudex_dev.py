@@ -1215,7 +1215,52 @@ def test_reuse_labels_legacy_dev_and_syncs_tickets(fake, settings, tmp_path, exi
     assert json.loads(store.read_text())["tickets"][0]["dev_number"] == expected
 
 
-def test_parallel_starts_serialize_discovery_and_launch(started, settings, monkeypatch):
+@pytest.mark.parametrize("cmd", ["start", "run"])
+def test_full_project_waits_for_exit(cmd, started, settings, caplog):
+    settings.write(state={"projects": {settings.root: {"dev": {"max_concurrent": 2}}}})
+    hc = started([None])
+    hc.peers = {"cx-idle": peer(settings.root, 1), "cx-starting": peer(settings.root, 2),
+                "cx-foreign": peer("/other", 3), "cx-lead": peer(settings.root, 4, role="lead")}
+    hc.peers["cx-idle"]["status"] = {"state": "idle"}
+    del hc.peers["cx-starting"]["labels"]["claudex.number"]
+    args = [cmd, "next", "--cwd", settings.root]
+    if cmd == "run":
+        args += ["--file", _brief(settings.tmp)]
+    assert cd.main([*args, "--dry-run"]) == 0
+    assert not hc.calls
+    assert cd.main(args) == 75
+    assert "2/2 devs" in caplog.text and "waiting for a dev slot" in caplog.text
+    assert not (hc.sent("run") or hc.sent("send") or hc.sent("label"))
+    hc.peers["cx-idle"]["state"] = "exited"
+    hc.states = [None, ("idle", 0)]
+    assert cd.start("next", settings.root).fresh
+
+
+def test_lowered_limit_allows_reuse_but_no_replacement(started, settings):
+    settings.write(state={"projects": {settings.root: {"dev": {"max_concurrent": 1}}}})
+    hc = started([("idle", 0)])
+    hc.launched(cd.run_args("fix", settings.root, _spec("codex"), "Task", settings.root))
+    hc.peers["cx-other"] = peer(settings.root, 1)
+    assert not cd.start("fix", settings.root).fresh
+    hc.live = False
+    assert cd.main(["start", "fix", "--cwd", settings.root]) == 75
+    assert not hc.sent("rm") and not hc.sent("run")
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1.5, True, "2", [], 2**53])
+def test_invalid_cap_cannot_grant_a_slot(started, settings, limit):
+    hc = started([None])
+    settings.write(state={"projects": {settings.root: {"dev": {"max_concurrent": limit}}}})
+    assert cd.main(["start", "x", "--cwd", settings.root]) == 1
+    cd.STATE.write_text("{bad")
+    assert cd.main(["start", "x", "--cwd", settings.root]) == 1
+    assert not hc.sent("run")
+
+
+@pytest.mark.parametrize("limit", [None, "", 1])
+def test_parallel_starts_serialize_discovery_and_launch(started, settings, monkeypatch, limit):
+    settings.write(config={"roles": {"max_concurrent": 1}},
+                   state={"projects": {settings.root: {"dev": {"max_concurrent": limit}}}})
     hc = started([None])
     start = Barrier(2)
     other_scan = Event()
@@ -1236,12 +1281,14 @@ def test_parallel_starts_serialize_discovery_and_launch(started, settings, monke
 
     def launch(name):
         start.wait(timeout=5)
-        return cd.start(name, settings.root).number
+        return cd.main(["start", name, "--cwd", settings.root])
 
     monkeypatch.setattr(cd.subprocess, "run", dispatch)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        assert sorted(pool.map(launch, ["alpha", "beta"])) == [1, 2]
-    assert [a[1] for a in hc.calls if a[1] in ("ls", "run")] == ["ls", "run", "ls", "run"]
+        assert sorted(pool.map(launch, ["alpha", "beta"])) == [0, 75 if limit else 0]
+    expected = ["ls", "run", "ls"] + ([] if limit else ["run"])
+    assert [a[1] for a in hc.calls if a[1] in ("ls", "run")] == expected
+    assert sorted(cd.dev_number(t["labels"]) for t in hc.peers.values()) == ([1] if limit else [1, 2])
 
 
 def test_unavailable_inventory_prevents_launch(started, settings, monkeypatch):

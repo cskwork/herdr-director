@@ -1908,6 +1908,90 @@ test("basic command overrides survive selection, clear to the redacted placehold
   assert.ok(first.released && second.released);
 });
 
+test("Settings validates, saves and clears the project dev limit without restarting", async () => {
+  const h = host();
+  const other = { dev: { max_concurrent: 7 } };
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: { extra: true } }, "/other": other } });
+  const { view } = await h.main();
+  for (const [before, after] of [["", "4"], ["4", ""]]) {
+    const popup = h.init({ ...space, part: "settings" });
+    await h.drain();
+    popup.renderSettings({});
+    assert.ok(h.labels.includes("Max concurrent devs"));
+    const input = popup.devLimitInput;
+    assert.equal(input.value(), before);
+    const save = async text => {
+      input.type(text);
+      h.now++;
+      h.clicks["s-save"]({}, h.cx);
+      await h.drain();
+    };
+    const initial = h.files[state];
+    for (const invalid of ["0", "-1", "1.5", "1e2", "abc", "9007199254740992"]) {
+      await save(invalid);
+      assert.match(popup.error, /positive whole number/);
+      assert.equal(h.files[state], initial);
+    }
+    await save(after);
+    assert.ok(!popup.error, popup.error);
+    const projects = JSON.parse(h.files[state]).projects;
+    assert.deepEqual(projects["/other"], other);
+    assert.equal(projects["/project"].dev.max_concurrent, after ? 4 : undefined);
+    assert.equal(projects["/project"].dev.extra, true);
+    assert.equal(h.shared["claudex.restart"], undefined);
+    await popup.close(h.cx);
+    assert.ok(input.released);
+    h.props = space;
+    h.tick(200);
+    await h.drain();
+    h.labels.length = 0;
+    view.renderBar({});
+    assert.equal(h.labels.includes("0/4 devs"), Boolean(after));
+    if (after) {
+      h.clicks["claudex-dev-slots"]({}, h.cx);
+      assert.equal(h.overlay.props.part, "settings");
+    }
+  }
+});
+
+test("Board and List show slot waits only for ready dev tickets, until exit or a limit change", async () => {
+  const h = host();
+  const limit = max_concurrent => {
+    h.files[state] = JSON.stringify({ projects: { "/project": { dev: { max_concurrent } } } });
+    h.shared["claudex.settings.rev"] = ++h.now;
+  };
+  limit(1);
+  const items = [{ priority: "now" }, { paused_at: "today" }, { waiting_on: ["T-4"] }, { assignee: "lead" },
+    { status: "backlog" }, { dev: "fix" }, { notify_lead: "new", notify_queued: false }, { status: "doing" }];
+  const tickets = items.map((fields, i) => ({ id: `T-${i + 1}`, title: "Test", created_at: "2026-01-01",
+    status: "todo", assignee: "dev", ...fields }));
+  h.exec = (_, args) => args[1] === "board" ? { code: 0, stdout: JSON.stringify({ tickets }) } : undefined;
+  h.git = () => ({ code: 0, stdout: "worktree /project\nbranch refs/heads/main\n\n" });
+  publishBoard(h);
+  const dev = { address: "t1", state: "live", status: "idle", name: "cx-fix",
+    labels: { "claudex.role": "dev", "claudex.project": "/project", "claudex.engine": "codex" } };
+  h.terms.push(dev, { ...dev, address: "remote/t2" }, { ...dev, address: "t3", state: "exited" });
+  const board = h.init({ ...space, part: "board" });
+  await h.drain();
+  const check = async (label, count) => {
+    board.syncBoard(h.cx);
+    await h.drain();
+    h.labels.length = 0;
+    board.render();
+    assert.ok(h.labels.includes(label), h.labels.join(" "));
+    assert.ok(h.labels.includes("not sent"));
+    assert.equal(h.labels.filter(s => s === "waiting for a dev slot").length, count);
+  };
+  await check("1/1 devs · 0 free", 1);
+  h.clicks["cxt-view-list"]({}, h.cx);
+  await check("1/1 devs · 0 free", 1);
+  dev.state = "exited";
+  await check("0/1 devs · 1 free", 0);
+  dev.state = "live";
+  limit(2);
+  await check("1/2 devs · 1 free", 0);
+});
+
 test("Settings shows Ask for missing or invalid lead integration", async () => {
   for (const integration of [undefined, "auto", ["push"], null]) {
     const h = host();

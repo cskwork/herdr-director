@@ -326,10 +326,14 @@ function agyModels(cx) {
 }
 
 const progressWidth = 46;
-const devCounts = (devs) => {
+const validDevLimit = n => Number.isSafeInteger(n) && n > 0;
+const slotLabel = (used, limit) => `${used}/${limit} devs`;
+const freeSlots = (used, limit) => `${Math.max(0, limit - used)} free`;
+const devCounts = (devs, limit) => {
   const working = devs.filter((d) => stateOf(d) === "working").length;
   const waiting = devs.filter((d) => stateOf(d) === "blocked").length;
-  return { label: `${devs.length}${waiting ? ` · ${waiting} waiting` : working ? ` · ${working} working` : ""}`,
+  const count = limit ? `${devs.length}/${limit}` : devs.length;
+  return { label: `${count}${waiting ? ` · ${waiting} waiting` : working ? ` · ${working} working` : ""}`,
     tip: `${devs.length} dev${devs.length === 1 ? "" : "s"} · ${working} working · ${waiting} waiting` };
 };
 const devAge = (d) => {
@@ -606,6 +610,7 @@ export default class Claudex extends View {
     }
     if (this.launcherPane) launchers.delete(this.launcherPane);
     this.board?.closeForm();
+    this.devLimitInput?.release();
     for (const input of this.commandInputs?.values() || []) input.release();
     this.closeLoader();
     await this.sub?.close?.(cx);
@@ -668,6 +673,10 @@ export default class Claudex extends View {
       this.draftBase = this.roles();
       this.draft = JSON.parse(JSON.stringify(this.draftBase));
       const dev = this.draft.dev;
+      this.devLimitInput = InputState.new({ placeholder: "No limit", value: String(dev.max_concurrent ?? "") });
+      this.devLimitInput.on("change", (_e, cx) => {
+        if (this.error) { this.error = null; cx.notify(); }
+      });
       this.selectedAgent = dev.engine = rows.find(e => e.default).key;
       // The CLI resolves legacy lead_as_dev and multi_account permissions until the first explicit save.
       dev.engines ??= rows.filter(e => e.allowed).map(e => e.key);
@@ -705,8 +714,8 @@ export default class Claudex extends View {
     this.projectFolder = folder;
     return this.project;
   }
-  async readSettings() {
-    const root = await this.projectRoot();
+  async readSettings(root) {
+    root ??= await this.projectRoot();
     const read = async (name) => {
       try {
         const text = await readTextFile(`${settingsDir()}/${name}`);
@@ -722,6 +731,9 @@ export default class Claudex extends View {
     const stateKey = key(stateFile.projects), project = stateFile.projects?.[stateKey];
     const commands = config.projects?.[key(config.projects)];
     if (project !== undefined && !object(project)) throw new Error("Invalid project in state.json");
+    const limit = project?.dev?.max_concurrent;
+    if (limit != null && limit !== "" && !validDevLimit(limit))
+      throw new Error("Invalid dev.max_concurrent in state.json. Use a positive integer or leave it empty.");
     if ("engines" in config && (!object(config.engines) || Object.entries(config.engines).some(([key, item]) =>
       !validKey(key) || !object(item) || ["name", "command"].some((k) => k in item && !validText(item[k])))))
       throw new Error("Invalid engines in config.json");
@@ -785,6 +797,7 @@ export default class Claudex extends View {
     const lead = { engine: def.lead || "claude", model: "", effort: "", mode: "yolo", account: "", ...saved.lead };
     if (!INTEGRATIONS.some(i => i.value === lead.integration)) lead.integration = "ask";
     const dev = { engine: def.dev || "codex", lead_as_dev: true, ...saved.dev };
+    if (!dev.max_concurrent) delete dev.max_concurrent;
     // Herdr's `antigravity` key is the `agy` engine (claudex-dev reads it the same way); the canonical entry wins.
     dev.engine = engineKey(dev.engine);
     if (Array.isArray(dev.engines)) dev.engines = [...new Set(dev.engines.map(engineKey))];
@@ -847,7 +860,7 @@ export default class Claudex extends View {
       // Integration stays with the project's lead when Swap exchanges the engines.
       if (name === "lead" && this.part === "settings") fields.push("integration");
       const devSettings = name === "dev" && this.part === "settings";
-      if (devSettings) fields.push("engines", "multi_account");
+      if (devSettings) fields.push("engines", "multi_account", "max_concurrent");
       for (const k of fields) {
         // The default grants permission too. Save it with the first list, even when inherited from config.
         const saveDefault = devSettings && k === "engine" && edit.engines && !same(edit.engines, before.engines);
@@ -2283,6 +2296,41 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   boardNeedsProject() {
     return !this.board || (this.boardFolder !== this.panelFolder() && !this.board.form && !this.board.saving);
   }
+  // Only the full Board shows project capacity. A dev exit changes the hint without a ticket write.
+  createBoard(root) {
+    class ProjectBoard extends TicketsPart {
+      header(t, seg, doneTip) {
+        const row = super.header(t, seg, doneTip);
+        if (!this.limit) return row;
+        return row.child(div().flex_none().text_size(11.5).text_color(t.dim)
+          .tooltip("Each live dev uses one slot until it exits.")
+          .child(`${slotLabel(this.used, this.limit)} · ${freeSlots(this.used, this.limit)}`));
+      }
+      activityBadge(t, ticket, live, compact) {
+        if (this.limit && this.used >= this.limit && ticket.status === "todo" && ticket.assignee === "dev"
+            && !ticket.paused_at && !ticket.waiting_on?.length && !this.slugs.has(ticket.dev)
+            && !(ticket.notify_lead && ticket.notify_queued === false)) {
+          return div().text_size(11).text_color(t.ansi3).child("waiting for a dev slot")
+            .tooltip("The lead rechecks ready tickets when a dev exits.");
+        }
+        return super.activityBadge(t, ticket, live, compact);
+      }
+    }
+    return new ProjectBoard(root, { layout: "board" });
+  }
+  pollBoard(cx) {
+    const board = this.board;
+    board.poll(cx);
+    const rev = shared("claudex.settings.rev") || 0;
+    if (board.settingsRev === rev) return;
+    board.settingsRev = rev;
+    cx.spawn(async cx => {
+      const saved = await this.readSettings(board.root).catch(() => null);
+      if (this.closed || board !== this.board || board.settingsRev !== rev) return;
+      board.limit = saved?.stateFile.projects?.[saved.stateKey]?.dev?.max_concurrent;
+      cx.notify();
+    });
+  }
   syncBoard(cx, mount = false) {
     if (this.closed) return;
     const space = this.space();
@@ -2304,8 +2352,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           const root = this.reviewState()?.files?.tickets?.root || (await projectWorktrees(folder))[0]?.path || folder;
           if (this.closed || folder !== this.panelFolder()) return;
           this.boardFolder = folder;
-          this.board = new TicketsPart(root, { layout: "board" });
-          this.board.poll(cx);
+          this.board = this.createBoard(root);
+          this.pollBoard(cx);
         } catch (e) {
           this.boardError = String(e.message || e);
           this.retryBoardAt = Date.now() + 2000;
@@ -2316,7 +2364,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       });
       return;
     }
-    this.board.poll(cx);
+    this.pollBoard(cx);
     const sig = JSON.stringify(this.devs(terminals()).map(d => [d.address, d.name, d.labels[ENGINE], stateOf(d)]));
     if (sig !== this.boardSig) { this.boardSig = sig; cx.notify(); }
   }
@@ -2324,7 +2372,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     // On return to a hidden tab, don't offer edits on the old project before the next timer tick.
     if (this.boardNeedsProject()) return div().p(10).text_size(12).text_color(this.boardError ? t.ansi1 : t.dim)
       .child(this.boardError || "Loading tickets…");
-    const live = new Map(this.devs(terminals()).map(d => {
+    const devs = this.devs(terminals());
+    this.board.used = devs.length;
+    this.board.slugs = new Set(devs.map(devSlug));
+    const live = new Map(devs.map(d => {
       const engine = d.labels[ENGINE];
       return [d.name, { state: stateOf(d), engine, tint: this.engineTint(t, engine) }];
     }));
@@ -2542,6 +2593,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(title)
       .child(this.updateButton(t))
       .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(folder).child(base(folder)))
+      .when(Boolean(roles?.dev.max_concurrent), el => {
+        const used = this.devs(terminals()).length, limit = roles.dev.max_concurrent;
+        return el.child(this.btn(t, "claudex-dev-slots", slotLabel(used, limit),
+          `${freeSlots(used, limit)} · Change Max concurrent devs in Settings`, () => this.openSettings()));
+      })
       // Give the notice only the space left after the project and controls.
       .child(h_flex().flex_1().min_w(0).items_center().justify_end()
         .when(Boolean(notice), el => el.child(div().id("claudex-notice").min_w(0).max_w(540).truncate()
@@ -2684,7 +2740,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   // Devs and the counts never shrink. Plan usage stays in the badge tooltips.
   teamHead(t, root, roles, devs, pub, cx) {
-    const counts = devCounts(devs);
+    const counts = devCounts(devs, roles?.dev.max_concurrent);
     const row = bannerLine()
       .child(div().flex_none().font_semibold().child("Devs"))
       .child(div().flex_none().whitespace_nowrap().text_color(t.dim).tooltip(counts.tip).child(counts.label));
@@ -3199,12 +3255,24 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const row = this.engines.find(e => e.key === this.selectedAgent);
     const devPanel = panel("Devs (driven by the lead)").when(wide, el => el.flex_1())
       .child(note("Devs use these settings at their next start."))
+      .child(h_flex().items_center().gap(8).flex_wrap()
+        .child(div().child("Max concurrent devs"))
+        .child(div().id("s-dev-max-concurrent").w(86).h(26).px(7).flex().items_center()
+          .rounded(5).border_1().border_color(t.input).bg(t.background).cursor_text()
+          .tooltip("Each live dev uses one slot until it exits. Lowering the limit keeps current devs running.")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.devLimitInput).h_full().w_full().text_size(12.5).text_color(t.foreground)))
+        .child(note("Across all agents. Leave empty for no limit.")))
       .child((stacked ? v_flex() : h_flex().items_start()).gap(12)
         .child(this.agentList(t, dev, stacked))
         .child(this.agentDetail(t, dev, row, stacked, modeLine, line, fullSettings)));
     const save = (restart) => (cx) => {
       cx.spawn(async (cx) => {
         try {
+          const value = this.devLimitInput.value().trim();
+          if (value && (!/^\d+$/.test(value) || !validDevLimit(Number(value))))
+            throw new Error("Max concurrent devs must be a positive whole number or empty.");
+          dev.max_concurrent = value ? Number(value) : undefined;
           await this.saveRoles(D);
           if (restart) setShared("claudex.restart", { space: (props() || {}).space, folder: this.folder(), at: Date.now() });
           closeOverlay((props() || {}).overlay);

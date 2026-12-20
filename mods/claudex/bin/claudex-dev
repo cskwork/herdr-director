@@ -31,11 +31,13 @@ Exit codes (ask, wait, reply, run): 0 ok, 1 failed (missing output, bad input), 
 error (its last screen lines are printed on stderr: read them and answer with `reply`), 4 dev gone.
 ask, wait and run also exit 5 if a turn ends without the --expect file on a paused ticket. The dev stays open.
 start and run exit 2 for disallowed engines, accounts or unsupported options, including on --dry-run.
+New launches exit 75 when all dev slots are taken. Retry when a dev exits.
 start --dry-run defaults to the current directory when --cwd is omitted. It previews Dev #1 without querying hc.
 
 Settings (precedence: permitted flags > state.json projects[<root>] > config.json > defaults), in
 $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
     integration  state lead.integration (per project only), else ask. Invalid values mean ask.
+    max_concurrent  state dev.max_concurrent (per project only), empty = unlimited.
     engine  state dev.engine > config roles.dev > codex. The default is always allowed. dev.engines lists
             other permitted keys. Without it, "Lead can also be dev" (dev.lead_as_dev,
             on by default) also permits the lead engine (state lead.engine > config roles.lead
@@ -1325,10 +1327,31 @@ def open_tickets(dev: DevTerminal) -> list[dict]:
     return [t for t in items if isinstance(t, dict) and t.get("dev") == dev.name]
 
 
-def choose_number(dev: DevTerminal) -> int:
+class DevSlotsFull(RuntimeError):
+    """The project's running devs occupy all available slots."""
+
+
+def check_dev_slots(root: str, used: int) -> None:
+    """Read the current limit after acquiring number_lock, even if Settings changed while waiting."""
+    state = _load_json(STATE)
+    projects = state.get("projects", {}) if state is not None else None
+    project = _root_entry(projects, root) if isinstance(projects, dict) else None
+    dev = project.get("dev", {}) if isinstance(project, dict) else None
+    if not isinstance(dev, dict):
+        raise ValueError("Cannot check dev slots. Check project settings in state.json.")
+    limit = dev.get("max_concurrent")
+    if limit is None or limit == "":
+        return
+    if type(limit) not in (int, float) or not 1 <= limit <= 2**53 - 1 or int(limit) != limit:
+        raise ValueError("Invalid dev.max_concurrent in state.json. Use a positive integer or leave it empty.")
+    if used >= limit:
+        raise DevSlotsFull(f"{used}/{int(limit)} devs in {root}: waiting for a dev slot. "
+                           "Retry when a dev exits (Settings > Devs > Max concurrent devs).")
+
+
+def choose_number(dev: DevTerminal, peers: list[dict]) -> int:
     """Only live peers reserve numbers. Same-slug history is a preference."""
-    used = {dev_number(t["labels"]) for t in list_devs()
-            if t["labels"].get("claudex.project") == dev.root and t.get("address") != dev.address}
+    used = {dev_number(t["labels"]) for t in peers if t.get("address") != dev.address}
     if dev.number and dev.number not in used:
         return dev.number
     if (Path(dev.root) / ".claudex/tickets.json").exists():
@@ -1346,11 +1369,15 @@ def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec) -> tupl
     """Called under number_lock. Verify the launch before publishing its number on tickets."""
     dev = DevTerminal(name, root)
     old = dev.lookup(include_dead=True)
-    number = choose_number(dev)
+    peers = [t for t in list_devs() if t["labels"].get("claudex.project") == root]
+    reuse = old and old.get("state") == "live"
+    if not reuse:
+        check_dev_slots(root, len(peers))
+    number = choose_number(dev, peers)
     instance = secrets.token_hex(16)
     args = run_args(name, cwd, spec, task, root, instance, number)
     launch = next(a.partition("=")[2] for a in args if a.startswith("claudex.launch="))
-    if old and old.get("state") == "live":
+    if reuse:
         if (old["labels"].get("claudex.engine") != spec.engine or old["labels"].get("claudex.launch") != launch
                 or old.get("cwd") != cwd):
             raise RuntimeError(f"{dev.display()}: incompatible launch settings, refusing to reuse it")
@@ -1737,6 +1764,9 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
                 print(row)
             return 0
         return 1
+    except DevSlotsFull as exc:
+        log.error("%s", exc)
+        return 75
     except (AccountMismatch, EngineMismatch) as exc:
         log.error("%s", exc)
         return 2

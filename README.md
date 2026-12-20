@@ -156,6 +156,11 @@ In the editor you can also steer the work:
 Claudex types your ticket actions into the lead terminal once the lead is idle, so keep the tab open.
 **dispatching** means a ticket is waiting for the lead or a dev to pick it up.
 
+With a dev limit set, the bar and Board show how many slots are in use, for example **3/4 devs**.
+Click the count in the bar to open Settings. When all slots are taken, ready Dev tickets stay in
+`todo` with **waiting for a dev slot** in both Board and List. The lead rechecks the queue when
+a dev exits. **Force now** gives a ready ticket priority within the limit.
+
 ### Settings
 
 Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.
@@ -170,6 +175,9 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
   Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
   account and shows its weekly limit). Other agents Herdr knows have **basic support** (mode and an optional
   command). Gemini CLI is hidden: Antigravity replaces it (add `"engines": {"gemini": {}}` to `config.json` to keep it).
+- **Devs → Max concurrent devs** sets one limit across all agents and worktrees of this project.
+  Enter a positive whole number or leave it empty for no limit (default). Each live dev holds a slot
+  until it exits, even while idle or paused. Lowering the limit keeps current devs running.
 - **Auto-approve** lets an agent act without asking. **Ask first** keeps the tool's own approval prompts.
   The lead answers the devs' prompts within the scope of their task.
 - **Save** keeps the lead running. **Save and restart lead** restarts it once it is idle and resumes the conversation

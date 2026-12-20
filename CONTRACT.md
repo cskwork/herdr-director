@@ -154,6 +154,25 @@ fields into the current project and reports conflicting edits. A final expected-
   Without an agent object, use matching legacy dev settings on the default engine. Only without
   `dev.engines` can a distinct lead engine inherit the lead account through `lead_as_dev`.
 
+### Concurrent devs per project
+
+Settings → Devs → **Max concurrent devs** writes `projects[<root>].dev.max_concurrent` in
+`state.json` as a positive safe integer. Clearing the field removes the key. Missing, null or
+`""` means unlimited. There is no config default or launch override. Swap keeps the project limit.
+An unreadable state or invalid limit prevents a new launch (exit 1).
+
+`claudex-dev start` and `run` check the current limit under `dev-number.lock`, using the same
+live project terminals as number allocation. Each dev, including a starting, idle, blocked or
+unnumbered dev, holds one slot until its terminal exits. Reusing the verified live slug costs no
+extra slot. Lowering the limit never stops a dev. Dry runs skip admission. At capacity a new
+launch exits **75** before removing or creating a terminal, sending a brief or updating tickets.
+
+The bar, Dev Team and Board show live devs against the limit. At capacity the Board marks
+unpaused `todo` tickets assigned to a dev with no `waiting_on` and no live dev of their own as
+**waiting for a dev slot**. Imported, unsent requests keep **not sent**. This hint is computed
+from current capacity. The lead records the refusal in a comment and rechecks ready tickets
+when a dev exits. Neither the hint nor the comment authorizes work.
+
 ## Install: `install.sh` and its manifest `data/claudex/install.json`
 
 `install.sh` puts `mods/claudex` → `$HERDR_APP_HOME/mods/claudex`, `mods/claudex/lead` → `data/claudex/lead`,
