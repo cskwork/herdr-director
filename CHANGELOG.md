@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.18] - 2026-12-20
+
+- Add engine-reviewed dev permissions for Claude Code and Codex (32bb7eb)
+- Cap concurrent devs per project and show ready tickets waiting for a slot (3669787)
+
 ## [0.1.17] - 2026-12-19
 
 - Retake the Settings shot with the Integration choices (658af46)
