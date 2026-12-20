@@ -470,3 +470,15 @@ test("CI stays visible on review cards after worktree cleanup and links directly
   assert.ok(h.render().includes("CI not followed"));
   assert.ok(!h.tips.some(tip => tip.includes(link)));
 });
+
+test("the bar keeps unreviewed lead choices separate from open questions", async () => {
+  const h = host();
+  const choice = { status: "decided_by_lead" };
+  h.tickets = [{ ...ticket, status: "done", decisions: [choice, { status: "reverted" }] }];
+  await h.tick(2000);
+  h.main.decisionButton({});
+  assert.equal(h.labels.at(-1), "To decide · 0 · 1 by lead");
+  choice.acknowledged_at = "2026-12-20T13:00:00Z";
+  await h.tick(2000);
+  assert.equal(h.main.decisionButton({}), null);
+});

@@ -240,6 +240,13 @@ function progressTip(ticket, dev) {
 }
 
 const commentBadge = (t, count) => pill(`💬 ${count}`, t.dim).tooltip(count === 1 ? "1 comment" : `${count} comments`);
+const leadDecision = d => d.status === "decided_by_lead" || d.status === "reverted";
+const unreviewed = d => d.status === "decided_by_lead" && !d.acknowledged_at;
+
+function flaggedBadge(t, ticket) {
+  const flags = ticket.comments?.filter(c => c?.by === "lead" && typeof c.text === "string" && c.text.startsWith("Flagged:"));
+  return flags?.length ? pill("Flagged", t.ansi3).tooltip(flags.map(c => c.text).join("\n")) : null;
+}
 
 function ticketFooter(t, ticket, el, dev) {
   const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
@@ -302,6 +309,12 @@ export function dispatching(ticket, live) {
 const investigationReview = ticket => ticket?.kind === "investigation" && ticket.status === "review";
 
 export class TicketsPart {
+  static decisionCount(decisions) {
+    const open = decisions.filter(d => d.status === "open").length;
+    const lead = decisions.filter(unreviewed).length;
+    return lead ? `${open} · ${lead} by lead` : open;
+  }
+
   static ciBadge(t, ticket, location) {
     const ci = ticket.ci, failed = ci.state === "failed", passed = ci.state === "passed";
     const label = failed ? "CI failed" : passed ? "CI passed" : ci.state === "pending" ? "CI pending" : "CI not followed";
@@ -739,12 +752,13 @@ export class TicketsPart {
 
   decisionCard(t, seg, d, cancel) {
     const draft = this.decisionDraft, editing = draft?.d?.id === d.id;
+    const lead = leadDecision(d);
     const row = () => h_flex().flex_none().items_center().flex_wrap().gap(6);
     const button = (key, label, action, selected = false) => seg(t, `cxt-${d.id}-${key}`, label, selected, null, action);
     const card = v_flex().id(`cxt-decision-${d.id}`).flex_none().min_w(0).p(12).gap(8)
       .rounded(8).bg(t.chrome).border_1().border_color(editing ? t.accent : t.border)
       .child(row().child(div().font_semibold().text_color(t.accent).child(d.id))
-        .child(pill(d.kind === "external_wait" ? "External wait" : "User choice", t.dim))
+        .child(pill(lead ? age(d.answered_at) : d.kind === "external_wait" ? "External wait" : "User choice", t.dim))
         .when(d.status === "deferred", el => el.child(pill(`Later · ${decisionDate(d.defer_until)}`, t.ansi3)))
         .child(div().text_size(11.5).text_color(t.dim).child(d.linked_tickets.map(id => {
           const ticket = this.byId.get(id);
@@ -754,8 +768,9 @@ export class TicketsPart {
     if (d.status === "answered" || d.status === "dropped")
       return card.child(div().text_color(t.dim).child(d.status === "dropped" ? "Dropped"
         : `Answered ${age(d.answered_at)} · ${d.answer}${d.answer_text ? " · " + d.answer_text : ""}`));
-    const active = !draft || (editing && draft.mode === "text" && draft.d.revision === d.revision);
-    card.child(div().text_color(t.ansi2).child(`Recommended · ${d.recommended} — ${d.why}`));
+    const active = !lead && (!draft || (editing && draft.mode === "text" && draft.d.revision === d.revision));
+    const choice = lead ? `Chosen · ${d.answer}` : `Recommended · ${d.recommended}`;
+    card.child(div().text_color(t.ansi2).child(`${choice} — ${d.why}`));
     for (const [i, option] of d.options.entries()) {
       card.child(row()
         .child(active ? button(`option-${i}`, option.label, cx =>
@@ -763,12 +778,23 @@ export class TicketsPart {
           : div().font_semibold().child(option.label))
         .child(div().text_color(t.dim).child(option.cost)));
     }
+    if (lead) {
+      if (d.status === "reverted") return card.child(div().text_color(t.dim).child(`Reverted · Follow-up ${d.revert_ticket}`));
+      if (editing && draft.mode === "revert" && draft.d.revision === d.revision)
+        return card.child(row().child(`Create a todo ticket to undo “${d.answer}” and notify the lead? No code changes now.`)
+          .child(button("confirm", "Confirm revert", cx => this.changeDecision(d, "revert", [], cx), true)).child(cancel()));
+      if (draft) return card;
+      return card.child(row()
+        .child(d.acknowledged_at ? div().text_color(t.dim).child("Acknowledged")
+          : button("ack", "OK", cx => this.changeDecision(d, "ack", [], cx), true))
+        .child(button("revert", "Revert", cx => this.startDecision("revert", d, cx))));
+    }
     if (!draft) return card.child(row()
       .child(button("text", "Add text", cx => this.startDecision("text", d, cx)))
       .child(button("later", "Later", cx => this.startDecision("later", d, cx)))
       .child(div().flex_1())
       .child(button("drop", "Drop", cx => this.startDecision("drop", d, cx))));
-    if (!editing) return card;
+    if (!editing || draft.mode === "revert") return card;
     if (draft.d.revision !== d.revision) return card.child(row().child("Decision changed. Review it again.").child(cancel()));
     if (draft.mode === "drop") return card.child(row().child("Remove this wait without giving approval?")
       .child(button("confirm", "Drop decision", cx => this.changeDecision(d, "drop", [], cx))).child(cancel()));
@@ -784,16 +810,24 @@ export class TicketsPart {
     const cancel = () => seg(t, "cxt-decision-cancel", "Cancel", false, null, cx => {
       this.closeDecision(); this.saveError = null; cx.notify();
     });
-    const decisions = this.decisions.filter(d => d.status === "open" || this.view.showDecisions)
+    const decisions = this.decisions.filter(d => d.status === "open" || unreviewed(d) || this.view.showDecisions)
       .sort((a, b) => Number(b.id === this.firstDecision) - Number(a.id === this.firstDecision)
         || Number(b.status === "open") - Number(a.status === "open"));
+    const lead = decisions.filter(leadDecision), others = decisions.filter(d => !leadDecision(d));
+    const leadFirst = lead.length && lead[0].id === this.firstDecision;
+    const current = draft?.d && decisions.find(d => d.id === draft.d.id);
+    const stale = draft?.d && (draft.mode === "revert"
+      ? current?.status !== "decided_by_lead" || current.revision !== draft.d.revision
+      : !["open", "deferred"].includes(current?.status));
+    const cards = items => items.map(d => this.decisionCard(t, seg, d, cancel));
+    const section = lead.length ? [div().font_semibold().child("Decided by lead"), ...cards(lead)] : [];
     const list = v_flex().id("cxt-decisions").flex_1().min_h(0).min_w(0).overflow_y_scrollbar()
       .child(v_flex().flex_none().w_full().max_w(920).gap(10).p(12)
         .when(draft?.mode === "add", el => el.child(this.newDecision(t, seg, draft, cancel)))
-        .when(Boolean(draft?.d && !decisions.some(d => d.id === draft.d.id && ["open", "deferred"].includes(d.status))),
+        .when(Boolean(stale),
           el => el.child(h_flex().gap(6).child("This decision has changed.").child(cancel())))
         .when(!draft && !decisions.length, el => el.child(div().text_color(t.dim).child("No open decisions.")))
-        .children(decisions.map(d => this.decisionCard(t, seg, d, cancel))));
+        .children(leadFirst ? [...section, ...cards(others)] : [...cards(others), ...section]));
     return list;
   }
 
@@ -988,7 +1022,9 @@ export class TicketsPart {
         .when(closed(status), (el) => el.line_through()).child(title))
       .when(Boolean(paused_at), (el) => el.child(div().text_color(t.ansi3).tooltip("Paused").child("Ⅱ")));
     const details = narrow ? h_flex().items_center().flex_wrap().gap(5) : row;
+    const flagged = grouped && flaggedBadge(t, ticket);
     details
+      .when(Boolean(flagged), el => el.child(flagged))
       .when(Boolean(ticket.ci), el => el.child(TicketsPart.ciBadge(t, ticket, "row")))
       .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)))
       .when(Boolean(badge), (el) => el.child(badge));
@@ -1063,6 +1099,8 @@ export class TicketsPart {
           .when(Boolean(ticket.waiting_on?.length), (row) => row.child(this.waitingBadge(t, ticket)))
           .when(Boolean(badge), (row) => row.child(badge))));
     if (ticket.ci) card.child(h_flex().child(TicketsPart.ciBadge(t, ticket, "card")));
+    const flagged = flaggedBadge(t, ticket);
+    if (flagged) card.child(h_flex().child(flagged));
     if (ticket.kind === "investigation") card.child(h_flex().child(pill("Investigation", t.ansi5)));
     if (investigationReview(ticket) && !this.form && !this.saving)
       card.child(TicketsPart.reportActions(t, this, this.root, ticket, cx => this.refresh(cx)));
@@ -1137,7 +1175,7 @@ export class TicketsPart {
         .text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
       .when(board, (el) => el.child(h_flex().flex_none().rounded(6).bg(t.chrome).p(2)
         .children(["board", "list", "decisions"].map(boardView => {
-          const label = boardView === "decisions" ? `To decide · ${this.decisions.filter(d => d.status === "open").length}`
+          const label = boardView === "decisions" ? `To decide · ${TicketsPart.decisionCount(this.decisions)}`
             : boardView === "board" ? "Board" : "List";
           const selected = this.view.boardView === boardView;
           return seg(t, `cxt-view-${boardView}`, label, selected, null, (cx) => {
@@ -1149,7 +1187,7 @@ export class TicketsPart {
         .child(seg(t, "cxt-new-decision", "+ Decision", false, "Ask a question about one or more tickets",
           cx => this.startDecision("add", null, cx)))
         .child(seg(t, "cxt-all-decisions", this.view.showDecisions ? "✓ Show all" : "Show all", this.view.showDecisions,
-          "Include deferred, answered and dropped decisions", cx => this.setView({ showDecisions: !this.view.showDecisions }, cx))));
+          "Include deferred, answered, dropped, acknowledged and reverted decisions", cx => this.setView({ showDecisions: !this.view.showDecisions }, cx))));
     return header
       .when(board, (el) => el.child(seg(t, "cxt-filters", `Filters · ${count}`, this.filtersOpen || count > 0,
         "Show or hide board filters", (cx) => { this.filtersOpen = !this.filtersOpen; cx.notify(); })))

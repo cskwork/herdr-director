@@ -33,6 +33,7 @@ TRACKED = ("assignee", "status", "dev", "priority", "estimate_min", "depends_on"
 KINDS = ("now", "cancel", "pause", "blocked", "close", "resume", "reopen", "implement", "comment", "new")
 DECISION_EVENTS = {"answer": "answered", "drop": "dropped"}
 DECISION_KINDS = ("user_choice", "external_wait")
+LEAD_DECISIONS = ("decided_by_lead", "reverted")
 OUTCOMES = ("interrupted", "not-working", "not-running", "unverified", "failed")
 DONE_SHOWN = 100  # closed tickets the view's board carries, most recently updated first
 LEARNED_HEAD = "# What Claudex learned\n\n"
@@ -186,13 +187,19 @@ def check_decisions(tickets: list[dict]) -> None:
                     or not valid_text(d.get("question")) or not valid_text(d.get("why"))
                     or d.get("kind") not in DECISION_KINDS or type(d.get("wait")) is not bool
                     or type(d.get("revision")) is not int or d["revision"] < 1
-                    or d.get("status") not in ("open", "deferred", "answered", "dropped")):
+                    or d.get("status") not in ("open", "deferred", "answered", "dropped", *LEAD_DECISIONS)):
                 raise ValueError(f"invalid decision {d['id']}")
             labels = {o["label"] for o in options}
             if len(labels) != len(options) or d.get("recommended") not in labels:
                 raise ValueError("use distinct option labels and recommend one of them")
             if d["status"] == "deferred":
                 date.fromisoformat(d["defer_until"])
+            if d["status"] in LEAD_DECISIONS:
+                if (d["wait"] or d["kind"] != "user_choice" or d.get("answer") != d["recommended"]
+                        or not valid_text(d.get("answered_at")) or d.get("created_at") != d["answered_at"]):
+                    raise ValueError("lead decisions must take the recommended option without waiting")
+                if d["status"] == "reverted" and (d.get("revert_ticket") not in ids or not d.get("reverted_at")):
+                    raise ValueError("missing revert ticket or timestamp")
 
 
 def valid_text(value) -> bool:
@@ -209,6 +216,12 @@ def decision_summary(d: dict) -> str:
     detail = f"until {d['defer_until']}" if d["status"] == "deferred" else ""
     if d["status"] == "answered":
         detail = d["answer"] + (" · " + d["answer_text"] if d.get("answer_text") else "")
+    elif d["status"] in LEAD_DECISIONS:
+        detail = f"{d['answer']} at {d['answered_at']}"
+        if d["status"] == "reverted":
+            detail += f" · follow-up {d['revert_ticket']}"
+        elif d.get("acknowledged_at"):
+            detail += " · acknowledged"
     options = " · ".join(f"{o['label']} ({o['cost']})" for o in d["options"])
     return (f"{d['id']}  rev {d['revision']}  {d['kind']}  {d['status']} {detail}  "
             f"{', '.join(d['linked_tickets'])}  {d['question']}\n"
@@ -322,6 +335,9 @@ class TicketIndex:
 
 def append_comment(ticket: dict, args: argparse.Namespace, stamp: str) -> None:
     if args.comment is not None:
+        if args.by == "lead" and args.comment.startswith("Flagged:"):
+            # A mandate may start or stop within this same second.
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         ticket.setdefault("comments", []).append({"at": stamp, "by": args.by, "text": args.comment})
     elif args.status in REASON_KINDS and (args.cmd == "add" or args.status != ticket.get("status")):
         raise ValueError(f"--status {args.status} requires --comment TEXT")
@@ -627,6 +643,18 @@ def enqueue(queue: Queue, root: str, ticket: dict, event: dict, comment: str | N
     queue.save(events + [entry])
 
 
+def save_user_request(meta: Folder, root: str, data: dict, queue: Queue, ticket: dict, event: dict) -> None:
+    """Keep the confirmed action retryable if the private queue or ticket write fails."""
+    with queue as q:
+        previous = q.events()
+        enqueue(q, root, ticket, event, None)
+        try:
+            meta.write("tickets.json", dump(data))
+        except OSError:
+            q.save(previous)
+            raise
+
+
 # ---------------------------------------------------------------- private away mandates
 
 AWAY_EVENTS = ("away", "back")
@@ -686,19 +714,36 @@ def away_tickets(meta: Folder, root: str) -> tuple[list[dict], dict]:
     return ready, index.by_id
 
 
+def away_flags(m: dict, tickets: dict) -> str:
+    """Include only review notes appended to selected tickets during this mandate."""
+    end = m["stopped_at"] or m["until"]
+    flags = []
+    for key in m["tickets"]:
+        for c in tickets.get(key, {}).get("comments") or []:
+            if not isinstance(c, dict) or c.get("by") != "lead" or not str(c.get("text")).startswith("Flagged:"):
+                continue
+            try:
+                at = datetime.fromisoformat(str(c.get("at")).replace("Z", "+00:00")).timestamp()
+            except (ValueError, OverflowError, OSError):
+                continue
+            if m["started_at"] <= at < end:
+                flags.append(f"{key} · {c['text'].removeprefix('Flagged:').strip()}")
+    return "\n".join(flags)
+
+
 def away_command(root: str, path: Path, args: argparse.Namespace) -> dict:
     if Path(root) in path.resolve().parents:
         raise ValueError("Away mandates require private Herdr data outside the checkout.")
     meta, ready, tickets, error = None, [], {}, None
     try:
-        if args.action in ("start", "show"):
+        if args.action in ("start", "show", "summary"):
             try:
                 meta = Folder.metadata(Path(root), False)
                 if meta:
                     meta.lock(exclusive=False)
                     ready, tickets = away_tickets(meta, root)
             except (OSError, ValueError, TypeError, KeyError) as exc:
-                if args.action != "show":
+                if args.action == "start":
                     raise
                 error = f"Cannot read ready tickets: {exc}"  # Stop must remain available.
         with Queue(path) as q:
@@ -729,7 +774,7 @@ def away_command(root: str, path: Path, args: argparse.Namespace) -> dict:
                 if len(args.note) > 4000:
                     raise Refused("Keep the note to 4,000 characters.")
                 number = int(last["id"][2:]) + 1 if last else 1
-                m = dict(id=f"M-{number}", revision=1, started_at=stamp, until=args.until,
+                m = dict(id=f"M-{number}", revision=1, started_at=time.time(), until=args.until,
                          tickets=ids, scope=scope, max_concurrent=args.max_concurrent, note=args.note,
                          stopped_at=None, returned_at=None, summary=None)
                 records[:] = [old for old in records if not old["summary"]] + [m]
@@ -741,7 +786,7 @@ def away_command(root: str, path: Path, args: argparse.Namespace) -> dict:
                 if args.action == "stop":
                     if not active:
                         raise Refused("This mandate has ended.")
-                    m.update(stopped_at=stamp, revision=m["revision"] + 1)
+                    m.update(stopped_at=time.time(), revision=m["revision"] + 1)
                 elif args.action == "resume":
                     if active or m != last or m["returned_at"] is not None:
                         raise Refused("Only the latest ended mandate can be resumed.")
@@ -752,6 +797,9 @@ def away_command(root: str, path: Path, args: argparse.Namespace) -> dict:
                     fields = {k: getattr(args, k).strip() for k in ("verified", "integrated", "failed", "decisions")}
                     if not all(1 <= len(s) <= 4000 for s in fields.values()):
                         raise Refused("Use 1 to 4,000 characters in each summary field.")
+                    flags = error or away_flags(m, tickets)
+                    if flags:
+                        fields["flagged"] = flags
                     m.update(summary=fields, revision=m["revision"] + 1)
             if args.action in ("start", "stop"):
                 events = [e for e in events if e.get("root") != root or e.get("kind") not in AWAY_EVENTS]
@@ -793,6 +841,10 @@ def add_decision(tickets: list[dict], args: argparse.Namespace) -> dict:
          "recommended": args.recommend, "why": args.why, "linked_tickets": links, "wait": args.wait,
          "kind": args.kind, "status": "open", "revision": 1, "answer": None, "answer_text": None,
          "answered_at": None, "defer_until": None}
+    if args.decided_by_lead is not None:
+        stamp = now()
+        d.update(status="decided_by_lead", answer=args.decided_by_lead, created_at=stamp,
+                 answered_at=stamp, acknowledged_at=None)
     by_id[args.id].setdefault("decisions", []).append(d)
     check_decisions(tickets)
     return d
@@ -820,6 +872,19 @@ def resolve_decision(d: dict, args: argparse.Namespace) -> None:
                  answer_text=args.text if args.option else None)
 
 
+def revert_ticket(data: dict, d: dict) -> tuple[dict, dict]:
+    options = "\n".join(f"- {o['label']} — {o['cost']}" for o in d["options"])
+    detail = (f"Original tickets: {', '.join(d['linked_tickets'])}\n"
+              f"Chosen by lead: {d['answer']} — {d['why']}\nOptions:\n{options}")
+    request = argparse.Namespace(cmd="add", by="user", title=f"Revert {d['id']}: {d['question']}",
+                                 detail=detail, assignee="dev", status="todo", kind="change",
+                                 dev=None, comment=None, estimate_min=None, depends_on=None)
+    ticket, event = add_ticket(data, request)
+    ticket.update(reverts_decision=d["id"], linked_tickets=d["linked_tickets"])
+    d.update(status="reverted", reverted_at=ticket["created_at"], revert_ticket=ticket["id"])
+    return ticket, event
+
+
 def write_decision(meta: Folder, root: str, data: dict, args: argparse.Namespace, queue: Queue | None) -> int:
     tickets = data["tickets"]
     if args.action == "add":
@@ -829,10 +894,22 @@ def write_decision(meta: Folder, root: str, data: dict, args: argparse.Namespace
         if not d:
             log.error("unknown decision: %s", args.id)
             return 3
-        resolve_decision(d, args)
+        if args.action in ("ack", "revert"):
+            if (d["revision"] != args.revision or d["status"] != "decided_by_lead"
+                    or (args.action == "ack" and d.get("acknowledged_at"))):
+                raise Refused(f"{d['id']} changed or is no longer available for this action.")
+            d["revision"] += 1
+            if args.action == "ack":
+                d["acknowledged_at"] = now()
+        else:
+            resolve_decision(d, args)
     owner = next(t for t in tickets if t["id"] == d["linked_tickets"][0])
     owner["updated_at"] = now()
-    if queue and d["status"] in DECISION_EVENTS.values():
+    if args.action == "revert":
+        ticket, event = revert_ticket(data, d)
+        # Only the IDs are user input. Keep question text from the checkout out of terminal input.
+        save_user_request(meta, root, data, queue, dict(ticket, title=f"Revert {d['id']}"), event)
+    elif queue and d["status"] in DECISION_EVENTS.values():
         # Write the queue first under both locks. If ticket replacement fails, next rejects the orphan.
         with queue as q:
             events = [e for e in q.events() if (e.get("root"), e.get("id")) != (root, d["id"])]
@@ -1040,15 +1117,7 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     if args.cmd == "implement":
         approve_implementation(meta, root, data, ticket, args.confirm)
         changed, event, _ = update_ticket(ticket, args)
-        # A queue failure must leave the approval retryable. next takes the same locks in this order.
-        with queue as q:
-            previous = q.events()
-            enqueue(q, root, ticket, event, None)
-            try:
-                meta.write("tickets.json", dump(data))
-            except OSError:
-                q.save(previous)
-                raise
+        save_user_request(meta, root, data, queue, ticket, event)
         print(json.dumps(result(root, data, ticket, changed, event, queue)))
         return 0
     if args.cmd == "enqueue":
@@ -1189,7 +1258,8 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
     queued, selected = read_queue(args.queue, root) if args.queue else ([], set())
     done = sorted((t for t in data["tickets"] if t.get("status") in CLOSED and not t.get("notify_lead")
-                   and not any(d["status"] in ("open", "deferred") for d in t.get("decisions", []))),
+                   and not any(d["status"] in ("open", "deferred", *LEAD_DECISIONS)
+                               for d in t.get("decisions", []))),
                   key=lambda t: str(t.get("updated_at", "")), reverse=True)
     dropped = {t["id"] for t in done[args.done:]} - selected
     tickets = []
@@ -1388,7 +1458,7 @@ def parser() -> argparse.ArgumentParser:
     decide = sub.add_parser("decide", help="manage Board decisions")
     decide.add_argument("--root", type=Path, default=argparse.SUPPRESS)
     actions = decide.add_subparsers(dest="action", required=True)
-    for action in ("add", "list", "answer", "drop"):
+    for action in ("add", "list", "answer", "drop", "ack", "revert"):
         p = actions.add_parser(action)
         p.add_argument("--root", type=Path, default=argparse.SUPPRESS)
         p.add_argument("--json", action="store_true")
@@ -1402,11 +1472,12 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--why", required=True)
             p.add_argument("--link", metavar="T-2,T-3")
             p.add_argument("--wait", action="store_true", help="mark linked tickets as waiting")
+            p.add_argument("--decided-by-lead", metavar="LABEL", help="record the recommended choice without waiting")
             p.add_argument("--kind", choices=DECISION_KINDS, default="user_choice")
         else:
             p.add_argument("id", metavar="DECISION")
             p.add_argument("--revision", type=revision, required=True)
-            p.add_argument("--queue", type=Path, metavar="FILE")
+            p.add_argument("--queue", type=Path, metavar="FILE", required=action == "revert")
             if action == "answer":
                 p.add_argument("--option", metavar="LABEL")
                 p.add_argument("--text")

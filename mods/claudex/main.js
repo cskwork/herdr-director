@@ -76,7 +76,7 @@ const FILES_NAME = "Claudex files";         // the Files column pane (recognised
 const isFiles = (p) => p?.mod === MOD && p?.name === FILES_NAME;
 const BOARD_TITLE = "Claudex Board";
 const decisionCount = tickets => tickets?.error ? 0
-  : (tickets?.items || []).reduce((n, t) => n + (t.decisions?.filter(d => d.status === "open").length || 0), 0);
+  : TicketsPart.decisionCount((tickets?.items || []).flatMap(t => t.decisions || []));
 const openCount = tickets => tickets?.error ? "!" : tickets?.open?.length ?? "…";
 // tab.new can publish the tab before the Board copy has named its pane. Never take it for a launcher or bar.
 const isBoard = (p, tab) => p?.mod === MOD && (p.name === BOARD_TITLE || p.name === "Claudex board"
@@ -115,7 +115,10 @@ const INTEGRATIONS = [
   { value: "ask", label: "Ask", tip: "The lead merges a dev's work only on your go." },
   { value: "merge", label: "Merge", tip: "The lead merges reviewed work whose checks pass on its own. It never pushes." },
   { value: "push", label: "Merge + push", tip: "The lead also pushes the branch after merging." },
+  { value: "auto", label: "Full auto", tip: "Merge + push, plus the lead makes product choices and records them on the Board." },
 ];
+const AUTO_NEVER = "Never automatic · Secrets or credentials, spending or oversized runs, data outside the repo, force pushes, rebasing pushed commits, remote branch deletion or outward actions.";
+const AUTO_FLAGGED = "Automatic but flagged · Repo file deletions, CI workflows, dependency manifests, lockfiles and new dependencies.";
 const FULL_ENGINES = [...LEAD_ENGINES, "agy"];       // full dev support (agy: Antigravity CLI, one account)
 const ENGINE_ALIASES = { antigravity: "agy" };       // Herdr's catalog key → Claudex's engine key
 // Herdr catalog agents another engine replaces (Gemini CLI → Antigravity): hidden unless config.json's engines names them.
@@ -2498,7 +2501,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(div().font_semibold().child(`Return summary · ${m.id} · ${m.stopped_at ? "Stopped" : "Expired"} ${commitDate((m.stopped_at || m.until) * 1000)}`));
     if (!m.summary) card.child(div().text_color(t.dim).child("Waiting for the lead to report verified results."));
     else for (const [key, title] of [["verified", "Done and verified"], ["integrated", "Merged / pushed"],
-      ["failed", "Failed or unfinished"], ["decisions", "Open decisions"]]) {
+      ["failed", "Failed or unfinished"], ["decisions", "Open decisions"], ["flagged", "Flagged for review"]]) {
+      if (!m.summary[key]) continue;
       card.child(v_flex().gap(2).child(div().text_size(11.5).text_color(t.dim).child(title))
         .child(div().child(m.summary[key])));
     }
@@ -2527,7 +2531,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const { lead, dev } = this.roles(), integration = INTEGRATIONS.find(i => i.value === lead.integration) || INTEGRATIONS[0];
     const policy = v_flex().gap(5).p(12).rounded(8).bg(t.chrome)
       .child(div().font_semibold().child(`Integration · ${integration.label}`))
-      .child(hint(integration.tip + " Sensitive changes wait on the Board under To decide."))
+      .child(hint(integration.tip + (integration.value === "auto" ? "" : " Sensitive changes wait on the Board under To decide.")))
+      .when(integration.value === "auto", el => el.child(hint(AUTO_NEVER)).child(hint(AUTO_FLAGGED)))
       .when(lead.watch === false, el => el.child(div().text_color(t.ansi3)
         .child("Wake on events is off. Only the return reminder will wake the lead automatically.")));
     if (active) {
@@ -2996,7 +3001,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const state = this.reviewState();
     const count = state?.files ? decisionCount(state.files.tickets) : state?.decisions;
     if (!count) return null;
-    return this.btn(t, "claudex-decisions", `To decide · ${count}`, "Open decisions on the Board",
+    return this.btn(t, "claudex-decisions", `To decide · ${count}`, "Open questions and unreviewed lead decisions on the Board",
       () => this.openBoard(true)).text_color(t.ansi3).border_color(t.ansi3);
   }
 
@@ -3894,9 +3899,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         lead.engine === e, () => this.chooseEngine(lead, e))))), "lead", lead, lead.engine)
       .child(line("Integration", INTEGRATIONS.map(({ value, label, tip }) =>
         choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip)
-          .when(value === "push", el => el.text_color(t.ansi3).opacity(lead.integration === value ? 1 : 0.75)))))
+          .when(value === "push" || value === "auto", el => el.text_color(t.ansi3).opacity(lead.integration === value ? 1 : 0.75)))))
       .child(note(INTEGRATIONS.find(i => i.value === lead.integration).tip))
-      .child(note("The lead still asks for deletions, migrations, CI, dependencies, secrets and anything it doubts."))
+      .when(lead.integration === "auto", el => el.child(note(AUTO_NEVER).text_color(t.foreground)).child(note(AUTO_FLAGGED).text_color(t.foreground)))
+      .when(lead.integration !== "auto", el => el.child(note("The lead still asks for deletions, migrations, CI, dependencies, secrets and anything it doubts.")))
       .child(this.devCheckbox(t, "s-lead-watch", "Wake on events", lead.watch !== false,
         value => { lead.watch = value; }))
       .child(note("When idle, the lead checks dev updates and ready tickets even if this tab is hidden. Each wake uses your plan."))

@@ -101,7 +101,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      first session". **▾** in its header hides it to a small **Usage ▴** chip, which brings it back; the choice
      is remembered per project. The card steps aside while a ticket is edited in the panel.
 
-The separate **Claudex Board** tab shows **Claudex Board**, the open count, a **Board | List** switch,
+The separate **Claudex Board** tab shows **Claudex Board**, the open count, a **Board | List | To decide** switch,
 **Filters · N**, **+ New** and **Show done**. Each project remembers its last view.
 The **Default | Auto** switch at the right end, captioned **Board layout**, starts on **Auto**.
 **Auto** shares the space left by the drawer evenly between the visible columns, with no minimum
@@ -117,6 +117,16 @@ The narrow stacked layout does not change.
   the columns. The list starts at the left and uses up to 1060 px. Rows show the ID, title, owner,
   estimate, time spent, progress, comment count and pending dependencies. Below 700 px the details
   wrap under the title.
+- **To decide** counts open questions and unreviewed lead choices separately, including on closed
+  tickets. The bar uses the same counts and opens this view. Under **Decided by lead**, each card
+  shows the question, linked tickets, chosen option, reason and read-only options with costs.
+  **OK** acknowledges in one click. **Revert** offers **Confirm revert** and **Cancel**.
+  Confirmation creates a linked Dev ticket in `todo` and notifies the lead. **Show all** includes
+  acknowledged choices that can still be reverted and reverted choices with their follow-up IDs.
+
+A lead comment starting with `Flagged:` adds a **Flagged** pill in `ansi3` on both Board cards and
+List rows. Hover to read the flags. During **I'm away**, new flags on selected tickets appear under
+**Flagged for review** in the return summary.
 
 Empty sections start collapsed. **Filters · N** expands the status, owner, **Only NOW**, **Hide paused**
 and **Hide waiting** choices. The count tracks changes from the default filters. Filtering hides empty
@@ -140,9 +150,12 @@ The lead can use Claude Code or Codex (not Antigravity). Opening Settings refres
 
 In **Lead**, **Integration** sits below Account. **Ask** (default) waits for your go before merging a dev's
 work. **Merge** lets the lead merge reviewed work locally when checks pass. **Merge + push** (dim `ansi3`)
-also pushes the branch after merging. Hover for each choice's description. The selected description appears
-below the choices, followed by "The lead still asks for deletions, migrations, CI, dependencies, secrets and
-anything it doubts." **Save** records `ask`, `merge` or `push` in `state.json` under
+also pushes the branch after merging. **Full auto** adds recorded product choices. Hover for each
+description. The selected description appears below the choices. At Full auto the hint and the
+**I'm away** dialog name both lists. **Never automatic** covers credentials, spending, data outside
+the repo, Git history and outward actions. **Automatic but flagged** covers repo file deletions, CI
+workflows, dependency manifests, lockfiles and new dependencies. Other levels keep the reminder
+about sensitive changes. **Save** records `ask`, `merge`, `push` or `auto` in `state.json` under
 `projects[<root>].lead.integration`. Missing or invalid values mean **Ask**. The lead reads the choice before
 each integration without restarting. **⇄ Swap** keeps it with the lead.
 

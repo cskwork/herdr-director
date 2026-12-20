@@ -17,7 +17,7 @@ is the source of truth for settings, commands and labels.
     claudex-dev inbox (<slug> | --mine) [--read N | --done N] [--json]
     claudex-dev stop  <name> [--log LOG]
     claudex-dev engines [--json]            (known dev engines and project permissions)
-    claudex-dev integration [--json]        (lead integration level: ask, merge or push)
+    claudex-dev integration [--json]        (lead integration level: ask, merge, push or auto)
     claudex-dev ls    [--all]               (devs of the current repository; --all: every project)
     claudex-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
 
@@ -228,7 +228,7 @@ def integration(root: str) -> tuple[str, str]:
     if not isinstance(lead, dict) or "integration" not in lead:
         return "ask", "default"
     level = lead["integration"]
-    return (level if level in ("merge", "push") else "ask"), "project"
+    return (level if level in ("merge", "push", "auto") else "ask"), "project"
 
 
 def project_root(cwd: str) -> str:
@@ -2112,7 +2112,7 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--root", help=argparse.SUPPRESS)
         p.add_argument("--data", type=Path, help=argparse.SUPPRESS)
     sub.add_parser("engines").add_argument("--json", action="store_true", help="print the engine array as JSON")
-    sub.add_parser("integration", description="Print the lead's integration level (ask, merge or push).").add_argument(
+    sub.add_parser("integration", description="Print the lead's integration level (ask, merge, push or auto).").add_argument(
         "--json", action="store_true", help="include the source (project, config or default) as JSON")
     sub.add_parser("ls").add_argument("--all", action="store_true", help="devs of every project")
     sub.add_parser("name").add_argument("name")

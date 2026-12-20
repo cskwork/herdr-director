@@ -2052,7 +2052,7 @@ test("Board and List show slot waits only for ready dev tickets, until exit or a
 });
 
 test("Settings shows Ask for missing or invalid lead integration", async () => {
-  for (const integration of [undefined, "auto", ["push"], null]) {
+  for (const integration of [undefined, "AUTO", ["auto"], null]) {
     const h = host();
     h.files[state] = JSON.stringify({ projects: { "/project": { lead: { integration } } } });
     const popup = h.init({ ...space, part: "settings" });
@@ -2071,12 +2071,18 @@ test("Save changes only this project's integration and keeps the lead running", 
   h.files[state] = JSON.stringify({ projects });
   const { view } = await h.main();
   view.restartLead = () => assert.fail("Save restarted the lead");
-  for (const integration of ["merge", "push", "ask"]) {
+  for (const integration of ["merge", "push", "auto", "ask"]) {
     const popup = h.init({ ...space, part: "settings" });
     await h.drain();
     popup.renderSettings({ accent: "blue" });
     assert.equal(h.controls[`s-lead-integration-${lead.integration ?? "ask"}`].border_color, "blue");
     h.clicks[`s-lead-integration-${integration}`]({}, h.cx);
+    if (integration === "auto") {
+      popup.renderSettings({ accent: "blue" });
+      assert.ok(h.labels.includes("Full auto"));
+      assert.ok(h.labels.some(x => x.startsWith("Never automatic") && x.includes("credentials")));
+      assert.ok(h.labels.some(x => x.startsWith("Automatic but flagged") && x.includes("lockfiles")));
+    }
     h.now++;
     h.clicks["s-save"]({}, h.cx);
     await h.drain();
@@ -2662,7 +2668,7 @@ test("away bar expires locally, Stop names the revision and the summary links in
     if (args[3] !== "away") return;
     actions.push([...args].slice(4));
     if (args[4] === "stop") Object.assign(m, { stopped_at: 20, revision: 2,
-      summary: { verified: "Tests passed", integrated: "None", failed: "None", decisions: "D-4 pending" } });
+      summary: { verified: "Tests passed", integrated: "None", failed: "None", decisions: "D-4 pending", flagged: "T-1 · Deleted old.js" } });
     return { code: 0, stdout: JSON.stringify({ ready: [], mandates: [m] }) };
   };
   const dialog = h.init(h.overlay.props);
@@ -2673,6 +2679,7 @@ test("away bar expires locally, Stop names the revision and the summary links in
   assert.deepEqual(actions[1], ["stop", "M-1", "--revision", "1", "--root", "/project"]);
   dialog.render();
   assert.ok(h.labels.includes("Tests passed") && h.labels.includes("D-4"));
+  assert.ok(h.labels.includes("Flagged for review") && h.labels.includes("T-1 · Deleted old.js"));
   h.now = 100000;
   view.renderBar({}, h.cx);
   assert.ok(h.labels.includes("Return summary"));
@@ -2708,4 +2715,19 @@ test("a hidden tab delivers an away start to the idle project lead, then leaves 
   await tick(8);
   assert.equal(view.awayPending, false);
   assert.equal(h.keys.length, 1);
+});
+
+test("I'm away shows Full auto and both guardrails", async () => {
+  const h = host();
+  h.files[state] = JSON.stringify({ projects: { "/project": { lead: { integration: "auto" } } } });
+  const { view } = await h.main();
+  view.renderBar({}, h.cx);
+  h.clicks["claudex-away"]({}, h.cx);
+  h.exec = (_, args) => args[3] === "away" ? { code: 0, stdout: JSON.stringify({ ready: [], mandates: [] }) } : undefined;
+  const dialog = h.init(h.overlay.props);
+  await h.drain();
+  dialog.render();
+  assert.ok(h.labels.includes("Integration · Full auto"));
+  assert.ok(h.labels.some(x => x.startsWith("Never automatic")));
+  assert.ok(h.labels.some(x => x.startsWith("Automatic but flagged")));
 });

@@ -137,3 +137,33 @@ def test_private_project_isolation_and_concurrent_start(project):
     away("stop", "M-1", "--revision", "1")
     assert run("ticket", "next", "--queue", queue)["kind"] == "back"
     assert away("show", cwd=other)["mandates"][0]["status"] == "active"
+
+
+def test_return_card_collects_only_new_lead_flags_in_scope(project):
+    root, queue, run, ticket, away, start, scan = project
+    ticket("add", "Outside")
+    ticket("comment", "T-1", "Flagged: Earlier change")
+    start()
+    ticket("comment", "T-2", "Flagged: Outside")
+    ticket("comment", "T-1", "Flagged: Other author", "--by", "user")
+    ticket("comment", "T-1", "Regular comment")
+    ticket("comment", "T-1", "Flagged: Removed old.js")
+    ticket("comment", "T-1", "Flagged: Updated CI")
+    ticket("done", "T-1")
+    away("stop", "M-1", "--revision", "1")
+    ticket("comment", "T-1", "Flagged: After Stop")
+    away("summary", "M-1", "--revision", "2", "--verified", "T-1 passed", "--integrated", "None",
+         "--failed", "None", "--decisions", "None")
+    assert away("show")["mandates"][0]["summary"]["flagged"] == "T-1 · Removed old.js\nT-1 · Updated CI"
+
+
+def test_revert_creates_a_user_request_outside_the_mandate(project):
+    root, queue, run, ticket, away, start, scan = project
+    start()
+    ticket("decide", "add", "T-1", "Format?", "--option", "CSV", "Plain", "--recommend", "CSV",
+           "--why", "Supported", "--decided-by-lead", "CSV")
+    ticket("decide", "revert", "D-1", "--revision", "1", "--queue", queue)
+    m, = away("show")["mandates"]
+    assert m["status"] == "active" and m["tickets"] == ["T-1"] and not m["changed"]
+    assert run("ticket", "ack", "M-1", "--kind", "away", "--revision", "1", "--queue", queue)["acked"]
+    assert run("ticket", "next", "--queue", queue)["id"] == "T-2"

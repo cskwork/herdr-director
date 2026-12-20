@@ -1398,3 +1398,65 @@ def test_implement_queue_failure_leaves_review_retryable(tmp_path):
     queue.parent.write_text("unavailable")
     ticket(tmp_path, "implement", "T-1", "--queue", str(queue), "--confirm", token, exit_code=1)
     assert (tmp_path / FILE).read_bytes() == before
+
+
+def test_lead_decision_ack_revert_and_private_followup(tmp_path):
+    queue = ("--queue", str(tmp_path / "events"))
+    for title in ("Export", "Email"):
+        ticket(tmp_path, "add", title)
+    ask(tmp_path, "--wait")
+    d = json.loads(ask(tmp_path, "--decided-by-lead", "CSV", "--link", "T-2", "--json"))
+    assert d["status"] == "decided_by_lead" and d["answer"] == "CSV" and not d["wait"]
+    assert d["why"] == "Ready" and d["created_at"] == d["answered_at"] and re.fullmatch(STAMP, d["created_at"])
+    assert not d["acknowledged_at"] and d["linked_tickets"] == ["T-1", "T-2"]
+    assert "D-2" not in ticket(tmp_path, "decide", "list")
+    assert "decided_by_lead CSV" in ticket(tmp_path, "show", "T-2")
+    assert [t["waiting_on"] for t in json.loads(ticket(tmp_path, "list", "--json"))] == [["D-1"], []]
+    ticket(tmp_path, "decide", "drop", "D-1", "--revision", "1")
+    ticket(tmp_path, "done", "T-1")
+    assert json.loads(ticket(tmp_path, "board", "--done", "0"))["tickets"][0]["decisions"][1] == d
+    ack = ("decide", "ack", "D-2", "--revision")
+    reviewed = json.loads(ticket(tmp_path, *ack, "1", "--json", *queue))
+    assert reviewed["revision"] == 2 and re.fullmatch(STAMP, reviewed["acknowledged_at"])
+    assert json.loads(ticket(tmp_path, "next", *queue)) is None
+    ticket(tmp_path, *ack, "2", exit_code=4)
+    revert = ("decide", "revert", "D-2", "--revision")
+    before = (tmp_path / FILE).read_bytes()
+    ticket(tmp_path, *revert, "1", *queue, exit_code=4)
+    ticket(tmp_path, *revert, "2", "--queue", str(tmp_path / FILE / "bad-path"), exit_code=1)
+    assert (tmp_path / FILE).read_bytes() == before
+    result = json.loads(ticket(tmp_path, *revert, "2", *queue, "--json"))
+    assert result["revision"] == 3 and result["status"] == "reverted" and result["revert_ticket"] == "T-3"
+    assert re.fullmatch(STAMP, result["reverted_at"]) and result["answer"] == "CSV"
+    ticket(tmp_path, *revert, "3", *queue, exit_code=4)
+    original, related, follow = json.loads(ticket(tmp_path, "list", "--all", "--json"))
+    assert original["status"] == "done" and related["status"] == "todo"
+    assert follow["title"] == "Revert D-2: Export format?" and follow["status"] == "todo"
+    assert follow["reverts_decision"] == "D-2" and follow["linked_tickets"] == d["linked_tickets"]
+    assert not follow["waiting_on"] and follow["created_by"] == "user" and follow["assignee"] == "dev"
+    assert all(text in follow["detail"] for text in ["T-1, T-2", "Chosen by lead: CSV", "Ready", "XLSX", "Two days"])
+    event = json.loads(ticket(tmp_path, "next", *queue))
+    assert (event["kind"], event["id"], event["title"]) == ("new", "T-3", "Revert D-2")
+    assert json.loads(ticket(tmp_path, "ack", "T-3", "--kind", "new", "--revision", "1", *queue))["acked"]
+    assert json.loads(ticket(tmp_path, "next", *queue)) is None
+
+
+def test_lead_decision_validation_and_concurrent_revert(tmp_path):
+    ticket(tmp_path, "add", "Export")
+    ask(tmp_path, "--wait")
+    queue = ("--queue", str(tmp_path / "events"))
+    before = (tmp_path / FILE).read_bytes()
+    for extra in [("--wait",), ("--kind", "external_wait"), ("--recommend", "XLSX")]:
+        ticket(tmp_path, "decide", "add", "T-1", "Format?", "--option", "CSV", "Plain",
+               "--option", "XLSX", "Slow", "--recommend", "CSV", "--why", "Ready",
+               "--decided-by-lead", "CSV", *extra, exit_code=1)
+    ticket(tmp_path, "decide", "revert", "D-1", "--revision", "1", *queue, exit_code=4)
+    assert (tmp_path / FILE).read_bytes() == before
+    ask(tmp_path, "--decided-by-lead", "CSV")
+    ticket(tmp_path, "decide", "answer", "D-2", "--revision", "1", "--option", "XLSX", exit_code=4)
+    ticket(tmp_path, "decide", "drop", "D-2", "--revision", "1", exit_code=4)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(subprocess.run, [CLI, "decide", "revert", "D-2", "--revision", "1", *queue],
+                            cwd=tmp_path, capture_output=True) for _ in range(2)]
+        assert sorted(job.result().returncode for job in jobs) == [0, 4]
+    assert len(json.loads(ticket(tmp_path, "list", "--json"))) == 2

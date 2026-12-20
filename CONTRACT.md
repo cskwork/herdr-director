@@ -113,7 +113,12 @@ fields into the current project and reports conflicting edits. A final expected-
   effort and mode even when the engines match. Dev permissions stay with the dev role.
 - `lead.integration` controls how the lead integrates reviewed work. `ask` waits for the user's go,
   `merge` permits a guarded merge into the task's base branch without pushing, and `push` also permits
-  pushing that branch after checks pass. It is per project only (no `config.json` default), so the CLI
+  pushing that branch after checks pass. `auto` (**Full auto**) adds recorded lead recommendations
+  for product choices to `push`. The playbook still requires a waiting decision for credentials,
+  money, data outside the repo, rewriting pushed history or deleting remote branches, and
+  outward/public actions. Repo file deletions, CI workflows, dependency manifests and lockfiles,
+  and new dependencies proceed with a flag. Review, conflict and combined test guards still apply.
+  Integration is per project only (no `config.json` default), so the CLI
   always matches what Settings shows. Missing, invalid or unreadable means `ask`.
 - Optional `dev.engines` lists the allowed dev keys. The default (`dev.engine` > `roles.dev` > `codex`)
   is always allowed, even with an empty list. With a list, only the default and listed known keys
@@ -360,7 +365,7 @@ The mod looks for each lead prompt and `LEAD.md` under `mods/claudex/lead` first
 ## CLI help
 
 `claudex-dev integration [--json]` reads the main checkout's current level on each call, including from
-a linked worktree. It prints `ask`, `merge` or `push` and exits 0. With `--json` it prints
+a linked worktree. It prints `ask`, `merge`, `push` or `auto` and exits 0. With `--json` it prints
 `{"integration": "merge", "source": "project"}`. Source is `project` when the project sets the key (even
 to an invalid value), otherwise `default`.
 
@@ -680,8 +685,23 @@ a decision. Its revision starts at 1 and increases on every change.
 - `decide add T-2 "Which export format?" --option CSV "No formatting" --option XLSX "One extra day"
   --recommend CSV --why "Works with the current importer" [--link T-3,T-4] [--wait]
   [--kind user_choice|external_wait]` prints the ID. Labels are unique. Supply at least one option.
-  `decide list` shows open decisions, `--all` includes deferred, answered and dropped. All decision
+  `decide list` shows open decisions, `--all` includes all statuses. All decision
   commands accept `--json`. A write returns the decision, a list returns an array.
+- `decide add … --decided-by-lead LABEL` records a resolved `user_choice` before acting.
+  LABEL must equal the recommended option. Reject `--wait` and external waits. Store
+  `status: "decided_by_lead"`, `wait: false`, the chosen label in `answer`, the reason in `why`,
+  equal UTC `created_at` and `answered_at`, and null `acknowledged_at`. No notification or wait.
+  Board reads keep lead decisions available even on closed tickets. **Decided by lead** shows
+  unreviewed choices by default. **Show all** includes acknowledged and reverted choices.
+- **OK** runs `decide ack D-1 --revision N` to stamp `acknowledged_at` in UTC without notifying.
+  **Revert** requires confirmation and runs `decide revert D-1 --revision N --queue FILE`.
+  Both require a current `decided_by_lead` revision under lock (exit 4 on stale or repeat).
+  Even after OK, Revert marks the choice `reverted`, stamps UTC `reverted_at` and sets
+  `revert_ticket` to a new user-created Dev change in `todo` titled `Revert D-1: <question>`.
+  Its `reverts_decision` and `linked_tickets` record the original IDs without adding dependencies.
+  Detail includes those IDs, the choice, reason and all options with costs. Save both changes
+  together and queue the follow-up as a normal user `new` event. Its queued title is just
+  `Revert D-1` to keep project-supplied question text out of terminal input. Never undo code directly.
 - While open or deferred, `--wait` appends the ID to each linked ticket's computed `waiting_on`.
   Answer or drop removes just that wait. Keep statuses, pauses, manual blocks and dependencies intact.
   Closing a linked ticket returns a warning with unresolved IDs. Board reads always include their owners,
@@ -837,6 +857,11 @@ pending summaries when starting again. Example entry (times are Unix seconds)
   (`away resume M-3`) or a new mandate. Resume grants no new work.
 - `summary M-3 --revision N --verified TEXT --integrated TEXT --failed TEXT --decisions TEXT`
   records those four fields once after the end. Use ticket and decision IDs for Board links.
+  A lead comment beginning with `Flagged:` marks the card in Board and List. At summary time
+  collect new such comments on selected tickets during the mandate into optional `summary.flagged`
+  with ticket IDs. Preserve fractional seconds in flagged comments' UTC `at` and the mandate's
+  Unix `started_at` and `stopped_at` to distinguish flags just before and after the mandate.
+  Flags are informational and grant no authority.
   Stop and summary each increment the revision. Resume stamps `returned_at` independently
   so it cannot invalidate a pending summary. Keep the latest card until the next start.
 

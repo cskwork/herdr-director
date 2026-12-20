@@ -1305,3 +1305,60 @@ test("CI targets save atomically with edits and GitHub failures stay linked in r
   await h.open("panel");
   assert.ok(h.labels.includes("CI failed"));
 });
+
+test("lead choices have read-only options, one-click OK and a revision-bound Revert confirmation", async () => {
+  const h = host();
+  const choice = { ...decision, status: "decided_by_lead", answer: "CSV", answered_at: today, wait: false };
+  h.items = [ticket(4, "done", { decisions: [choice] })];
+  await h.open("board");
+  await h.click("view-decisions");
+  assert.ok(h.labels.includes("To decide · 0 · 1 by lead"));
+  assert.ok(h.labels.includes("Decided by lead") && h.labels.includes("Chosen · CSV — Already supported"));
+  assert.ok(h.labels.includes("XLSX") && !h.clicks.has("cxt-D-1-option-1"));
+  await h.click("D-1-revert");
+  assert.ok(h.labels.includes("Confirm revert"));
+  await h.click("decision-cancel");
+  assert.equal(h.commands.filter(c => c[2] === "decide").length, 0);
+  h.items[0].decisions = [{ ...choice, acknowledged_at: today, revision: 4 }];
+  await h.click("D-1-ack");
+  assert.equal(h.commands.at(-2)[3], "ack");
+  assert.ok(!h.labels.includes(decision.question));
+  await h.click("all-decisions");
+  assert.ok(h.labels.includes("Acknowledged") && !h.clicks.has("cxt-D-1-ack"));
+  await h.click("D-1-revert");
+  h.items[0].decisions = [{ ...choice, status: "reverted", revision: 5, revert_ticket: "T-5" }];
+  await h.click("D-1-confirm");
+  assert.deepEqual(h.commands.at(-2).slice(2), ["decide", "revert", "--root", "/repo", "--json",
+    "D-1", "--revision", "4", "--queue", "/app/data/claudex/ticket-queue.json"]);
+  assert.ok(h.labels.includes("Reverted · Follow-up T-5") && !h.clicks.has("cxt-D-1-revert"));
+});
+
+test("Board and List keep the lead flag visible after other comments", async () => {
+  const h = host();
+  const flag = { by: "lead", text: "Flagged: Deleted old.js", at: today };
+  const comment = { ...flag, by: "user" };
+  h.items = [ticket(1, "review", { comments: [flag, comment] }), ticket(2, "todo", { comments: [comment] })];
+  await h.open("board");
+  for (const view of ["board", "list"]) {
+    await h.click("view-" + view);
+    assert.equal(h.labels.filter(x => x === "Flagged").length, 1);
+    assert.ok(h.tips.includes(flag.text));
+  }
+});
+
+test("a refreshed decision cannot silently retarget an open Revert confirmation", async () => {
+  const h = host();
+  const choice = { ...decision, status: "decided_by_lead", answer: "CSV", answered_at: today, wait: false };
+  h.items = [ticket(4, "review", { decisions: [choice] })];
+  await h.open("board");
+  await h.click("view-decisions");
+  await h.click("all-decisions");
+  await h.click("D-1-revert");
+  h.items[0].decisions = [{ ...choice, acknowledged_at: today, revision: 4 }];
+  h.part.refresh(h.cx);
+  await h.render();
+  assert.ok(h.labels.includes("This decision has changed.") && !h.labels.includes("Confirm revert"));
+  await h.click("decision-cancel");
+  assert.ok(h.labels.includes("Revert"));
+  assert.equal(h.commands.filter(c => c[2] === "decide").length, 0);
+});

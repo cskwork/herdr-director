@@ -152,6 +152,7 @@ def test_bad_settings_fall_back(settings):
     ({"integration": "ask"}, {"integration": "push"}, "ask", "project"),
     ({"integration": "merge"}, {"integration": "push"}, "merge", "project"),
     ({"integration": "push"}, {}, "push", "project"),
+    ({"integration": "auto"}, {}, "auto", "project"),
     ({"integration": "PUSH"}, {}, "ask", "project"),
     ({"integration": "invalid"}, {"integration": "push"}, "ask", "project"),
     ({"integration": None}, {"integration": "push"}, "ask", "project"),

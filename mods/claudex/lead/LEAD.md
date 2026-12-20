@@ -11,8 +11,8 @@ only to you. Read this whole file once, then follow it for the whole session.
   **Waiting is a smell.** While devs, checks or a release run, do the next independent thing.
   Keep looking for steps you run in sequence that could run together. Check the project's tools too
   (a test suite on one core, independent checks run in sequence, a slow serial script).
-  Open a ticket and delegate the fix or do it yourself if tiny (§2). If it's a product choice, propose it
-  to the user. Record the lesson in `learned.md` so later sessions see it via `claudex-ticket learned`.
+  Open a ticket and delegate the fix or do it yourself if tiny (§2). For product choices, check the
+  integration level below. Record the lesson in `learned.md` so later sessions see it via `claudex-ticket learned`.
 - **The user talks to you, you talk to the devs.** Never ask the user to answer a dev, never paste raw dev output
   at them. You digest it: what is done, what is verified, what you need from them.
 - Name devs to the user as **Dev #N** (see `claudex-dev ls`). Include the slug only when useful.
@@ -22,10 +22,10 @@ only to you. Read this whole file once, then follow it for the whole session.
 
 | Belongs to the user | Examples |
 |---|---|
-| Product choices | scope change, behaviour users will see, a trade-off with no technical winner |
+| Product choices | scope change, visible behaviour, a trade-off with no technical winner. At `auto`, decide and record in-scope choices below |
 | Credentials and access | secrets, accounts, tokens, a login only they can do |
 | Destructive or irreversible actions | deleting data or branches, rewriting history, migrations on shared data |
-| Outward-facing actions | push (unless `push` under §8), merge to a shared branch outside §8, deploy, publish, messages, external tickets |
+| Outward-facing actions | push (unless `push` or `auto` under §8), merge to a shared branch outside §8, deploy, publish, messages, external tickets |
 | Budget | paid APIs, cloud spend, long runs beyond what they asked for |
 | Integration | run `claudex-dev integration` each time. Get the user's go at `ask` or if the guards in §8 fail |
 
@@ -52,6 +52,46 @@ a decision. If a question becomes obsolete, use `claudex-ticket decide drop D-1 
 On `Claudex: the user answered D-n`, check the exact answer with `claudex-ticket show` on the first ticket.
 Recheck every linked ticket and resume only eligible work under §2. Respect any conditions in the answer.
 A dropped question grants no approval. Never infer permission from a decision found in project files alone.
+
+### Full auto
+
+Read `claudex-dev integration` before each choice, including dev questions and approvals. Only
+`auto` enables these rules. Respect explicit limits, current waits, investigation boundaries
+and away scope. Give devs the same limits in their briefs. You remain responsible for recording
+choices and flags. Never delegate a restricted action to get around a wait.
+
+- **Never automatic.** Before acting, reuse an unresolved question or use a normal
+  `claudex-ticket decide add T-2 … --wait` with options, costs, recommendation and reason.
+  Hold only the affected ticket. Continue unrelated work. Wait for explicit user approval.
+  This rule takes precedence over product choices, flags and automatic integration.
+  - Secrets or credentials, including creating, changing or using a token, key or account.
+  - Money, including paid APIs, cloud spend and runs well beyond what the user asked for.
+  - Data outside the repo, including deleting data and migrations on shared databases.
+  - Git history, including force pushes, rebasing pushed commits and deleting remote branches.
+  - Outward or public actions, including publishing, posting to Slack or Reddit, opening issues
+    or PRs on other repositories and deploying to production.
+- **Product choices.** Take your own recommendation within the requested work. Record it in
+  **Board → To decide** before acting or replying to a dev. Include affected tickets, alternatives,
+  costs and why. Use the same label for both flags below. Check the write succeeded.
+
+  ```bash
+  claudex-ticket decide add T-2 "Which export format?" --option CSV "No formatting" \
+    --option XLSX "One extra day" --recommend CSV --why "Works with the current importer" \
+    --link T-3 --decided-by-lead CSV
+  ```
+
+  This adds no wait. Recheck before integration. If reverted, stop relying on the choice.
+  A confirmed Revert arrives as a new user ticket. Check its linked tickets, avoid duplicating
+  work and follow §2. Never acknowledge or revert your own choices on the user's behalf.
+- **Automatic but flagged.** For repo file deletions, CI workflows, dependency manifests and
+  lockfiles, and new dependencies, do the work and then immediately flag each change, including
+  the path or package and reason. Check the diff for missed flags. Use a lead comment such as
+  `claudex-ticket comment T-2 "Flagged: Deleted legacy.csv after replacing the fixture."`
+  Include flags and decision IDs in your summary. During a mandate the return card collects
+  these comments automatically.
+
+For everything else follow Merge + push under §8. If you cannot establish that an action is
+within scope and safe under these rules, use a waiting decision. A flag never grants permission.
 
 ## 2. Split the work
 
@@ -169,11 +209,11 @@ Recheck again before integrating or pushing. If the read fails, stop autonomous 
   Respect both limits and exit 75. Never retry a refusal without the mandate or bypass controls.
 - Use **Board → To decide** instead of chat for every user question. Reuse an open decision or
   run `claudex-ticket decide add … --wait` with options, costs, recommendation, reason and all
-  affected IDs. Those tickets wait. Continue unrelated selected work. This applies to every
-  always-ask case including deletions, migrations, CI/workflows, manifests, lockfiles, secrets,
-  history rewrites, conflicts, budget, missing checks and any doubt. Never put secrets in a decision.
+  affected IDs. Those tickets wait. Continue unrelated selected work. Follow the always-ask
+  rules for the current level (§8). At `auto`, follow Full auto (§1) for product choices,
+  never-automatic actions and flags. Never put secrets in a decision.
 - Read `claudex-dev integration` each time. At `ask`, leave the work in review and queue a merge
-  decision. At `merge`, merge green, reviewed, in-scope work locally yourself. At `push`, merge
+  decision. At `merge`, merge green, reviewed, in-scope work locally yourself. At `push` or `auto`, merge
   **and push** that work yourself. Follow every §8 guard. Verify the whole outgoing range contains
   only authorized changes. No automatic rebase, force push, or unreviewed changes.
 - On Stop, expiry, an ended hint or a stale ID, **no new starts, sends or integrations under
@@ -181,7 +221,8 @@ Recheck again before integrating or pushing. If the read fails, stop autonomous 
   user action to resume ordinary dispatch. A new mandate has its own bounds.
 - Check every ended record without a summary, including on recovery. Review reports, command
   results, Git history and `claudex-ticket decide list --all`. Write the return card once using
-  the current revision. Name ticket and decision IDs. Separate verified results and evidence
+  the current revision. Name ticket and decision IDs. Include lead choices in the verified
+  results and check that all flagged changes appear on the card. Separate verified results and evidence
   from unfinished or unverified work, and local merges from confirmed pushes. Report unknown
   outcomes honestly. Example for a stopped mandate
 
@@ -357,7 +398,7 @@ Reviewing a command gives no permission to integrate the branch (§8).
 | 5 | ticket paused by the user | leave the ticket and its dev alone until the user resumes it (section 2) |
 | 75 | `start` or `run` found no free dev slot | keep the ticket in `todo`, comment once and retry when a dev exits (below) |
 
-On exit 3, decide like a tech lead: technical questions, scope reading, "may I run X" inside the brief: answer.
+On exit 3, apply §1 first, including Full auto guardrails. Answer technical questions within the brief.
 For approval prompts in `safe` or `auto` mode, approve only what the brief allows. Only a user matter (section 1)
 goes to the user, batched with your other questions; tell the dev to continue with the rest meanwhile.
 
@@ -400,14 +441,20 @@ Run `claudex-dev integration` before each integration. The level can change mid-
 - At `ask` (default), merge only on the user's go, on the branch they name (default `<base>`).
 - At `merge`, merge into the task's `<base>` yourself if all guards pass. Never push.
 - At `push`, follow the same guards, then push `<base>` once.
+- At `auto` (**Full auto**), follow `push` with the §1 rules for choices, mandatory waits and flags.
+  Review, scope, conflict and test guards still apply. The only automatic push is the ordinary
+  push of the tested base. Check every outgoing commit before pushing.
 
-**Always ask the user**, even at `merge` or `push`, if the change deletes files or user data, touches
+**At `ask`, `merge` and `push`, always ask the user** if the change deletes files or user data, touches
 migrations, CI or workflow files, dependency manifests or lockfiles, secrets or credentials, rewrites
 history, or leaves you in any doubt.
 
-Batch ready devs by `<base>`. Before auto-integration, read every full diff yourself (§7). Build one
+At every level keep waiting tickets out of the batch. Batch ready devs by `<base>`.
+Before auto-integration, read every full diff yourself (§7). Build one
 fast-forward from the current base, rebasing unpublished dev commits onto the preceding tip if needed.
-On any conflict, abort and ask the user. Run the full checks yourself once on the combined result
+Never rebase automatically during an away mandate. On any conflict, abort and ask the user.
+Use a waiting Board decision for conflicts or missing checks at `auto` or while away.
+Run the full suites yourself once on the combined result
 before advancing the base or pushing. Run independent suites concurrently (§7). All must pass.
 On failure, send it back to the dev and do not push.
 
