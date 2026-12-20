@@ -190,6 +190,13 @@ function age(iso, relative = false) {
   return `${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[d.getMonth()]} ${d.getDate()}`;
 }
 
+function watchLabel(watch) {
+  if (watch.error) return "Event queue unavailable";
+  const pending = `${watch.pending} pending event${watch.pending === 1 ? "" : "s"}`;
+  const last = watch.last_woken ? " · lead woken " + age(watch.last_woken * 1000, true) : "";
+  return (watch.enabled ? "" : "Wake off · ") + pending + last;
+}
+
 // Match claudex-dev's terminal name, including its 32-character limit.
 const termName = (dev) => `cx-${dev.replace(/^-+/, "").replace(/^cx-/, "")}`.slice(0, 32).replace(/-+$/, "");
 
@@ -361,6 +368,10 @@ export class TicketsPart {
 
   poll(cx) {
     const now = Date.now();
+    if (this.layout === "board" && this.watch && this.watchText !== watchLabel(this.watch)) {
+      this.watchText = watchLabel(this.watch);
+      cx.notify();
+    }
     // Files polls every 500 ms, but an unchanged board and dev list don't trigger a render.
     if (now >= this.nextDevDeadline) {
       this.nextDevDeadline = Infinity;
@@ -383,6 +394,7 @@ export class TicketsPart {
             || typeof t.created_at !== "string" || !STATUSES.includes(t.status) || !OWNERS.some(([k]) => k === t.assignee)))
             throw new Error("invalid ticket list");
           if (board.path) this.path = board.path;
+          this.watch = board.watch;
           this.omitted = board.omitted_done || 0;
           this.items = sortTickets(items);
           this.decisions = items.flatMap(t => t.decisions || []);
@@ -1069,6 +1081,10 @@ export class TicketsPart {
         .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => toggleDone(cx))
         .child(showDone ? "✓ Show done" : "Show done"))
       .when(board, (el) => el.child(h_flex().id("cxt-width").flex_1().min_w(0).justify_end().items_center().gap(5)
+        .when(Boolean(this.watch), row => row.child(div().id("cxt-watch").min_w(0).truncate().mr(8).text_size(11.5)
+          .text_color(this.watch.error ? t.ansi1 : this.watch.pending && this.watch.enabled ? t.accent : t.dim)
+          .tooltip(watchLabel(this.watch) + "\nSettings → Lead → Wake on events")
+          .child(watchLabel(this.watch))))
         .child(div().flex_none().text_size(11).text_color(t.dim).child("Board layout"))
         .child(h_flex().flex_none().rounded(6).bg(t.chrome).p(2)
           .children([["default", "Default", "Fixed-width columns"], ["auto", "Auto", "Fit columns to the window"]]

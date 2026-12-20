@@ -161,6 +161,15 @@ Click the count in the bar to open Settings. When all slots are taken, ready Dev
 `todo` with **waiting for a dev slot** in both Board and List. The lead rechecks the queue when
 a dev exits. **Force now** gives a ready ticket priority within the limit.
 
+With **Wake on events** on, the lead also checks back when a dev finishes, writes a report, needs an
+answer or disappears, when the last dependency or decision clears, or when a ready ticket sits
+untouched for two minutes. Keep the Claudex tab open. You can switch tabs or hide the window. The Board header shows
+the number of pending events and when Claudex last woke the lead.
+
+Claudex waits for the lead to be idle and groups updates into one `Claudex: event` message.
+These reminders grant no permissions. Your own ticket actions still arrive separately as
+`Claudex: the user` messages when the Claudex tab is visible.
+
 #### To decide
 
 Click **To decide** in the Claudex bar or on the Board. The count shows open questions across the project,
@@ -197,6 +206,8 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
 ![Settings: on the left the lead block (engine Claude Code, model, effort, permissions, account, and Integration set to Ask, with Merge and Merge + push beside it); on the right the Devs block with Codex, Claude Code and Antigravity allowed, Codex as the default, and Antigravity's detail with its models from agy, effort, permissions, account and Google sign-in](docs/settings.png)
 
 - **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
+- **Lead → Wake on events** is on by default for each project. Each wake can use your agent plan.
+  Untick it and click **Save** to suspend automatic reminders without restarting the lead.
 - **Lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
   each merge. **Merge** lets the lead merge locally when checks pass, without pushing. **Merge + push** also
   pushes the branch after merging. Click **Save** to apply the choice without restarting the lead.

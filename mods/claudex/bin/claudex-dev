@@ -1525,6 +1525,19 @@ def start(name: str, cwd: str, task: str = "", effort: str | None = None, model:
     raise TimeoutError(f"{term} not ready after {READY_S}s:\n{screen(dev.address)}")
 
 
+def observe_turn(dev: DevTerminal, info: dict | None) -> None:
+    """Keep short turns, even when run removes the terminal before the mod's next poll."""
+    if not dev.instance or not os.environ.get("HC_TERMINAL_ID"):
+        return
+    observation = dict(slug=dev.name, instance=dev.instance, state=state(info), turn=(info or {}).get("turn"))
+    try:
+        subprocess.run(["python3", str(Path(__file__).resolve().with_name("claudex-watch")), "observe",
+                        "--data", str(SETTINGS_DIR), "--root", dev.root, "--devs", json.dumps([observation])],
+                       capture_output=True, check=True, timeout=3)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("cannot record dev transition: %s", exc)
+
+
 def await_turn(dev: DevTerminal, turn0: int | None, timeout: float, log_path: str = "") -> int:
     """Poll until the dev's turn ends: 0 done, 2 timeout, 3 blocked/error, 4 gone.
 
@@ -1533,10 +1546,14 @@ def await_turn(dev: DevTerminal, turn0: int | None, timeout: float, log_path: st
     """
     term = dev.address
     began = time.monotonic()
+    working = False
     while True:
         time.sleep(POLL_S)
         info = dev.lookup()
         st = state(info)
+        if st in STUCK or st == "gone" or (st == "working" and not working):
+            observe_turn(dev, info)
+            working = True
         if st == "gone":
             log.error("%s exited during the turn", dev.display())
             return 4
@@ -1552,6 +1569,7 @@ def await_turn(dev: DevTerminal, turn0: int | None, timeout: float, log_path: st
             else:
                 log.error("%s still working after %ss", dev.display(), timeout)
             return 2
+    observe_turn(dev, info)
     save_log(term, log_path)
     log.info("%s finished in %ds", dev.display(), time.monotonic() - began)
     return 0

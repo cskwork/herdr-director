@@ -1198,3 +1198,11 @@ test("missing report cannot trigger implementation and a paused investigation st
   await h.open("board");
   assert.ok(!h.clicks.has("cxt-T-1-implement") && h.clicks.has("cxt-T-1-report"));
 });
+
+test("Board names pending wake-ups and shows the age of the last delivery", () => {
+  const watchLabel = load("tickets", "watchLabel");
+  assert.equal(watchLabel({ enabled: true, pending: 1 }), "1 pending event");
+  assert.equal(watchLabel({ enabled: false, pending: 0 }), "Wake off · 0 pending events");
+  assert.equal(watchLabel({ enabled: true, pending: 2, last_woken: Date.now() / 1000 - 125 }),
+    "2 pending events · lead woken 2 min ago");
+});

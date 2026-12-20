@@ -351,6 +351,21 @@ const banner = (t, id) => v_flex().id(id).px(8).gap(2).bg(t.background)
   .text_color(t.foreground).text_size(11.5).overflow_hidden();
 const bannerLine = () => h_flex().w_full().min_w(0).gap(6).items_center();
 
+// Keep all ticket text, dev labels and report contents out of automatic terminal input.
+function eventMessage(events) {
+  const hints = new Map([
+    ["dev-ended", "dev turn or report"], ["dev-asking", "dev question or approval"],
+    ["dev-gone", "dev presence"], ["unblocked", "dependencies"], ["ready", "ready ticket"],
+  ]);
+  if (!Array.isArray(events) || !events.length) return null;
+  const checks = new Set();
+  for (const { id, kind } of events) {
+    if (!hints.has(kind) || typeof id !== "string" || (id && !/^T-[0-9]+$/.test(id))) return null;
+    checks.add((id ? id + " " : "") + hints.get(kind));
+  }
+  return "Claudex: event — re-check " + [...checks].join(", ") + ". No new authorization.";
+}
+
 // Only quote text from the private queue. Keep terminal input on a single line.
 function ticketMessage(event, status) {
   const { id, kind, assignee, outcome } = event;
@@ -529,14 +544,17 @@ export default class Claudex extends View {
     });
     // Saved settings and "Save and restart lead" requests: two shared reads, checked often so Save acts at once.
     cx.timer.every(200, (cx) => {
-      if (!this.ready || this.building) return;
-      if (!this.onScreen()) {
-        // The verified lead can change projects while the user is looking at Board.
-        if (this.visibleBoard()) this.followProject(cx);
-        return;
-      }
+      if (!this.ready || (this.building && this.onScreen())) return;
+      // Project and watcher settings can change while the tab is hidden.
       if (this.followProject(cx)) return;
       const rev = shared("claudex.settings.rev") || 0;
+      if (!this.onScreen()) {
+        if (rev !== this.settingsRev) {
+          this.settingsRev = rev;
+          cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
+        }
+        return;
+      }
       const req = shared("claudex.restart");
       const restart = req?.space === (props() || {}).space && req.at > (this.restartAt || this.bornAt);
       if (restart && req.folder && req.folder !== this.folder()) {
@@ -574,7 +592,10 @@ export default class Claudex extends View {
       });
     });
     cx.timer.every(500, (cx) => this.checkRestart(cx));
-    cx.timer.every(500, (cx) => this.deliverTickets(cx));
+    cx.timer.every(500, (cx) => {
+      this.deliverTickets(cx);
+      this.watchProject(cx);
+    });
     cx.timer.every(1500, (cx) => {
       if (!this.ready || this.building || !this.onScreen()) return;
       const t = this.inTab();
@@ -871,7 +892,7 @@ export default class Claudex extends View {
       const next = { ...project[name] };
       const fields = name === "dev" ? ["engine"] : ["engine", "model", "effort", "account", "mode"];
       // Integration stays with the project's lead when Swap exchanges the engines.
-      if (name === "lead" && this.part === "settings") fields.push("integration");
+      if (name === "lead" && this.part === "settings") fields.push("integration", "watch");
       const devSettings = name === "dev" && this.part === "settings";
       if (devSettings) fields.push("engines", "multi_account", "max_concurrent");
       for (const k of fields) {
@@ -1665,6 +1686,79 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   // ── Lead control: start, restart on its session with the saved settings, swap roles ──
+  // Observe the same lead session continuously, including while a scan or an hc lookup is in flight.
+  eventLead() {
+    const pane = this.leadOf(this.inTab()), engine = engineIn(pane);
+    const term = engine && terminals().find(t => t.address === pane.terminal && localTerminal(t));
+    const rev = shared("claudex.settings.rev") || 0;
+    if (!term || term.program?.shell || term.labels?.[ROLE] === "dev" || !["idle", "done"].includes(stateOf(term))
+        || !Number.isFinite(term.created_ms) || this.leadFolder(term) !== this.folder()
+        || !this.ready || (this.building && this.onScreen()) || this.launching || this.restarting || this.restartPending
+        || this.settingsError || this.loadingSettings || rev !== this.settingsRev || this.ticketSent
+        || this.needsConsent() || this.roles().lead.watch === false) {
+      this.eventIdle = null;
+      return null;
+    }
+    const now = Date.now(), pid = term.foreground?.pid, old = this.eventIdle;
+    if (!old || old.target !== this.owned.lead || old.engine !== engine || old.pid !== pid
+        || old.project !== this.project || old.turn !== term.turn || now - old.last > 1000)
+      this.eventIdle = { target: this.owned.lead, engine, pid, turn: term.turn, project: this.project, since: now };
+    this.eventIdle.last = now;
+    return now - this.eventIdle.since >= 1500 ? this.eventIdle : null;
+  }
+
+  watchProject(cx) {
+    const idle = this.eventLead(), root = this.project;
+    if (this.watching || !root || !this.ready || this.settingsError || this.loadingSettings
+        || this.needsConsent() || this.roles().lead.watch === false || !this.mine()
+        || Date.now() < this.nextWatch) return;
+    const warning = "Cannot check project events. Retrying…";
+    this.nextWatch = Date.now() + POLL_MS;
+    const devs = this.devs(terminals()).filter(d => d.labels[PROJECT] === root && d.labels["claudex.instance"]
+      && d.labels["claudex.slug"] && d.labels[TASK]).map(d => ({
+        slug: devSlug(d), instance: d.labels["claudex.instance"], state: stateOf(d), turn: d.turn, started: d.created_ms,
+      }));
+    const call = async (...args) => {
+      const r = await tool("claudex-watch", [...args, "--root", root, "--data", settingsDir()], 5000);
+      if (r.code !== 0) throw new Error("Cannot update project events");
+      return JSON.parse(r.stdout);
+    };
+    this.watching = true;
+    cx.spawn(async cx => {
+      let token, sent = false;
+      try {
+        const batch = await call("scan", "--devs", JSON.stringify(devs), ...(idle ? ["--claim"] : []));
+        if (this.notice === warning) { this.notice = null; cx.notify(); }
+        token = batch.token;
+        if (!token || !idle || this.eventLead() !== idle || this.deliveringTickets) return;
+        const message = eventMessage(batch.events);
+        if (!message) return;
+        // The UI can briefly lag behind core. Verify the pinned live terminal once more at the source.
+        const terminal = idle.target.terminal;
+        const r = await exec("hc", ["get", terminal, "--json"], { timeout: 1000 });
+        const term = r.code === 0 && JSON.parse(r.stdout);
+        if (!localTerminal(term) || term.address !== terminal || term.created_ms !== idle.target.created
+            || term.turn !== idle.turn || !["idle", "done"].includes(stateOf(term)) || term.labels?.[ROLE] === "dev"
+            || (idle.pid != null && term.foreground?.pid !== idle.pid)
+            || (term.status?.app && engineIn({ app: term.status.app }) !== idle.engine)
+            || this.leadFolder(term) !== this.folder() || this.eventLead() !== idle || this.deliveringTickets) return;
+        this.deliveringEvents = true;
+        this.ticketSent = { at: Date.now(), turn: idle.turn };
+        this.eventIdle = null;
+        sent = (await hcSend(terminal, message).catch(() => null))?.code === 0;
+        if (!sent) this.ticketSent = null;
+      } catch {
+        if (this.project === root) { this.notice = warning; cx.notify(); }
+      } finally {
+        if (token) {
+          const finish = () => call(sent ? "ack" : "release", "--token", token);
+          try { await finish(); } catch { await finish().catch(() => {}); }
+        }
+        this.watching = this.deliveringEvents = false;
+      }
+    });
+  }
+
   deliverTickets(cx) {
     // Only what the user did in this Herdr reaches the lead: claudex-ticket matches its private queue (outside the
     // checkout) against tickets.json, so a file that arrives with a pending notify_lead is never sent.
@@ -1693,7 +1787,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return Date.now() - this.ticketIdleSince >= 1500 ? addr : null;
     };
     const terminal = idleLead();
-    if (!terminal || this.deliveringTickets) return;
+    if (!terminal || this.deliveringTickets || this.deliveringEvents) return;
     this.deliveringTickets = true;
     cx.spawn(async () => {
       try {
@@ -3302,7 +3396,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip)
           .when(value === "push", el => el.text_color(t.ansi3).opacity(lead.integration === value ? 1 : 0.75)))))
       .child(note(INTEGRATIONS.find(i => i.value === lead.integration).tip))
-      .child(note("The lead still asks for deletions, migrations, CI, dependencies, secrets and anything it doubts."));
+      .child(note("The lead still asks for deletions, migrations, CI, dependencies, secrets and anything it doubts."))
+      .child(this.devCheckbox(t, "s-lead-watch", "Wake on events", lead.watch !== false,
+        value => { lead.watch = value; }))
+      .child(note("When idle, the lead checks dev updates and ready tickets even if this tab is hidden. Each wake uses your plan."));
     const row = this.engines.find(e => e.key === this.selectedAgent);
     const devPanel = panel("Devs (driven by the lead)").when(wide, el => el.flex_1())
       .child(note("Devs use these settings at their next start."))

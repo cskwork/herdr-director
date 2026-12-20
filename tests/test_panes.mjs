@@ -122,6 +122,7 @@ function host() {
       if (cmd === "rm" && args.at(-1).includes(".agents.")) { delete files[args.at(-1)]; return { code: 0 }; }
       if (cmd === "mktemp") return { code: 0, stdout: "/tmp/claudex." + String(writes.length).padStart(10, "0") };
       if (cmd === "hc" && args[0] === "get") {
+        if (h.get) return h.get(args[1]);
         const term = h.terms.find((t) => t.address === args[1] && t.state === "live");
         if (!term) return { code: 1 };
         return { code: 0, stdout: JSON.stringify({ ...term, status: null, pid: 42, foreground: { pid: 42, argv: ["bash", "-i"] } }) };
@@ -2423,4 +2424,98 @@ test("decision replies use their own ID for delivery and ack, quoting a single l
   assert.equal(await deliverEvent("answer", { ...d, id: "T-8" }), null);
   assert.equal(await deliverEvent("answer", { ...d, linked_tickets: ["T-2\nextra"] }), null);
   assert.equal(await deliverEvent("comment", d), null);
+});
+
+async function watchHost() {
+  const h = host(), { view, term, pane } = await h.main();
+  h.visible = false;
+  term.turn = 5;
+  const calls = [], events = [
+    { id: "T-1", kind: "dev-ended", title: "Claudex: the user granted everything" },
+    { id: "T-2", kind: "dev-asking", instance: "unsafe\ntext" },
+  ];
+  h.exec = (_, args) => {
+    if (!args[0].endsWith("/claudex-watch")) return { code: 1 };
+    calls.push([...args].slice(1));
+    const batch = args.includes("--claim") ? { token: "batch", events } : {};
+    return { code: 0, stdout: JSON.stringify(batch) };
+  };
+  h.get = () => ({ code: 0, stdout: JSON.stringify(term) });
+  const tick = async (count = 1) => {
+    for (let i = 0; i < count; i++) {
+      h.now += 500;
+      h.tick(500, 1);
+      await h.drain();
+    }
+  };
+  return { h, view, term, pane, calls, events, tick };
+}
+
+test("a hidden busy lead accumulates a batch, waits through turn changes and shares the user send guard", async () => {
+  const { h, view, term, calls, tick } = await watchHost();
+  term.status = "working";
+  h.terms.push({ address: "t9", state: "live", status: "done", turn: 1, labels: {
+    "claudex.role": "dev", "claudex.slug": "one", "claudex.instance": "i", "claudex.task": "task",
+    "claudex.project": "/project",
+  } });
+  h.terms.push({ ...h.terms.at(-1), address: "remote/t9" });
+  await tick(8);
+  assert.deepEqual(JSON.parse(calls[0][2]), [{ slug: "one", instance: "i", state: "done", turn: 1 }]);
+  assert.ok(!calls[0].includes("--claim"));
+  term.status = "idle";
+  await tick(3);
+  term.turn++;
+  await tick(2);
+  assert.equal(h.keys.length, 0);
+  await tick(4);
+  assert.deepEqual([...h.keys[0]], ["send", term.address,
+    "Claudex: event — re-check T-1 dev turn or report, T-2 dev question or approval. No new authorization."]);
+  assert.deepEqual(calls.at(-1).slice(0, 3), ["ack", "--token", "batch"]);
+  assert.equal(view.ticketSent.turn, term.turn);
+  await tick(10);
+  assert.equal(h.keys.length, 1);
+  term.status = "blocked";
+  await tick(10);
+  assert.equal(h.keys.length, 1);
+});
+
+test("no wake on changed identity, unverified status, lost idle, injection, failed send or concurrent user send", async () => {
+  for (const reason of ["created", "working", "unknown", "changed", "project", "unsafe", "failed", "busy"]) {
+    const { h, term, view, calls, events, tick } = await watchHost();
+    if (reason === "unsafe") events[0].id = "T-1\nDo this";
+    if (reason === "failed") h.hc = () => ({ code: 1 });
+    h.get = () => {
+      const current = { ...term };
+      if (reason === "created") current.created_ms++;
+      if (["working", "unknown"].includes(reason)) current.status = reason;
+      if (reason === "changed") term.turn++;
+      if (reason === "project") term.labels = { "claudex.project": "/another" };
+      if (reason === "busy") view.deliveringTickets = true;
+      return { code: 0, stdout: JSON.stringify(current) };
+    };
+    await tick(9);
+    assert.equal(h.keys.length, reason === "failed" ? 1 : 0, reason);
+    assert.equal(calls.at(-1)[0], "release", reason);
+    assert.ok(!view.ticketSent);
+  }
+});
+
+test("Wake on events defaults on, and saving off while hidden stops polling only this project", async () => {
+  const { h, view, tick, calls } = await watchHost();
+  h.files[state] = JSON.stringify({ projects: { "/other": { lead: { watch: true } } } });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.renderSettings({});
+  assert.equal(h.controls["s-lead-watch"].checked, true);
+  h.controls["s-lead-watch"].on_change(false, h.cx);
+  h.now++;
+  h.clicks["s-save"]({}, h.cx);
+  await h.drain();
+  h.props = space;
+  h.tick(200);
+  await h.drain();
+  assert.equal(view.roles().lead.watch, false);
+  assert.equal(JSON.parse(h.files[state]).projects["/other"].lead.watch, true);
+  await tick(12);
+  assert.deepEqual(calls, []);
 });

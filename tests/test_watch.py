@@ -1,0 +1,218 @@
+"""The event queue survives independent invocations. No real agents or Herdr sockets."""
+import json
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+BIN = Path(__file__).resolve().parents[1] / "mods/claudex/bin"
+OLD = "2024-01-01T00:00:00Z"
+
+
+def dev(slug="one", state="working", turn=1, instance=None):
+    return dict(slug=slug, instance=instance or "instance-" + slug, state=state, turn=turn)
+
+
+def item(n=1, **fields):
+    return dict({"id": f"T-{n}", "updated_at": OLD, "created_at": OLD, "history": [],
+                 "dev": "one", "status": "doing", "title": "untrusted title"}, **fields)
+
+
+@pytest.fixture
+def project(tmp_path):
+    root, data = tmp_path / "checkout", tmp_path / "private"
+    (root / ".claudex").mkdir(parents=True)
+    data.mkdir()
+
+    def save(*items):
+        (root / ".claudex/tickets.json").write_text(json.dumps(dict(version=1, next=100, tickets=items)))
+
+    def run(*devs, cmd="scan", claim=False, token=None):
+        args = [BIN / "claudex-watch", cmd, "--root", root, "--data", data]
+        if token:
+            args.extend(["--token", token])
+        else:
+            args.extend(["--devs", json.dumps(devs)])
+        if claim:
+            args.append("--claim")
+        return json.loads(subprocess.check_output(args))
+
+    def board():
+        return json.loads(subprocess.check_output([BIN / "claudex-ticket", "board", "--root", root,
+                                                   "--queue", data / "ticket-queue.json"]))["watch"]
+
+    def path():
+        return next((data / "events").glob("*.json"))
+
+    save(item())
+    return root, data, save, run, board, path
+
+
+def test_private_batch_concurrent_claim_crash_replay_and_exact_ack(project):
+    root, data, save, run, board, path = project
+    save(item(), item(2, dev="two"))
+    private = data / "ticket-queue.json"
+    private.write_text('{"events": [{"title":"user only"}]}')
+    assert run(dev(), dev("two"))["pending"] == 0
+    done = [dev(state="done", turn=2), dev("two", state="idle", turn=2)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: run(*done, claim=True), range(4)))
+    batch, = [r for r in results if "token" in r]
+    assert [(e["id"], e["kind"]) for e in batch["events"]] == [("T-1", "dev-ended"), ("T-2", "dev-ended")]
+    assert board() == dict(enabled=True, pending=2, last_woken=None)
+    assert path().stat().st_mode & 0o777 == 0o600
+    assert "untrusted" not in path().read_text()
+    assert not list((root / ".claudex").glob("*event*"))
+    queue = json.loads(path().read_text())
+    queue["claim"]["until"] = 0
+    path().write_text(json.dumps(queue))
+    retry = run(*done, claim=True)
+    assert retry["events"] == batch["events"] and retry["token"] != batch["token"]
+    assert run(cmd="ack", token=batch["token"])["pending"] == 2
+    run(dev(), done[1])
+    run(*done)
+    assert run(cmd="ack", token=retry["token"])["pending"] == 1
+    newer = run(*done, claim=True)
+    assert newer["events"][0]["revision"] > 2
+    run(cmd="ack", token=newer["token"])
+    assert run(*done, claim=True)["pending"] == 0
+    assert board()["last_woken"] and len(json.loads(path().read_text())["delivered"]) == 3
+    assert private.read_text() == '{"events": [{"title":"user only"}]}'
+
+
+def test_questions_gone_reuse_and_reports(project):
+    root, _, save, run, board, path = project
+    asking = dev(state="blocked")
+    batch = run(asking, claim=True)
+    assert batch["events"][0]["kind"] == "dev-asking"
+    run(cmd="release", token=batch["token"])
+    assert run(asking, claim=True)["events"] == batch["events"]
+    assert run(dev())["pending"] == 0
+    run(cmd="release", token=json.loads(path().read_text())["claim"]["token"])
+    gone = run(claim=True)
+    assert gone["events"][0]["kind"] == "dev-gone"
+    assert gone["events"][0]["instance"] == dev()["instance"]
+    run(cmd="ack", token=gone["token"])
+    assert run()["pending"] == 0
+    second = dev(instance="new")
+    run(second)
+    report = root / ".claudex/runs/one/report.json"
+    report.parent.mkdir(parents=True)
+    report.write_text("never send this")
+    batch = run(second, claim=True)
+    assert batch["events"][0]["kind"] == "dev-ended"
+    assert batch["events"][0]["instance"] == "new"
+    run(cmd="ack", token=batch["token"])
+    assert run(dev(state="done", turn=2, instance="new"))["pending"] == 0
+    save(item(status="review"))
+    assert run()["pending"] == 0
+    assert "never send" not in path().read_text()
+
+
+def test_ticket_transitions_grace_staleness_and_toggle(project):
+    root, data, save, run, board, path = project
+    waiting = item(2, status="todo", depends_on=["T-1"])
+    save(item(status="canceled"), waiting, item(3, status="todo", paused_at=OLD),
+         item(4, status="backlog"), item(5, status="blocked"), item(6, status="todo", updated_at="2099-01-01T00:00:00Z"))
+    assert run()["pending"] == 0
+    save(item(status="done"), waiting, item(7, status="todo", notify_lead="now"), item(8))
+    batch = run(claim=True)
+    assert {(e["id"], e["kind"]) for e in batch["events"]} == {
+        ("T-2", "unblocked"), ("T-7", "ready"), ("T-8", "dev-gone")}
+    run(cmd="release", token=batch["token"])
+    state = data / "state.json"
+    state.write_text(json.dumps({"projects": {str(root): {"lead": {"watch": False}}}}))
+    save(item(status="blocked"), waiting, item(7, status="todo", paused_at=OLD))
+    assert run(claim=True) == {"enabled": False}
+    assert board() == dict(enabled=False, pending=3, last_woken=None)
+    state.unlink()
+    assert run(claim=True)["pending"] == 0
+    assert board()["enabled"]
+
+
+def test_partial_observation_and_project_isolation(project):
+    root, data, save, run, board, path = project
+    save(item(), item(2, dev="two"))
+    run(dev(), dev("two"))
+    run(dev(state="blocked"), cmd="observe")
+    assert board()["pending"] == 1
+    other = root.parent / "other"
+    other.mkdir()
+    result = subprocess.check_output([BIN / "claudex-watch", "scan", "--root", other, "--data", data,
+                                      "--devs", "[]", "--claim"])
+    assert json.loads(result)["pending"] == 0
+    assert len(list((data / "events").glob("*.json"))) == 2
+    assert run(dev(state="blocked"), dev("two"))["pending"] == 1
+
+
+def test_a_whole_second_turn_between_scans_and_automatic_cleanup(project):
+    root, data, save, run, board, path = project
+    run(dev(state="done"), cmd="observe")
+    first = run(dev(state="done"), claim=True)
+    run(cmd="ack", token=first["token"])
+    assert run(dev(state="idle"))["pending"] == 0
+    second = run(dev(state="idle", turn=2), claim=True)
+    assert [e["kind"] for e in second["events"]] == ["dev-ended"]
+    run(cmd="ack", token=second["token"])
+    assert run()["pending"] == 0
+
+
+def test_late_answer_after_reassignment_is_not_deliverable(project):
+    root, data, save, run, board, path = project
+    run(dev(state="blocked"))
+    save(item(dev="another"))
+    assert run(dev(state="blocked"), dev("another"), claim=True)["pending"] == 0
+
+
+def test_observed_dev_exit_does_not_duplicate_a_missing_ticket(project):
+    root, data, save, run, board, path = project
+    run(dev(state="gone"), cmd="observe")
+    batch = run(claim=True)
+    assert [e["kind"] for e in batch["events"]] == ["dev-gone"]
+    run(cmd="ack", token=batch["token"])
+    assert run()["pending"] == 0
+
+
+def test_report_and_queue_symlinks_are_never_followed(project):
+    root, data, save, run, board, path = project
+    run(dev())
+    report = root / ".claudex/runs/one/report.json"
+    report.parent.mkdir(parents=True)
+    report.symlink_to(root / ".claudex/tickets.json")
+    assert run(dev())["pending"] == 0
+    external = root / "forged"
+    queue = path()
+    queue.rename(external)
+    queue.symlink_to(external)
+    with pytest.raises(subprocess.CalledProcessError):
+        run(dev(state="blocked"))
+    assert board() == {"error": True}
+    assert not json.loads(external.read_text())["events"]
+
+
+def test_decision_answer_wakes_only_tickets_with_no_remaining_wait(project):
+    root, data, save, run, board, path = project
+    save(item(status="todo"), item(2, status="todo", depends_on=["T-3"]), item(3, status="blocked"))
+    user_queue = data / "ticket-queue.json"
+
+    def ticket(*args):
+        return json.loads(subprocess.check_output([BIN / "claudex-ticket", "--root", root, *args]))
+
+    ticket("decide", "add", "T-1", "Export format?", "--option", "CSV", "Plain text",
+           "--recommend", "CSV", "--why", "Ready", "--link", "T-2", "--wait", "--json")
+    before = ticket("board", "--queue", user_queue)
+    assert [t["waiting_on"] for t in before["tickets"]] == [["D-1"], ["T-3", "D-1"], []]
+    assert run()["pending"] == 0
+    ticket("decide", "answer", "D-1", "--revision", "1", "--option", "CSV", "--queue", user_queue, "--json")
+    batch = run(claim=True)
+    assert [(e["id"], e["kind"]) for e in batch["events"]] == [("T-1", "unblocked")]
+    after = ticket("board", "--queue", user_queue)
+    assert after["watch"]["pending"] == 1
+    assert after["tickets"][0]["decisions"][0]["answer"] == "CSV"
+    assert [t["waiting_on"] for t in after["tickets"]] == [[], ["T-3"], []]
+    run(cmd="ack", token=batch["token"])
+    assert run()["pending"] == 0
+    answer = ticket("next", "--queue", user_queue)
+    assert (answer["id"], answer["kind"], answer["answer"]) == ("D-1", "answer", "CSV")
+    assert "CSV" not in path().read_text()

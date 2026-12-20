@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Collect local project transitions and reserve or acknowledge a lead wake-up batch."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import runpy
+import secrets
+import stat
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+# The installed tools are extensionless siblings. Share the ticket parser, safe directory I/O and lock protocol.
+ticket = SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
+GRACE = 120
+KINDS = {"dev-ended", "dev-asking", "dev-gone", "unblocked", "ready"}
+
+
+def report_stamp(meta, slug):
+    """Only stat the conventional report. Never open it or follow project-supplied links."""
+    if not meta or not re.fullmatch(r"[a-zA-Z0-9_-]+", slug):
+        return None
+    fd = os.dup(meta.fd)
+    try:
+        for name in ("runs", slug):
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        info = os.stat("report.json", dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISREG(info.st_mode):
+            return [info.st_ino, info.st_mtime_ns]
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    finally:
+        os.close(fd)
+    return None
+
+
+def enqueue(data, now, kind, id_="", instance="", **fields):
+    key = (id_, instance, kind)
+    data["events"] = [e for e in data["events"] if (e["id"], e["instance"], e["kind"]) != key]
+    data["events"].append({"id": id_, "instance": instance, "kind": kind, "revision": data["next"], "at": now, **fields})
+    data["next"] += 1
+
+
+def observe_devs(data, now, meta, tickets, devs, full):
+    seen = data["watch"]["devs"]
+    if full:
+        for instance, old in list(seen.items()):
+            if instance not in devs:
+                devs[instance] = {**old, "state": "gone"}
+
+    for instance, dev in devs.items():
+        slug, state = dev["slug"], dev["state"]
+        old = seen.get(instance, {})
+        if not state or state == "starting":
+            state = old.get("state", "starting")
+        turn = dev.get("turn", old.get("turn"))
+        changed = turn is not None and turn != old.get("turn")
+        report = report_stamp(meta, slug)
+        fresh = report and dev.get("started") and report[1] >= dev["started"] * 1_000_000
+        written = report and (old or fresh) and report != old.get("report")
+        # A report can arrive before idle. Coalesce the two signals for the same turn,
+        # but re-arm for a later turn even if the whole turn falls between polls.
+        ended = old.get("ended", False)
+        if state in ("working", "blocked") and (old.get("state") != state or changed):
+            ended = False
+        if changed and old.get("state") in ("idle", "done", "error"):
+            ended = False
+        kind = None
+        if state == "blocked" and old.get("state") != state:
+            kind = "dev-asking"
+        elif not ended and (written or state in ("done", "error") or
+                            (state == "idle" and (old.get("state") in ("working", "blocked") or
+                                                  (changed and turn) or not full))):
+            kind, ended = "dev-ended", True
+        elif state == "gone" and not ended:
+            kind = "dev-gone"
+        if kind:
+            matches = [t for t in tickets if t.get("dev") == slug and t.get("status") not in ticket.CLOSED]
+            for item in matches or [{}]:
+                if item and not active(item):
+                    continue
+                enqueue(data, now, kind, item.get("id", ""), instance, slug=slug)
+        if state == "gone":
+            seen.pop(instance, None)
+        else:
+            seen[instance] = dict(slug=slug, state=state, turn=turn, report=report, ended=ended)
+
+
+def active(item):
+    return item.get("status") in ("todo", "doing", "review") and not item.get("paused_at")
+
+
+def observe_tickets(data, now, meta, tickets):
+    watch = data["watch"]
+    previous, watch["tickets"] = watch["tickets"], {}
+    index = ticket.TicketIndex(tickets, ticket.now())
+    live = {dev["slug"]: instance for instance, dev in watch["devs"].items()}
+    # A CLI observation can be the only trace of a dev launched and removed between scans.
+    recent = {(e["id"], e.get("slug")): e["instance"] for e in data["events"]
+              if e["kind"] in KINDS and e["instance"]}
+    for item in tickets:
+        if not active(item):
+            continue
+        id_, slug = item["id"], item.get("dev")
+        old = previous.get(id_, {})
+        waiting = bool(index.waiting_on(item))
+        current = watch["tickets"][id_] = {"waiting": waiting, "slug": slug}
+        if old.get("waiting") and not waiting:
+            enqueue(data, now, "unblocked", id_)
+        age = ticket.elapsed(item.get("updated_at"), index.stamp)
+        if not waiting and item["status"] == "todo":
+            # A dependency may have just cleared on a ticket that was created weeks ago.
+            since = max(old.get("since", now if old else now - age), now - age)
+            current["since"] = since
+            if now - since >= GRACE:
+                current["ready"] = True
+                if not old.get("ready"):
+                    enqueue(data, now, "ready", id_)
+        if item["status"] == "doing" and slug:
+            instance = live.get(slug) or recent.get((id_, slug))
+            if not instance and old.get("slug") == slug:
+                instance = old.get("instance")
+            if instance:
+                current["instance"] = instance  # observe_devs handles its report and disappearance
+            else:
+                report = report_stamp(meta, slug)
+                current["report"] = report
+                if report and report != old.get("report"):
+                    enqueue(data, now, "dev-ended", id_, slug=slug)
+                elif not report and age >= GRACE:
+                    current["missing"] = True
+                    if not old.get("missing") or old.get("slug") != slug:
+                        enqueue(data, now, "dev-gone", id_, slug=slug)
+
+    def useful(event):
+        id_, kind, instance = event["id"], event["kind"], event["instance"]
+        if kind not in KINDS:
+            return True
+        current = watch["tickets"].get(id_)
+        if id_ and not current:
+            return False
+        if kind == "ready":
+            return current.get("ready")
+        if kind == "unblocked":
+            return not current["waiting"]
+        if current and "slug" in event and current["slug"] != event["slug"]:
+            return False
+        dev = watch["devs"].get(instance)
+        if kind == "dev-asking":
+            return dev and dev["state"] == "blocked"
+        if kind == "dev-gone":
+            return not dev and event.get("slug") not in live and (instance or current.get("missing"))
+        return True
+
+    data["events"] = [e for e in data["events"] if useful(e)]
+
+
+def scan(data, now, snapshot, full):
+    devs = {d["instance"]: d for d in snapshot}
+    if len(devs) != len(snapshot) or any(not key or not dev["slug"] for key, dev in devs.items()):
+        raise ValueError("invalid dev snapshot")
+    root = Path(data["root"])
+    meta = ticket.Folder.metadata(root, create=False)
+    try:
+        path = str(root / ".claudex/tickets.json")
+        store = ticket.parse_tickets(meta.read("tickets.json") if meta else None, path)
+        ticket.check_ids(store, path)
+        observe_devs(data, now, meta, store["tickets"], devs, full)
+        if full:
+            observe_tickets(data, now, meta, store["tickets"])
+    finally:
+        if meta:
+            meta.close()
+
+
+def reserve(data, now):
+    if data.get("claim", {}).get("until", 0) > now:
+        return {}
+    events = [e for e in data["events"] if e["kind"] in KINDS][:64]
+    if not events:
+        return {}
+    token = secrets.token_hex(16)
+    data["claim"] = {"token": token, "until": now + 130, "events": events}
+    return {"token": token, "events": events}
+
+
+def finish(data, now, token, delivered):
+    if not token or data.get("claim", {}).get("token") != token:
+        return
+    events = data.pop("claim")["events"]
+    if delivered:
+        revisions = {e["revision"] for e in events}
+        data["delivered"].extend(dict(e, delivered_at=now) for e in events)
+        data["delivered"] = data["delivered"][-100:]
+        data["events"] = [e for e in data["events"] if e["revision"] not in revisions]
+        data["last_woken"] = now
+
+
+def update(args):
+    root = str(args.root.resolve(strict=True))
+    if args.cmd in ("scan", "observe") and not ticket.watch_enabled(args.data, root):
+        return {"enabled": False}
+    path = ticket.event_path(args.data, root)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise ValueError("invalid events directory")
+    with ticket.Queue(path) as queue:
+        text = queue.dir.read(path.name)
+        data = json.loads(text) if text is not None else {
+            "version": 1, "root": root, "events": [], "next": 1, "delivered": [], "last_woken": None,
+            "watch": {"tickets": {}, "devs": {}},
+        }
+        if data.get("version") != 1 or data.get("root") != root or not isinstance(data.get("events"), list):
+            raise ValueError("invalid project event queue")
+        now = int(time.time())
+        result = {}
+        if args.cmd in ("scan", "observe"):
+            scan(data, now, json.loads(args.devs), args.cmd == "scan")
+            if args.claim and args.cmd == "scan":
+                result = reserve(data, now)
+        else:
+            finish(data, now, args.token, args.cmd == "ack")
+        saved = ticket.dump(data)
+        if saved != text:
+            queue.dir.write(path.name, saved)
+        return dict(result, pending=len(data["events"]), last_woken=data["last_woken"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cmd", choices=("scan", "observe", "ack", "release"))
+    parser.add_argument("--root", required=True, type=Path, help="main checkout")
+    parser.add_argument("--data", required=True, type=Path, help="private Claudex data directory")
+    parser.add_argument("--devs", help="JSON snapshot of devs")
+    parser.add_argument("--claim", action="store_true")
+    parser.add_argument("--token")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(update(args)))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        sys.exit(f"claudex-watch: {exc}")
+
+
+if __name__ == "__main__":
+    main()

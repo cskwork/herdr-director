@@ -760,6 +760,7 @@ class FakeHC:
 @pytest.fixture
 def fake(monkeypatch, tmp_path):
     """Install a FakeHC and a virtual clock (sleep advances it)."""
+    monkeypatch.setattr(cd, "SETTINGS_DIR", tmp_path / "private")
     monkeypatch.chdir(tmp_path)
     run = subprocess.run
     clock = {"t": 0.0}
@@ -771,6 +772,9 @@ def fake(monkeypatch, tmp_path):
         hc.launched(cd.run_args("x", str(tmp_path), _spec("codex"), "Task", str(tmp_path)))
 
         def dispatch(argv, **kwargs):
+            if argv[:2] == ["python3", str(_PATH.with_name("claudex-watch"))]:
+                assert argv[argv.index("--data") + 1] == str(tmp_path / "private")
+                return run(argv, **kwargs)
             if argv[:2] == ["python3", str(_PATH.with_name("claudex-ticket"))]:
                 assert Path(argv[argv.index("--root") + 1]).resolve().is_relative_to(tmp_path.resolve())
                 return run(argv, **kwargs)
@@ -2178,3 +2182,13 @@ def test_implementation_ask_reuses_only_clean_original_base(fake, tmp_path, case
     assert bool(hc.sent("send")) == (case == "clean")
     if case in ("untracked", "staged"):
         assert (work / "experiment").read_text() == "keep this"
+
+
+def test_short_dev_turn_is_recorded_before_cleanup(fake, tmp_path, monkeypatch):
+    hc = fake([("idle", 0), ("working", 0), ("done", 1)])
+    hc.labels["claudex.instance"] = "new-launch"
+    monkeypatch.setenv("HC_TERMINAL_ID", "fake-lead")
+    assert cd.ask("x", _brief(tmp_path)) == 0
+    queue = next((tmp_path / "private/events").glob("*.json"))
+    event, = json.loads(queue.read_text())["events"]
+    assert (event["kind"], event["instance"]) == ("dev-ended", "new-launch")

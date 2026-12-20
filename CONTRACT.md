@@ -751,6 +751,66 @@ a decision. Its revision starts at 1 and increases on every change.
   `claudex-dev ask`, `run` and `wait` exit 5 and print the ticket ID on stderr. Even `run` keeps the
   dev open without `--keep`.
 
+### Private project events and `claudex-watch`
+
+`state.json` → `projects[<root>].lead.watch` is a boolean, on when absent. **Settings → Lead →
+Wake on events** applies on Save and stays with the project through Swap. Off suspends collection
+and delivery. Pending work survives and is checked again on enable. User notifications are independent.
+
+Each main checkout has one private file under `<appHome>/data/claudex/events/<key>.json`.
+The key is the lowercase SHA-256 hex of the canonical absolute root encoded as UTF-8. Writers hold
+an exclusive flock on the sibling `<key>.json.lock` through read, update and atomic replacement
+(mode 0600). Never import an event file from the checkout. Preserve other producers' fields and kinds.
+
+```json
+{
+  "version": 1, "root": "/abs/root",
+  "events": [
+    {"id": "T-7", "instance": "f29c", "kind": "dev-ended", "revision": 8, "at": 1797497030}
+  ],
+  "next": 9,
+  "claim": {"token": "random", "until": 1797497160, "events": [
+    {"id": "T-7", "instance": "f29c", "kind": "dev-ended", "revision": 8, "at": 1797497030}
+  ]},
+  "delivered": [{"id": "T-5", "instance": "", "kind": "ready", "revision": 7,
+                 "at": 1797496900, "delivered_at": 1797497000}],
+  "last_woken": 1797497000,
+  "watch": {"tickets": {}, "devs": {}}
+}
+```
+
+- Times are Unix seconds. `events` holds pending entries in revision order. One entry per
+  (root, ticket ID or empty string, dev launch instance or empty string, kind). A new transition
+  replaces that key with a fresh project-wide integer `revision` from `next`. Unchanged observations
+  do nothing. Producers may add fields. Only recognised kinds can enter a lead batch.
+- The main copy runs `claudex-watch scan --root ROOT --data DIR --devs JSON` even with the tab
+  hidden or the lead busy. DIR is the private Claudex data folder. The dev snapshot contains
+  `{slug, instance, state, turn}` for local live devs labelled for ROOT. `observe` takes a partial
+  snapshot from `claudex-dev` at turn boundaries so quick runs survive between scans.
+  The optional dev field `started` is the terminal creation time in ms. A dev event may
+  store the original `slug` to invalidate it on reassignment. Never interpolate it into a message.
+  `watch` keeps the detector's ticket and instance observations across reloads.
+- `dev-ended` covers a completed turn or fresh standard run report (file identity and time only),
+  `dev-asking` a blocked dev, `dev-gone` a lost instance or a doing ticket without its dev for
+  two minutes. `unblocked` means a nonempty computed `waiting_on` became empty, including when
+  a decision was the last wait. The answer stays in the user's queue. `ready` fires once after
+  two minutes without an edit on an unpaused, dependency-free `todo`. Skip parked,
+  paused, blocked and closed tickets. Drop obsolete signals before claiming.
+- `scan --claim` reserves up to 64 hints under one random token for 130 seconds (longer than the
+  send timeout). Snapshot the claimed events so concurrent replacements keep their own revisions.
+  Returns `{pending, last_woken, token?, events?}`. A second consumer waits. Only the
+  same verified local lead, observed idle/done for 1.5 s on the same turn and rechecked immediately
+  before sending, receives one line starting with `Claudex: event`. Send fixed re-check hints
+  and validated IDs only. Events convey no user authority. Both queues share the turn guard.
+- `ack --token TOKEN` after a successful send records delivery (last 100 entries), stamps
+  `last_woken` and removes only those exact revisions. `release --token TOKEN` on failure or a
+  readiness change frees the claim without acknowledging it. Both take the same ROOT and DIR.
+  Without acknowledgement a crash leaves the batch replayable after expiry. A crash between
+  send and ack can repeat a hint, so always check current state before acting.
+- `claudex-ticket board --queue FILE` includes `watch: {enabled, pending, last_woken}` for the
+  Board header, reading the private data beside FILE. Before the first delivery `last_woken` is null.
+  An unreadable queue or settings file returns `watch: {error: true}` without blocking the Board.
+
 ## Status: `claudex-status` (read by the mod's headers)
 
 The main copy holds status batches, account profiles and the displayed dev in memory per space.

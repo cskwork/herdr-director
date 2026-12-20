@@ -309,10 +309,13 @@ class TicketIndex:
                 for dep in ticket.get("depends_on", []):
                     self.blocks.setdefault(dep, []).append(ticket["id"])
 
-    def computed(self, ticket: dict) -> dict:
+    def waiting_on(self, ticket: dict) -> list[str]:
         waiting = [dep for dep in ticket.get("depends_on", []) if self.by_id.get(dep, {}).get("status") != "done"]
         waiting.extend(self.waits.get(ticket["id"], []))
-        return {"spent_min": spent_min(ticket, self.stamp), "waiting_on": waiting,
+        return waiting
+
+    def computed(self, ticket: dict) -> dict:
+        return {"spent_min": spent_min(ticket, self.stamp), "waiting_on": self.waiting_on(ticket),
                 "blocks": self.blocks.get(ticket["id"], [])}
 
 
@@ -890,6 +893,39 @@ def next_event(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     return 0
 
 
+def event_path(directory: Path, root: str) -> Path:
+    return directory / "events" / (hashlib.sha256(root.encode()).hexdigest() + ".json")
+
+
+def watch_enabled(directory: Path, root: str) -> bool:
+    try:
+        projects = json.loads((directory / "state.json").read_text(encoding="utf-8")).get("projects", {})
+    except FileNotFoundError:
+        return True
+    key = root if root in projects else next((k for k in projects if os.path.expanduser(k).rstrip("/") == root), root)
+    return projects.get(key, {}).get("lead", {}).get("watch", True) is True
+
+
+def watch_status(directory: Path, root: str) -> dict:
+    try:
+        enabled = watch_enabled(directory, root)
+        path = event_path(directory, root)
+        try:
+            folder = Folder(os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        except FileNotFoundError:
+            data = {}
+        else:
+            try:
+                data = json.loads(folder.read(path.name) or "{}")
+            finally:
+                folder.close()
+        if data and (data.get("version") != 1 or data.get("root") != root):
+            raise ValueError("invalid event queue")
+        return {"enabled": enabled, "pending": len(data.get("events", [])), "last_woken": data.get("last_woken")}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"error": True}  # Keep the Board usable even if the private queue needs repair.
+
+
 def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     """What the Tickets view shows, bounded: no history and only the most recently updated closed tickets."""
     data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
@@ -918,6 +954,8 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
                                         and matches(e, ticket) for e in queued)
         tickets.append(item)
     out = {"root": root, "path": f"{root}/.claudex/tickets.json", "tickets": tickets, "omitted_done": len(dropped)}
+    if args.queue:
+        out["watch"] = watch_status(args.queue.parent, root)
     if omitted:
         out["omitted_dependencies"] = omitted
     print(json.dumps(out, ensure_ascii=False))
