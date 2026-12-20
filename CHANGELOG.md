@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.26] - 2026-12-20
+
+- Detect outdated lead playbooks and request a full re-read (8e94c82)
+- Guard automatic ticket transitions and track lead activity (916cc5d)
+
 ## [0.1.25] - 2026-12-20
 
 - Choose the project integration level from the bar and move Swap to the ⋯ menu (1821fe7)
