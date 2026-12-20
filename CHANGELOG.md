@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.28] - 2026-12-20
+
+- Clear "Updating…" as soon as a reloaded mod finds an apply it did not start (d9da0f0)
+
 ## [0.1.27] - 2026-12-20
 
 - Allow revision-only edits and Resume on paused tickets (99425a4)
