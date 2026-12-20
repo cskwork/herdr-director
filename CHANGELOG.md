@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.24] - 2026-12-20
+
+- Clear a stuck "Updating…" when a mod reload ends the apply task (12c5522)
+
 ## [0.1.23] - 2026-12-20
 
 - Add Full auto integration with reviewable lead decisions and flagged changes (4001129)
