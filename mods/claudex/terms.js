@@ -8,12 +8,19 @@ export function engineTint(key, agent, fallback) {
   return /^#[0-9a-f]{6}$/i.test(agent?.tile) ? agent.tile : fallback;
 }
 
+export function engineReview(engine) {
+  const tip = engine === "codex"
+    ? "Codex reviews requests. Writes outside the workspace may need approval."
+    : "Claude reviews tools. Access outside the project may need approval.";
+  return { label: "Engine review", tip, danger: false };
+}
+
 // Claude Code permission modes (`permissionMode` in its transcript): [label, tooltip].
 export const PERMISSION = {
   default: ["Default permissions", "Asks before edits and commands"],
   acceptEdits: ["Accept edits", "Edits files without asking; asks before commands"],
   plan: ["Plan mode", "Read-only: plans, does not edit"],
-  auto: ["Auto mode", "A classifier approves safe actions; asks before risky ones"],
+  auto: ["Engine review", engineReview("claude").tip],
   bypassPermissions: ["Bypass permissions", "--dangerously-skip-permissions: acts without asking"],
   dontAsk: ["Don't ask", "Refuses anything not pre-approved"],
 };

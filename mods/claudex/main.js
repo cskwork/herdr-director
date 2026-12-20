@@ -35,7 +35,7 @@
 // missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Switch } from "gpui-base";
-import { ago, claudePermission, codexAccess, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
+import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { FilesPart } from "./files.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
@@ -751,9 +751,9 @@ export default class Claudex extends View {
       if (r !== undefined && (!object(r) || ("engine" in r && !valid(r.engine))
           || (role === "dev" && "engines" in r && (!Array.isArray(r.engines) || r.engines.some((key) => !validKey(key))))
           || (role === "dev" && "agents" in r && (!object(r.agents) || Object.entries(r.agents).some(([key, a]) =>
-            !validKey(key) || !object(a) || ("mode" in a && !["safe", "yolo"].includes(a.mode))
+            !validKey(key) || !object(a) || ("mode" in a && !["safe", "yolo", "auto"].includes(a.mode))
             || (fullEngine(key) ? ["account", "model", "effort"] : ["command"]).some((k) => k in a && typeof a[k] !== "string"))))
-          || ("mode" in r && !["safe", "yolo"].includes(r.mode))
+          || ("mode" in r && !["safe", "yolo"].includes(r.mode) && !(role === "dev" && r.mode === "auto"))
           || ["account", "model", "effort"].some((k) => k in r && typeof r[k] !== "string")))
         throw new Error(`Invalid ${role} settings in state.json`);
     }
@@ -1979,7 +1979,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
   swapRoles(cx) {
-    if (!leadEngine(this.roles().dev.engine)) return;
+    const { dev } = this.roles();
+    if (!leadEngine(dev.engine) || dev.mode === "auto") return;
     if (!this.swapArmed || Date.now() - this.swapArmed >= 4000) {
       const armed = this.swapArmed = Date.now();
       cx.timer.after(4000, cx => { if (this.swapArmed === armed) { this.swapArmed = 0; cx.notify(); } });
@@ -2444,6 +2445,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   // How the session asks before acting: Claude's permission mode, Codex's access preset; else the mode Claudex set.
   accessOf(st) {
     if (!fullEngine(st.engine)) return null;
+    if (st.mode === "auto" && leadEngine(st.engine)) return engineReview(st.engine);
     if (st.engine === "codex") {
       if (st.approval || st.sandbox) return codexAccess(st.approval, st.sandbox);
       const m = this.modeChoices("codex").find((c) => c.value === st.mode);
@@ -2541,10 +2543,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   swapButton(t, roles) {
-    const canSwap = leadEngine(roles?.dev.engine);
+    const review = roles?.dev.mode === "auto";
+    const canSwap = leadEngine(roles?.dev.engine) && !review;
     const armed = canSwap && this.swapArmed && Date.now() - this.swapArmed < 4000;
     const roleText = roles ? `${this.engineName(roles.lead.engine)} leads · ${this.engineName(roles.dev.engine)} devs\n` : "";
     const tip = canSwap ? "Swap the lead and dev settings and restart the lead."
+      : review ? "Engine review is for devs only. Change the default dev's permissions in Settings → Devs to swap."
       : "Only Claude Code or Codex can lead. Choose one as the default in Settings → Devs to swap.";
     return this.btn(t, "claudex-swap", armed ? "Click again: swap" : "⇄ Swap", roleText + tip,
       canSwap ? cx => this.swapRoles(cx) : null, armed ? t.ansi3 : null);
@@ -3210,10 +3214,22 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const line = (label, items) => h_flex().gap(8).items_start()
       .child(h_flex().w(78).h(24).flex_none().items_center().text_color(t.dim).child(label))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(items));
-    const modeLine = (role, R, engine, label) => line(label, this.modeChoices(engine).map(m =>
-      choice(`s-${role}-o-${m.value}`, m.value === "yolo" ? "Auto-approve" : "Ask first", R.mode === m.value,
-        () => { R.mode = m.value; }, `${m.label} · ${m.tip}`)));
     const note = text => div().text_size(11.5).text_color(t.dim).child(text);
+    const modeLine = (role, R, engine, label) => {
+      const items = this.modeChoices(engine).map(m =>
+        choice(`s-${role}-o-${m.value}`, m.value === "yolo" ? "Auto-approve" : "Ask first", R.mode === m.value,
+          () => { R.mode = m.value; }, `${m.label} · ${m.tip}`));
+      if (role !== "dev") return line(label, items);
+      if (leadEngine(engine) && row.installed && row.auto_flags?.length) {
+        const review = engineReview(engine);
+        items.push(choice("s-dev-o-auto", review.label, R.mode === "auto", () => { R.mode = "auto"; },
+          `${engine} ${row.auto_flags.join(" ")} · ${review.tip}`));
+        return v_flex().gap(4).child(line(label, items)).when(R.mode === "auto", el => el.child(note(review.tip)));
+      }
+      if (R.mode !== "auto") return line(label, items);
+      return v_flex().gap(4).child(line(label, items)).child(note(
+        `Engine review unavailable. ${row.auto_error || "Choose another mode before launching."}`).text_color(t.ansi3));
+    };
     const fullSettings = (panel, role, R, engine) => {
       const terms = this.termsFor(engine), efforts = this.efforts(engine);
       const account = role === "dev" && this.devAccountBlocked(engine, R.account, D) ? "" : R.account;

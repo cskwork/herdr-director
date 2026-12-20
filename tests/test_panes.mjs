@@ -1545,6 +1545,63 @@ test("startup and Settings publish only changed local launchers, keeping argv an
   assert.ok(!JSON.stringify(h.published).includes("two words"));
 });
 
+test("Engine review is per verified dev, persists independently of Integration and cannot move to the lead", async () => {
+  const h = host();
+  h.files[state] = JSON.stringify({ projects: { "/project": { lead: { integration: "merge" } } } });
+  h.engines = [
+    { key: "claude", name: "Claude Code", installed: true, allowed: true, auto_flags: ["--permission-mode", "auto"] },
+    { key: "codex", name: "Codex", installed: true, allowed: true, default: true, auto_flags: ["--approve-for-me"] },
+    { key: "agy", name: "Antigravity", installed: true, allowed: true },
+  ];
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  const render = () => { h.labels.length = 0; popup.renderSettings({}); return h.labels.join("\n"); };
+  const click = id => h.clicks[id]({}, h.cx);
+  render();
+  assert.equal(h.clicks["s-lead-o-auto"], undefined);
+  assert.match(h.tips["s-dev-o-auto"], /codex --approve-for-me/);
+  click("s-dev-o-auto");
+  assert.match(render(), /outside the workspace/);
+  click("s-dev-agent-claude");
+  render();
+  assert.match(h.tips["s-dev-o-auto"], /claude --permission-mode auto/);
+  click("s-dev-o-auto");
+  assert.match(render(), /outside the project/);
+  click("s-dev-agent-agy");
+  assert.doesNotMatch(render(), /Engine review/);
+  click("s-save");
+  await h.drain();
+  const project = JSON.parse(h.files[state]).projects[space.folder];
+  assert.equal(project.lead.integration, "merge");
+  assert.equal(project.dev.agents.codex.mode, "auto");
+  assert.equal(project.dev.agents.claude.mode, "auto");
+  const { view } = await h.main();
+  view.renderBar({});
+  assert.match(h.tips["claudex-swap"], /Engine review is for devs only/);
+  view.swapRoles(h.cx);
+  assert.ok(!view.swapArmed);
+  assert.equal(view.accessOf({ engine: "codex", mode: "auto", sandbox: "workspace-write" }).label, "Engine review");
+  assert.notEqual(view.accessOf({ engine: "codex", approval: "on-request", sandbox: "workspace-write" }).label, "Engine review");
+  assert.equal(view.accessOf({ engine: "claude", permission_mode: "auto" }).label, "Engine review");
+});
+
+test("An unavailable saved review mode shows the reason and remains selected until explicitly changed", async () => {
+  const h = host();
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: { agents: { codex: { mode: "auto" } } } } } });
+  h.engines = [{ key: "codex", name: "Codex", installed: true, allowed: true, default: true,
+    auto_flags: [], auto_error: "Could not verify codex --approve-for-me in CLI help." }];
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.renderSettings({});
+  assert.match(h.labels.join("\n"), /Engine review unavailable.*Could not verify/);
+  assert.equal(h.clicks["s-dev-o-auto"], undefined);
+  assert.equal(popup.draft.dev.agents.codex.mode, "auto");
+  h.clicks["s-dev-o-safe"]({}, h.cx);
+  h.clicks["s-save"]({}, h.cx);
+  await h.drain();
+  assert.equal(JSON.parse(h.files[state]).projects[space.folder].dev.agents.codex.mode, "safe");
+});
+
 test("Settings migrates legacy permission, selects and saves a basic default and keeps the lead full", async () => {
   const h = host();
   h.files[catalog] = JSON.stringify({ agents: [gemini] });

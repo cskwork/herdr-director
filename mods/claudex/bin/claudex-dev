@@ -7,7 +7,7 @@ lead talks to it with `hc send` / `hc keys` and follows its agent status (`hc ge
 is the source of truth for settings, commands and labels.
 
     claudex-dev start <name> --cwd DIR [--task T] [--engine KEY] [--model M] [--effort E]
-                      [--mode yolo|safe] [--account DIR|default] [--dry-run]
+                      [--mode yolo|safe|auto] [--account DIR|default] [--dry-run]
     claudex-dev ask   <name> --file PROMPT.md [--expect OUT] [--log LOG] [--timeout S]
     claudex-dev run   <name> --cwd DIR --file PROMPT.md [start options] [--expect OUT] [--log LOG]
                       [--timeout S] [--keep]
@@ -88,7 +88,11 @@ Full engines run the base command plus Claudex's flags:
     - mode safe removes the yolo flags visible in the base (not those inside a wrapper) and adds none: the dev then
       asks before acting, and every approval is an exit 3 for the lead to answer.
 
-Both modes trust the new dev's --cwd. Interactive Claude Code can remember this decision for the repository.
+    - mode auto requires a direct Claude Code (--permission-mode auto) or Codex (--approve-for-me,
+      workspace-write) command with verified local help. Unsupported commands exit 2, including on dry run.
+      The engine reviews requests. The lead answers remaining prompts (exit 3).
+
+All modes trust the new dev's --cwd. Interactive Claude Code can remember this decision for the repository.
 `start` answers its folder dialog once after checking the paths. Antigravity's folder prompt (shown when the base
 brings its own --settings) is answered the same way. Only yolo answers the Bypass Permissions warning.
 
@@ -132,7 +136,8 @@ ENGINE_ALIASES = {"antigravity": "agy"}  # Herdr's catalog key for the Antigravi
 AGY_PROGRAMS = ("agy", "antigravity")  # the Antigravity CLI's executable and its symlink
 # Herdr catalog agents another engine replaces: hidden unless config.json's "engines" names them.
 SUPERSEDED = {"gemini": "agy"}  # Gemini CLI → Antigravity
-MODES = ("yolo", "safe")
+MODES = ("yolo", "safe", "auto")
+AUTO_FLAGS = {"claude": ["--permission-mode", "auto"], "codex": ["--approve-for-me"]}
 IDLE = {"idle", "done"}
 STUCK = {"blocked", "error"}  # the lead must look: exit 3
 SETTINGS_DIR = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "herdr-app")) / "data" / "claudex"
@@ -407,22 +412,27 @@ class DevSettings:
         raise EngineMismatch(f"claudex-dev: --engine {picked} is not allowed: devs run on {self.default}{extra}. "
                              "See Settings (Lead: Lead can also be dev; Devs).")
 
-    def command(self, key: str, cwd: str, agent_command: str) -> tuple[list[str], bool]:
+    def command(self, key: str, cwd: str, agent_command: str, *, pin: bool = False) -> tuple[list[str], bool]:
         entry = self.engines[key]
         argv = base_command(key, self.root, self.cfg, entry, agent_command)
         index = _program_index(argv)
         if index >= len(argv) or not argv[index]:
             raise ValueError(f"missing executable for engine {key}")
-        if argv == entry.run and entry.installed is not None:
+        if argv == entry.run and entry.installed is not None and (not pin or not entry.installed):
             return argv, entry.installed
         # A custom launcher can be local to the dev's worktree or use its own PATH.
         program = argv[index]
         path = next((w[5:] for w in reversed(argv[:index]) if w.startswith("PATH=")), None)
         if os.path.dirname(program):
             program = os.path.join(cwd or self.root, program)
-        elif path is not None:
-            path = os.pathsep.join(os.path.join(cwd or self.root, d) for d in path.split(os.pathsep))
-        return argv, shutil.which(program, path=path) is not None
+        elif path is not None or pin:
+            dirs = path.split(os.pathsep) if path is not None else os.get_exec_path()
+            path = os.pathsep.join(os.path.join(cwd or self.root, d) for d in dirs)
+        executable = shutil.which(program, path=path)
+        if pin and executable:
+            # The dev terminal may have a different PATH from the lead that checked --help.
+            argv[index] = executable
+        return argv, executable is not None
 
     def spec(self, key: str, cwd: str, *, model: str | None = None, effort: str | None = None,
              mode: str = "", account: str | None = None, listing: bool = False) -> DevSpec:
@@ -435,10 +445,16 @@ class DevSettings:
             self.check_engine(key)
         if key not in FULL_ENGINES and any(v is not None for v in (model, effort, account)):
             raise EngineMismatch(f"claudex-dev: basic engine {key} does not support --model, --effort or --account")
-        mode = next((m for m in (mode, (agent or {}).get("mode"), dev.get("mode")) if m in MODES), "yolo")
+        mode = mode or (agent or {}).get("mode", dev.get("mode", "yolo"))
+        if mode not in MODES and not listing:
+            raise EngineMismatch(f"claudex-dev: invalid mode for {key}. Check Settings > Devs.")
+        if mode == "auto" and key not in AUTO_FLAGS and not listing:
+            raise EngineMismatch(f"claudex-dev: --mode auto is not supported by {key}. See Settings > Devs.")
         try:
-            base, installed = self.command(key, cwd, _text((agent or {}).get("command")))
+            base, installed = self.command(key, cwd, _text((agent or {}).get("command")), pin=mode == "auto" and not listing)
         except ValueError as exc:
+            if not listing and mode == "auto":
+                raise EngineMismatch(f"claudex-dev: --mode auto requires a valid {key} base command.") from exc
             if not listing:
                 raise
             log.warning("invalid base command for %s: %s", key, exc)
@@ -484,9 +500,20 @@ def resolve_spec(root: str, engine: str = "", model: str | None = None, effort: 
                  mode: str = "", account: str | None = None, *, cwd: str = "") -> DevSpec:
     """Apply the project's engine and account permissions before building the dev command."""
     if mode and mode not in MODES:
-        raise ValueError(f"unknown mode {mode!r} (yolo or safe)")
+        raise ValueError(f"unknown mode {mode!r} (yolo, safe or auto)")
     settings = DevSettings(root)
-    return settings.spec(canon(engine) or settings.default, cwd, model=model, effort=effort, mode=mode, account=account)
+    configured = settings.dev.get("engine")
+    if not engine and not mode and configured and configured != settings.default:
+        agents = settings.dev.get("agents")
+        saved = agents.get(configured) if isinstance(agents, dict) and isinstance(configured, str) else None
+        if isinstance(saved, dict) and saved.get("mode") == "auto":
+            raise EngineMismatch("claudex-dev: saved engine for --mode auto is unavailable. Check Settings > Devs.")
+    spec = settings.spec(canon(engine) or settings.default, cwd, model=model, effort=effort, mode=mode, account=account)
+    if spec.mode == "auto":
+        error = auto_error(spec, cwd or root)
+        if error:
+            raise EngineMismatch(f"claudex-dev: --mode auto unavailable for {spec.engine}. {error} See Settings > Devs.")
+    return spec
 
 
 def _program_index(argv: list[str], i: int = 0) -> int:
@@ -645,6 +672,44 @@ def _drop_codex_config(argv: list[str], key: str) -> list[str]:
     return out
 
 
+def auto_error(spec: DevSpec, cwd: str) -> str:
+    """Verify the actual CLI, never executing a wrapper, subcommand or custom options to discover support."""
+    engine, base = spec.engine, spec.base
+    if not spec.installed:
+        return "CLI not installed."
+    i = _program_index(base)
+    if _program(base) != engine or any(t.startswith("-") for t in base[:i]):
+        return f"Use {engine} directly without a wrapper or env options."
+    # Allow only options whose effect we know. In particular a config, profile, --add-dir,
+    # permission override or '--' could change the rights or swallow our mode flag.
+    args = base[i + 1:]
+    values = ("--model", "--effort") if engine == "claude" else ("--model", "-m")
+    while args:
+        flag, eq, value = args.pop(0).partition("=")
+        if engine == "codex" and flag in ("--no-daemon", "--no-alt-screen") and not eq:
+            continue
+        if not eq and args:
+            value = args.pop(0)
+        if flag not in values or not value or value.startswith("-"):
+            return f"Remove custom base options from the {engine} command."
+    command = with_account(base[:i + 1], engine, spec.account)
+    try:
+        result = subprocess.run([*command, "--help"], cwd=cwd, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, errors="replace", timeout=1.8, check=False)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return f"Could not check {engine} --help."
+    # Claude wraps the choices across lines. An unrelated 'auto' elsewhere is insufficient.
+    help_text = result.stdout
+    if engine == "claude":
+        supported = re.search(r'(?m)^\s*--permission-mode\s+[^\n]*(?:\n[ \t]+[^-\s][^\n]*)*', help_text)
+        verified = supported and re.search(r'''["']auto["']''', supported.group())
+    else:
+        verified = re.search(r"(?m)^\s*--approve-for-me(?:\s|$)", help_text)
+    if result.returncode or not verified:
+        return f"Could not verify {engine} {' '.join(AUTO_FLAGS[engine])} in CLI help."
+    return ""
+
+
 def statusline_command() -> str:
     """claudex-statusline beside this script or on PATH, '' when not installed."""
     here = Path(__file__).resolve().parent / "claudex-statusline"
@@ -656,6 +721,8 @@ def statusline_command() -> str:
 def build_argv(spec: DevSpec) -> list[str]:
     """The dev's full argv: the base command plus Claudex's flags (rules in the module docstring)."""
     argv = list(spec.base)
+    if spec.mode == "auto":
+        argv.extend(AUTO_FLAGS[spec.engine])
     if spec.engine not in FULL_ENGINES:
         if spec.mode == "yolo":
             argv.extend(flag for flag in YOLO_FLAGS.get(spec.engine, ()) if flag not in argv)
@@ -1257,10 +1324,14 @@ def list_engines(root: str, cwd: str = "") -> list[dict]:
     for key, entry in settings.engines.items():
         spec = settings.spec(key, cwd, listing=True)
         command = redacted(spec.base)
+        review = {}
+        if key in AUTO_FLAGS:
+            error = auto_error(spec, cwd or root)
+            review = {"auto_flags": [] if error else AUTO_FLAGS[key], "auto_error": error}
         rows.append({"key": key, "name": entry.name, "installed": spec.installed,
                      "allowed": key in settings.allowed, "default": key == settings.default,
                      "support": "full" if key in FULL_ENGINES else "basic", "command": command,
-                     "yolo_flags": YOLO_FLAGS.get(key, []),
+                     "yolo_flags": YOLO_FLAGS.get(key, []), **review,
                      "settings": {"model": spec.model, "effort": spec.effort, "mode": spec.mode,
                                   "account": spec.account, "command": shlex.join(command)}})
     return rows
@@ -1437,7 +1508,7 @@ def start(name: str, cwd: str, task: str = "", effort: str | None = None, model:
             dialog = claude_dialog(text, cwd, root, info) if spec.engine == "claude" else agy_dialog(text, cwd, info)
             if dialog:
                 if dialog[0] == "bypass" and spec.mode != "yolo":
-                    raise StartupBlocked(f"{term} shows Claude Code's {dialog[0]} dialog (mode safe: answer it with "
+                    raise StartupBlocked(f"{term} shows Claude Code's {dialog[0]} dialog (mode {spec.mode}: answer it with "
                                        f"`claudex-dev reply {name} --keys ...`):\n{text}")
                 if dialog[0] not in answered:
                     hc("keys", dev.address, *dialog[1])

@@ -173,6 +173,28 @@ unpaused `todo` tickets assigned to a dev with no `waiting_on` and no live dev o
 from current capacity. The lead records the refusal in a comment and rechecks ready tickets
 when a dev exits. Neither the hint nor the comment authorizes work.
 
+### Engine review for devs
+
+`auto` follows the same dev mode precedence as `safe` and `yolo`. Settings saves it in
+`dev.agents[<key>].mode`. It never changes `lead.integration`. The lead cannot use this profile,
+so Swap is disabled while the default dev uses it. The lead handles remaining prompts (exit 3).
+
+| Dev | Native options | Scope |
+|---|---|---|
+| Claude Code | `--permission-mode auto` | Claude reviews tool requests. External paths may require approval. Claudex adds no sandbox. |
+| Codex | `--approve-for-me` | Codex reviews approval requests for the initial conversation with workspace-write. External writes can require approval. |
+
+Folder trust, account, model, effort, status line and Herdr TUI rules still apply. Claudex grants no
+extra directories, including for a brief or report outside the worktree. Only direct engine commands
+with simple environment prefixes and verifiable options qualify. Wrappers, conflicting options,
+unverified CLI versions, Antigravity and basic engines cannot launch with `auto`.
+
+For Claude and Codex, `claudex-dev engines --json` adds `auto_flags` (the native argv above when
+verified, otherwise `[]`) and `auto_error` (empty or a reason). Settings offers Engine review only
+when verified. An unavailable saved choice stays visible as a warning until changed. Both launch
+and dry run pin the CLI path checked with local help and refuse an unsupported mode with exit 2
+before contacting Herdr. There is no automatic retry with another profile.
+
 ## Install: `install.sh` and its manifest `data/claudex/install.json`
 
 `install.sh` puts `mods/claudex` → `$HERDR_APP_HOME/mods/claudex`, `mods/claudex/lead` → `data/claudex/lead`,
@@ -297,7 +319,7 @@ or `--account` with exit 2. The table covers full engines.
 
 | Engine | yolo flags | model | effort | resume a session |
 |---|---|---|---|---|
-| codex | `--dangerously-bypass-approvals-and-sandbox` (+ always, both modes: `--no-daemon -c 'tui.alternate_screen="never"'`) | `-m <model>` | `-c model_reasoning_effort="<e>"` | `codex resume <session_id>` (+ same flags) |
+| codex | `--dangerously-bypass-approvals-and-sandbox` (+ always: `--no-daemon -c 'tui.alternate_screen="never"'`) | `-m <model>` | `-c model_reasoning_effort="<e>"` | `codex resume <session_id>` (+ same flags) |
 | claude | `--dangerously-skip-permissions` | `--model <model>` | `--effort <e>` (Claude Code's own flag, `max` included) | `claude --resume <session_id>` |
 | agy | `--dangerously-skip-permissions` (+ always, both modes: `--settings '{"trustedWorkspaces":["<cwd>"]}'`, session only, unless the base has its own `--settings`) | `--model <id>` | `--effort <e>` | devs only (no lead resume) |
 
@@ -393,7 +415,7 @@ keeps the pick (`account`), the mod and `claudex-dev` apply it.
 
 ## Dev terminal (written by `claudex-dev`, read by the mod)
 
-`claudex-dev start` and `run` treat the new dev's resolved `--cwd` as trusted in both modes. This leaves
+`claudex-dev start` and `run` treat the new dev's resolved `--cwd` as trusted in all modes. This leaves
 command approvals in `safe` mode to the lead. For direct Codex commands, including those prefixed with
 environment assignments, remove both `--yolo` and `--dangerously-bypass-approvals-and-sandbox`. Add one long
 flag only in yolo mode. Command previews redact environment assignments and sensitive options. Wrapper warnings
@@ -718,8 +740,9 @@ Status cache and snapshot writes use private, unique files in the destination di
   `/effort` or `/model` change), then `--effort`, then the matching `sessions/<pid>.json` file.
   With a known account, fall back to `modelSettings[model].effortLevel` (try the exact ID first, then
   remove a context suffix such as `[1m]`), top-level `effortLevel`, the account fallback, then `default`.
-- `mode`: `yolo` (Claude `bypassPermissions`, Codex never-ask + no sandbox) or `safe`; kept for compatibility. The
-  headers show the engine's own terms from the next three fields.
+- `mode`: `yolo` (Claude `bypassPermissions`, Codex never-ask + no sandbox), `auto` (Claude `auto`,
+  Codex `--approve-for-me` with compatible live policy), or `safe`. Codex on-request with workspace-write
+  alone does not establish engine review. Live permissions take precedence over launch flags.
 - `permission_mode` (Claude; `null` for Codex or when unknown): the raw Claude Code permission mode, from the
   transcript's last `permission-mode` entry or prompt `permissionMode`, else the launch flags, else the settings'
   `permissions.defaultMode`: `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, `dontAsk` or any newer

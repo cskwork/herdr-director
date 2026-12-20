@@ -146,7 +146,7 @@ point the brief to them by path. Never restate them from memory.
 |---|---|
 | One shot (start, brief, wait, stop) | `claudex-dev run <slug> --cwd <worktree> --file <brief> --task "<title>" --expect <report> --log <log>` |
 | Several rounds | `claudex-dev start <slug> --cwd <worktree> --task "<title>"` then `claudex-dev ask <slug> --file <brief> --expect <report> --log <log>` |
-| Adjust a dev's settings | `--model`, `--effort`, `--mode yolo\|safe` on `start` / `run` |
+| Adjust a dev's settings | `--model`, `--effort`, `--mode yolo\|safe\|auto` on `start` / `run` |
 | Wait for a turn already running | `claudex-dev wait <slug>` |
 | Answer a dev that asks | `claudex-dev reply <slug> "<answer>"`, `--file <answer.md>`, or `--keys down enter` for a menu or an approval; `reply` then waits for the turn like `ask` |
 | See the dev's screen | `hc read cx-<slug>` |
@@ -172,6 +172,16 @@ they arrive and review finished work.
   still idle, before `ask` has sent its brief). Give a long `--timeout` to
   blocking commands, or loop on `wait` (exit 2 = still working).
 
+### Engine review for devs
+
+Respect the saved profile. With `auto`, Claude Code reviews tool requests (`--permission-mode auto`).
+Codex reviews approval requests in its workspace-write sandbox (`--approve-for-me`, initial conversation).
+Check `auto_flags` and `auto_error` in `claudex-dev engines --json` or preview the same start with
+`--dry-run`. If review is unavailable (exit 2), report the reason. Never retry with bypass or drop
+the requested mode. On exit 3, answer remaining prompts within the brief, including requests for
+specific paths outside the worktree such as the brief or report. Never approve a switch to bypass.
+Reviewing a command gives no permission to integrate the branch (§8).
+
 ## 6. Exit codes
 
 | Code | Meaning | What you do |
@@ -186,7 +196,7 @@ they arrive and review finished work.
 | 75 | `start` or `run` found no free dev slot | keep the ticket in `todo`, comment once and retry when a dev exits (below) |
 
 On exit 3, decide like a tech lead: technical questions, scope reading, "may I run X" inside the brief: answer.
-An approval prompt (a dev in `safe` mode): approve only what the brief allows. Only a user matter (section 1)
+For approval prompts in `safe` or `auto` mode, approve only what the brief allows. Only a user matter (section 1)
 goes to the user, batched with your other questions; tell the dev to continue with the rest meanwhile.
 
 ### Waiting for a dev slot

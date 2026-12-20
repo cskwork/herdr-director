@@ -37,7 +37,7 @@ Sources
   rate limits). `approval_policy` is a string (untrusted, on-failure, on-request, never) or an object
   (`{"granular": {...}}` → "granular"); `sandbox_policy` is `{"type": ...}` (read-only, workspace-write,
   danger-full-access). Without a turn_context yet: the launch flags (yolo flag, -a/--ask-for-approval, -s/--sandbox,
-  --full-auto).
+  --full-auto, --approve-for-me).
 - Account: the engine's config dir of the process (CLAUDE_CONFIG_DIR / CODEX_HOME in its environment,
   else ~/.claude / ~/.codex when readable, unknown without process information), resolved. Label = the account's email (Claude: `oauthAccount.emailAddress` of
   `~/.claude.json` then `~/.claude/.claude.json` for the default dir, `<dir>/.claude.json` otherwise; Codex: the
@@ -795,7 +795,7 @@ def claude_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cac
             perm = perm or "bypassPermissions"
     if not perm:
         perm = _dict(settings.get("permissions")).get("defaultMode")
-    st["mode"] = "yolo" if perm == "bypassPermissions" else "safe"
+    st["mode"] = "yolo" if perm == "bypassPermissions" else "auto" if perm == "auto" else "safe"
     st["permission_mode"] = perm if isinstance(perm, str) and perm else None
     st["account"] = account_of("claude", config, cache) if config else None
 
@@ -1123,6 +1123,12 @@ def codex_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cach
         st["mode"] = "safe"
     if not tc:
         st["approval"], st["sandbox"] = codex_flags_policy(argvs, yolo_flag)
+    # on-request alone can still send requests to a person. Never mask a changed live policy.
+    reviewed = any(isinstance(a, list) and _is_cmd(a, "codex") and "--approve-for-me" in a for a in argvs)
+    if reviewed and st["mode"] != "yolo" and st["approval"] in (None, "on-request") \
+            and st["sandbox"] in (None, "workspace-write") and tc.get("approvals_reviewer") != "user":
+        st["mode"] = "auto"
+        st["sandbox"] = "workspace-write"
     st["account"] = account_of("codex", home, cache) if home else None
 
     inf = _dict(tail.get("info"))

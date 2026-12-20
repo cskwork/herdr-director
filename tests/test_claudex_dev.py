@@ -321,6 +321,18 @@ def test_engines_json_and_text(settings, started, capsys):
     assert cd.AGENTS.read_bytes() == before
 
 
+def test_invalid_saved_mode_allows_discovery_but_refuses_launch(settings, started, capsys, caplog):
+    dev = {"agents": {"codex": {"mode": "typo"}, "claude": {"mode": "safe"}}}
+    settings.write(state={"projects": {settings.root: {"dev": dev}}},
+                   agents=[{"key": key, "run": [key], "installed": False} for key in ("codex", "claude")])
+    assert cd.main(["engines", "--json"]) == 0
+    modes = {row["key"]: row["settings"]["mode"] for row in json.loads(capsys.readouterr().out)}
+    assert modes["codex"] == "typo" and modes["claude"] == "safe"
+    assert cd.main(["engines"]) == 0
+    assert cd.main(["start", "x", "--dry-run"]) == 2
+    assert "invalid mode for codex" in caplog.text
+
+
 def test_agent_settings_per_engine(settings):
     root = settings.root
     dev = {"engine": "codex", "engines": ["claude"], "model": "legacy", "effort": "low", "mode": "safe",
@@ -1105,6 +1117,83 @@ def test_start_codex_until_idle(started, tmp_path):
     (run,) = hc.sent("run")
     assert "claudex.engine=codex" in run and not any(a.startswith("claudex.lead") for a in run)
     assert _dev_argv(run, "codex")[:4] == ["env", "-u", "CODEX_HOME", "codex"]
+
+
+@pytest.mark.parametrize("engine,help_text,flags", [
+    ("claude", '--permission-mode <mode>  Permission mode\n   (choices: "plan",\n    "auto", "manual")',
+     ["--permission-mode", "auto"]),
+    ("codex", "  --approve-for-me\n    Review using workspace-write", ["--approve-for-me"]),
+])
+def test_engine_review_discovery_launch_and_downgrade(settings, started, engine, help_text, flags, monkeypatch, caplog):
+    cli = settings.tmp / engine
+    cli.write_text(f"""#!/bin/sh
+test "$1" = --help && test "$#" = 1 && test "$CHECK" = yes || exit 1
+echo '{help_text}'
+""")
+    cli.chmod(0o700)
+    dev = {"engine": engine, "mode": "yolo", "agents": {engine: {"mode": "auto", "model": "chosen"}}}
+    settings.write(config={engine: f"CHECK=yes PATH={shlex.quote(str(settings.tmp))} {engine}"},
+                   state={"projects": {settings.root: {"dev": dev}}})
+    row = next(r for r in cd.list_engines(settings.root) if r["key"] == engine)
+    assert row["auto_flags"] == flags and not row["auto_error"] and row["settings"]["mode"] == "auto"
+    preview = cd.start("x", settings.root, dry_run=True)
+    assert shlex.join(flags) in preview and "dangerously" not in preview and "--add-dir" not in preview
+    real_run = subprocess.run
+    hc = started([None, ("idle", 0)])
+    dispatch = subprocess.run
+    monkeypatch.setattr(cd.subprocess, "run", lambda args, **kw:
+                        (real_run if args[-1] == "--help" else dispatch)(args, **kw))
+    assert cd.start("x", settings.root).fresh
+    (run,) = hc.sent("run")
+    argv = _dev_argv(run, engine)
+    assert str(cli) in argv  # the verified binary even when Herdr has a different PATH
+    assert argv.count(flags[0]) == 1 and argv[argv.index(flags[0]):][:len(flags)] == flags
+    assert "chosen" in argv and cd.YOLO_FLAGS[engine][0] not in argv
+    if engine == "codex":
+        assert "--no-daemon" in argv and cd.CODEX_ALT_SCREEN in argv and "trust_level" in str(argv)
+    assert not cd.start("x", settings.root, mode="auto").fresh
+    with pytest.raises(RuntimeError, match="incompatible launch"):
+        cd.start("x", settings.root, mode="yolo")
+    # An older version (even one mentioning auto elsewhere) must fail before contacting hc.
+    cli.write_text("#!/bin/sh\necho '--permission-mode <mode> (choices: \"plan\")\n  --other \"auto\"\n  --approve-for-me-later'\n")
+    hc.calls.clear()
+    for opts in ([], ["--dry-run"]):
+        assert cd.main(["start", "x", "--cwd", settings.root, *opts]) == 2
+    assert not hc.calls and "Could not verify" in caplog.text
+    assert flags[0] not in cd.start("x", settings.root, dry_run=True, mode="safe")
+
+
+@pytest.mark.parametrize("engine,base", [
+    ("codex", "mise codex"), ("claude", "mise claude"), ("codex", "env -S 'other' codex"),
+    ("claude", "claude --dangerously-skip-permissions"), ("claude", "claude --permission-mode=bypassPermissions"),
+    ("claude", "claude --settings private"), ("codex", "codex --yolo"),
+    ("codex", "codex -capproval_policy=never"), ("codex", "codex -s danger-full-access"),
+    ("codex", "codex --add-dir /"), ("codex", "codex --"), ("agy", "agy"), ("gemini", "gemini"),
+])
+def test_engine_review_refuses_unverifiable_commands(settings, started, engine, base, caplog):
+    dev = {"engine": engine, "agents": {engine: {"mode": "auto"}}}
+    settings.write(config={engine: base, "engines": KEEP_GEMINI}, agents=[GEMINI],
+                   state={"projects": {settings.root: {"dev": dev}}})
+    hc = started([])
+    assert cd.main(["start", "x", "--cwd", settings.root]) == 2
+    assert cd.main(["start", "x", "--dry-run", "--mode", "auto"]) == 2
+    assert "--mode auto" in caplog.text and "private" not in caplog.text and not hc.calls
+
+
+def test_missing_review_engine_never_launches_fallback_default(settings, started, caplog):
+    dev = {"engine": "missing", "agents": {"missing": {"mode": "auto"}}}
+    settings.write(state={"projects": {settings.root: {"dev": dev}}})
+    hc = started([])
+    assert cd.main(["start", "x", "--cwd", settings.root]) == 2
+    assert "--mode auto" in caplog.text and not hc.calls
+
+
+def test_engine_review_leaves_approval_to_lead(settings, started, monkeypatch):
+    hc = started([None, "starting"], screen="Bypass Permissions mode\n 1. No, exit\n 2. Yes, I accept")
+    monkeypatch.setattr(cd, "auto_error", lambda spec, cwd: "")
+    assert cd.main(["run", "x", "--cwd", settings.root, "--file", _brief(settings.tmp),
+                    "--mode", "auto", "--engine", "claude"]) == 3
+    assert not hc.sent("keys")
 
 
 def test_basic_dev_lifecycle(started, settings, tmp_path):

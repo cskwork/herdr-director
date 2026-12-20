@@ -594,7 +594,7 @@ def test_compact_line_parts():
 
 @pytest.mark.parametrize("perm", ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"])
 def test_claude_permission_mode_raw(env, perm):
-    """The last permission mode of the transcript is reported as is; mode stays yolo / safe."""
+    """Keep the raw permission mode as well as the matching Claudex profile."""
     config = env["home"] / ".claude"
     _claude_term(env, cwd="/work/app", pid=200, argv=["claude"])
     (config / "sessions").mkdir(parents=True)
@@ -606,7 +606,7 @@ def test_claude_permission_mode_raw(env, perm):
     ])
     st = _run_status("t1")["t1"]
     assert st["permission_mode"] == perm
-    assert st["mode"] == ("yolo" if perm == "bypassPermissions" else "safe")
+    assert st["mode"] == {"bypassPermissions": "yolo", "auto": "auto"}.get(perm, "safe")
     assert st["approval"] is None and st["sandbox"] is None
 
 
@@ -635,7 +635,22 @@ def test_codex_approval_and_sandbox_from_turn_context(env, approval, sandbox, wa
                                                    "sandbox_policy": {"type": sandbox, "network_access": False}}}])
     st = _run_status("t2")["t2"]
     assert (st["approval"], st["sandbox"]) == want
+    assert st["mode"] != "auto"
     assert st["permission_mode"] is None
+
+
+@pytest.mark.parametrize("policy,sandbox,mode", [
+    ("on-request", "workspace-write", "auto"), ("never", "danger-full-access", "yolo"),
+    ("on-request", "read-only", "safe"),
+])
+def test_codex_engine_review_respects_live_policy(env, policy, sandbox, mode):
+    _codex_term(env, argv=["codex", "--approve-for-me"])
+    st = _run_status("t2")["t2"]
+    assert (st["mode"], st["sandbox"]) == ("auto", "workspace-write")
+    _rollout(env["home"], "rollout-p-policy0001.jsonl", "/work/wt", _iso(NOW_MS / 1000 - 599),
+             [{"type": "turn_context", "payload": {"approval_policy": policy, "sandbox_policy": {"type": sandbox}}}])
+    st = _run_status("t2")["t2"]
+    assert (st["mode"], st["approval"], st["sandbox"]) == (mode, policy, sandbox)
 
 
 @pytest.mark.parametrize("argv, want", [

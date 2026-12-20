@@ -180,6 +180,11 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
   until it exits, even while idle or paused. Lowering the limit keeps current devs running.
 - **Auto-approve** lets an agent act without asking. **Ask first** keeps the tool's own approval prompts.
   The lead answers the devs' prompts within the scope of their task.
+- **Engine review** is a third choice under **Devs**. Select Claude Code or Codex, choose **Engine review**
+  and click **Save**. Claude Code reviews tool requests in auto mode. Codex reviews approval requests
+  for the initial conversation in its workspace-write sandbox. Paths outside the project, including
+  a report in another folder, may still need approval. The lead handles remaining prompts.
+  Integration stays separate. Swap is disabled while the default dev uses Engine review.
 - **Save** keeps the lead running. **Save and restart lead** restarts it once it is idle and resumes the conversation
   when the engine and account are unchanged. Devs pick up new settings at their next start.
 - **Changelog** lists the releases and has the same **Update** button as the bar.
@@ -274,6 +279,12 @@ Search for **Claudex** in Herdr's command palette. If you installed Claudex from
 **The installer says Claude Code or Codex is missing.**
 One tool is enough. Select it for both roles in **Settings** and click **Save**. With Codex alone, the first
 Claude launch may leave a shell prompt in the lead pane: click **Start lead** after saving.
+
+**Engine review is missing or unavailable.**
+Claudex checks the local CLI's help when you open Settings and again before launch. Claude Code must
+list `auto` under `--permission-mode` and Codex must offer `--approve-for-me`. Check that the configured
+command runs the CLI directly, without a wrapper or custom permission flags. If support disappears,
+Claudex keeps the saved choice and refuses to launch. Update the CLI or choose another mode in Settings.
 
 **A dev card says Needs lead.**
 The dev is waiting for an answer or an approval. Click its card to see the prompt. The lead answers technical
