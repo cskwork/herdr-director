@@ -144,7 +144,10 @@ function host() {
   };
   const tickets = load("tickets", "{ TicketsPart, ticketCommand }", { TextareaState: imports.InputState });
   const FilesPart = load("files", "FilesPart", { ...tickets, ...git });
-  const { Claudex, FEED_ARGV } = vm.runInNewContext(source + "\n({ Claudex, FEED_ARGV })", { ...imports, ...tickets, ...git, FilesPart });
+  // The update state lives on globalThis so that it outlives a module reload. Tests can reach it here.
+  h.updatesStore = {};
+  const { Claudex, FEED_ARGV } = vm.runInNewContext(source + "\n({ Claudex, FEED_ARGV })",
+    { ...imports, ...tickets, ...git, FilesPart, [Symbol.for("claudex.updates")]: h.updatesStore });
   h.feedArgv = FEED_ARGV;
   h.init = (props) => {
     h.props = props;
@@ -1352,6 +1355,25 @@ test("a lost apply (mod reloaded during install) stops showing Updating after th
   assert.ok(h.render().includes("Updating…"));
   h.check = { current: "0.1.5", latest: "0.1.5", checked_at: 456, available: false, error: null };
   await h.poll(200000);
+  const labels = h.render();
+  assert.ok(!labels.includes("Updating…"));
+  assert.deepEqual(labels.slice(0, 3), ["Claudex", "v0.1.5", "Check for updates"]);
+});
+
+test("an apply started by an earlier copy of the module (reloaded by install.sh) stops showing Updating at once", async () => {
+  const h = await updateHost();
+  await h.poll(4000);
+  h.render();
+  const exec = h.exec;
+  h.exec = (cmd, args) => args[1] === "apply" ? new Promise(() => {}) : exec(cmd, args);
+  h.click("claudex-update");
+  h.drain();
+  assert.ok(h.render().includes("Updating…"));
+  await h.poll(4000);
+  assert.ok(h.render().includes("Updating…"), "the copy that started the apply keeps waiting for it");
+  h.updatesStore.owner = {}; // install.sh reloaded the module: the apply belongs to the old copy
+  h.check = { current: "0.1.5", latest: "0.1.5", checked_at: 456, available: false, error: null };
+  await h.poll(4000);
   const labels = h.render();
   assert.ok(!labels.includes("Updating…"));
   assert.deepEqual(labels.slice(0, 3), ["Claudex", "v0.1.5", "Check for updates"]);

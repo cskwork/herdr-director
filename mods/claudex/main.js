@@ -155,11 +155,16 @@ const updates = globalThis[Symbol.for("claudex.updates")] ??= {};
 let nextUpdateCheck = 0;
 
 const APPLY_MS = 180000;
+// Each load of this module gets its own token. An apply started by an earlier copy cannot report back.
+const MODULE = {};
 // install.sh reloads this mod, which can end the task awaiting apply while `updates` (on globalThis)
-// survives. A busy flag older than the apply timeout belongs to such a lost task: drop it and re-check.
+// survives. A busy flag set by an earlier copy of the module, or older than the apply timeout, belongs
+// to such a lost task: drop it and re-check at once (the check reports the installed version).
 function expireUpdate() {
-  if (!updates.busy || Date.now() - (updates.busyAt || 0) < APPLY_MS + 30000) return false;
+  if (!updates.busy) return false;
+  if (updates.owner === MODULE && Date.now() - (updates.busyAt || 0) < APPLY_MS + 30000) return false;
   updates.busy = false;
+  updates.owner = null;
   nextUpdateCheck = 0;
   return true;
 }
@@ -232,6 +237,7 @@ function applyUpdate(cx, space, version) {
   if (updates.busy || !version || updates.latest !== version) return;
   updates.busy = true;
   updates.busyAt = Date.now();
+  updates.owner = MODULE;
   updates.space = space;
   updates.notice = null;
   redraw();
