@@ -2,6 +2,12 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.19] - 2026-12-20
+
+- Wake verified idle leads with private project event batches (8af6530)
+- Add investigation tickets with Markdown review and confirmed implementation (c5e9613)
+- Add To decide to the Board with revision-checked answers and linked ticket waits (04cde53)
+
 ## [0.1.18] - 2026-12-20
 
 - Add engine-reviewed dev permissions for Claude Code and Codex (32bb7eb)
