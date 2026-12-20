@@ -435,14 +435,17 @@ identify only the program and failed hc commands report only the operation and a
   match the main checkout. Never accept a home folder or a list of worktrees. Claude Code may remember
   the decision. Claudex doesn't edit either engine's config.
 
-A herdr-core terminal **without a pane**, name `cx-<slug>` (≤ 32 chars of `[a-z0-9-_]`), labels:
+A dev runs in a herdr-core terminal **without a pane** named `cx-<slug>` (≤ 32 characters).
+Use the exact slug for tickets and devs. It must contain 1–29 lowercase ASCII letters, digits,
+underscores or hyphens, with no leading or trailing hyphen and no reserved `cx-` prefix.
+Reject aliases instead of normalizing or truncating them.
 
 | Label | Value |
 |---|---|
 | `claudex.role` | `dev` |
 | `claudex.engine` | the selected engine key, including basic engines |
 | `claudex.task` | `--task`, else the first Markdown heading (`#` through `######`) for `run`, else the slug. Separate `start` needs `--task` for a title |
-| `claudex.slug` | full original dev slug, before normalization or truncation |
+| `claudex.slug` | exact dev slug |
 | `claudex.number` | positive decimal integer N, displayed as Dev #N within the project |
 | `claudex.launch` | SHA-256 of the resolved working directory, mode, feed setting and effective engine command including the account |
 | `claudex.instance` | unique random value per launch |
@@ -475,10 +478,16 @@ engine, working directory and launch settings.
   including at startup. Engine or account refusals also exit 2. Bad input and missing reports exit 1
   except for the paused ticket case below. Automatic stop after success requires a dev created by this
   invocation that remains idle or done, no active pause and no `--keep`. Reused devs stay open.
-- After a dispatched `run` finishes waiting and checks any expected report, it tries to move every
-  `doing` ticket in the project with that exact dev slug to `review`, on success or failure.
-  It uses `claudex-ticket` as `lead`. Ticket errors leave the run's exit code unchanged.
-  The lead still reviews the work and closes the ticket.
+- `start`, `run`, `ask` and `reply` refuse dispatch with exit 2 if any open ticket for that exact
+  slug belongs to `lead` or `user`. Name the ticket and assignee. Away restrictions still apply.
+  Launch or reuse and successful input clear lead activity. Sending a turn with `ask` (including
+  `run`) or `reply` also returns `review` to `doing` when `waiting_on` is empty.
+- `run`, `ask`, `reply` and `wait` move `doing` to `review` on a completed turn (0), a missing
+  expected report (1, lead comment `Dev turn ended without a report`) or disappearance
+  (4, `Dev exited: <reason>`). Timeout (2), a blocked or errored dev (3), pause (5), bad input
+  and failed delivery leave status alone. Explicit `stop` moves `doing` to `review` with
+  `Dev stopped`. Automatic writes require the exact slug, dev assignment, unpaused state,
+  expected status and unchanged ticket revision. Ticket write errors preserve the turn exit code.
 - Keep the input, `--log` and `--expect` paths distinct. Outputs must be regular files without symlinks
   in their paths or extra hard links. Replace logs atomically from a private file after a successful,
   nonempty history read. Stage an existing report beside the original before sending. Restore it on
@@ -598,6 +607,16 @@ current folder). Outside Git, that folder is the root.
   `--all` includes every status in both formats. `show ID --json` returns one ticket.
   `set ID` updates fields (`--dev none` clears the slug and number). `done ID`
   sets status to `done`. `learned` prints `.claudex/learned.md`, where the view records user reassignments.
+- With `--json --with-revision`, `list` and `show` include an opaque `revision` of the stored ticket. Pass it to
+  `set ID --if-revision TOKEN --if-status doing --if-dev SLUG --if-assignee dev` for a conditional
+  edit. Any guard requires an unpaused ticket. `--if-ready` also requires empty `waiting_on`.
+  Check all supplied conditions under the writer lock. A mismatch exits 4 without writing.
+- `set ID --activity preparing|reviewing|integrating|fixing|none` sets `activity` to
+  `{"by":"lead","phase":"reviewing","at":"2026-12-20T12:00:00Z"}` with the selected phase
+  and current UTC timestamp, or null for `none`. Missing means null. Activity alone leaves
+  history, `updated_at` and notifications intact. Clear it on dev handoff and when entering
+  `done`, `canceled` or `blocked`. Text list and show append e.g. `lead:reviewing` after the
+  owner, with `(stale)` at 30 minutes or older. JSON retains the timestamp.
 - `add` and `set` accept `--estimate N` (AI dev minutes, integer ≥ 1) or `--estimate none` to clear it.
   `--comment TEXT` appends a comment, even by itself on `set`. Creating or moving a ticket into `blocked`
   (waiting for the user or an external dependency) or `canceled` (dropped) requires a comment, else exit 1.
@@ -643,7 +662,7 @@ current folder). Outside Git, that folder is the root.
 - File format `{"version": 1, "next": 1, "tickets": []}`. Each ticket has `id` (`T-<next>`, then increment),
   `title`, `detail`, `assignee` (`lead` by default, `dev` or `user`), `status` (board order `backlog`, `todo` by default,
   `doing`, `blocked`, `review`, `done`, `canceled`), `dev` (slug or null), `created_at`, `updated_at` and `history`.
-- Optional `dev_number` stores a positive integer. On launch or reuse, update it on all open tickets
+- Optional `dev_number` stores a positive integer. On launch or reuse, update it on unpaused, open Dev tickets
   with that exact slug, preserving history, timestamps and notifications. Closed tickets keep their number.
   `set --dev SLUG` takes the number from the matching live dev of this project when available.
   Keep the number after stop and clear it on reassignment if the new dev has no number.
@@ -767,7 +786,7 @@ a decision. Its revision starts at 1 and increases on every change.
   to tell the lead to leave it alone, without interrupting the dev or setting `paused_at`. Only `pause`
   can be delivered while parked. Moving it to `todo` queues `new`, or `now` for Force now.
 - `--json` on `add`, `set`, `comment` and `done` prints
-  `{id, root, changed, notify: {kind, revision} | null, queued, dev, dev_number?, spent_min, waiting_on, blocks}`
+  `{id, root, changed, notify: {kind, revision} | null, queued, dev, dev_number?, activity, spent_min, waiting_on, blocks}`
   (`root` is the resolved project root).
 - **Trust boundary.** A pending `notify_lead` in `tickets.json` is never enough: the file travels with the
   project (clone, pull, checkout). The mod delivers only events in the user's private queue
@@ -810,7 +829,7 @@ a decision. Its revision starts at 1 and increases on every change.
   **dispatching** for two minutes after `updated_at`, then a static **dev stopped** pill.
   Queued `new`, `now` and `reopen` notifications still show **dispatching** until the lead picks them up.
 - When a turn ends without the `--expect` file and an open, paused ticket names that dev,
-  `claudex-dev ask`, `run` and `wait` exit 5 and print the ticket ID on stderr. Even `run` keeps the
+  `claudex-dev ask`, `run`, `reply` and `wait` exit 5 and print the ticket ID on stderr. Even `run` keeps the
   dev open without `--keep`.
 
 ### Away mandates and return summaries

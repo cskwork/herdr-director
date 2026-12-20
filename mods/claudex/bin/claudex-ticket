@@ -24,6 +24,7 @@ from statistics import median
 log = logging.getLogger("claudex-ticket")
 
 ASSIGNEES = ("lead", "dev", "user")
+PHASES = ("preparing", "reviewing", "integrating", "fixing")
 STATUSES = ("backlog", "todo", "doing", "blocked", "review", "done", "canceled")
 CLOSED = ("done", "canceled")
 REASON_KINDS = {"blocked": "blocked", "canceled": "cancel"}  # statuses that require a comment
@@ -329,7 +330,8 @@ class TicketIndex:
         return waiting
 
     def computed(self, ticket: dict) -> dict:
-        return {"spent_min": spent_min(ticket, self.stamp), "waiting_on": self.waiting_on(ticket),
+        return {"activity": ticket.get("activity"), "spent_min": spent_min(ticket, self.stamp),
+                "waiting_on": self.waiting_on(ticket),
                 "blocks": self.blocks.get(ticket["id"], [])}
 
 
@@ -359,7 +361,8 @@ def add_ticket(data: dict, args: argparse.Namespace) -> tuple[dict, dict | None]
     ticket = {
         "id": f'T-{data["next"]}', "title": args.title.strip() if args.by == "user" else args.title,
         "detail": args.detail or "", "assignee": args.assignee or "lead", "status": args.status or "todo",
-        "kind": args.kind or "change", "dev": args.dev, "created_at": stamp, "updated_at": stamp, "history": [],
+        "kind": args.kind or "change", "dev": args.dev, "activity": None,
+        "created_at": stamp, "updated_at": stamp, "history": [],
     }
     append_comment(ticket, args, stamp)
     if args.estimate_min is not None and args.estimate_min != "none":
@@ -385,9 +388,8 @@ def dev_number(value: str) -> int:
 
 
 def live_dev_number(root: str, name: str) -> int | None:
-    """Best-effort lookup before taking the writer lock. Terminal names can collide after truncation."""
-    base = name.strip("-").removeprefix("cx-")
-    term = ("cx-" + base)[:32].rstrip("-")
+    """Best-effort lookup before taking the writer lock."""
+    term = "cx-" + name
     try:
         result = subprocess.run(["hc", "get", term, "--json"], capture_output=True, timeout=1, check=True)
         info = json.loads(result.stdout)
@@ -412,6 +414,22 @@ def set_dev_number(ticket: dict, number: int | None) -> bool:
         return False
     ticket["dev_number"] = number
     return True
+
+
+def ticket_revision(ticket: dict) -> str:
+    """Hash the stored record. Even two edits in the same second can have different revisions."""
+    return hashlib.sha256(json.dumps(ticket, sort_keys=True).encode()).hexdigest()
+
+
+def check_guards(tickets: list[dict], ticket: dict, args: argparse.Namespace) -> None:
+    expected = {"status": args.if_status, "dev": args.if_dev, "assignee": args.if_assignee}
+    if not (args.if_ready or args.if_revision is not None or any(v is not None for v in expected.values())):
+        return
+    if (ticket.get("paused_at")
+            or any(v is not None and ticket.get(k) != v for k, v in expected.items())
+            or (args.if_revision is not None and args.if_revision != ticket_revision(ticket))
+            or (args.if_ready and TicketIndex(tickets, now()).waiting_on(ticket))):
+        raise Refused(f"{args.id} no longer matches the requested conditions")
 
 
 def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | None, str | None]:
@@ -493,14 +511,21 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
             event = notify(ticket, "comment")
     if changed or event:
         ticket["updated_at"] = stamp
+    phase = getattr(args, "activity", None)
+    if phase is not None or status_to in ("blocked", *CLOSED):
+        activity = None
+        if phase in PHASES and target not in ("blocked", *CLOSED):
+            activity = {"by": "lead", "phase": phase, "at": stamp}
+        if ticket.get("activity") != activity:
+            ticket["activity"] = activity
+            changed = True
     line = None
     if user and "assignee" in changes:
         entry = next(e for e in reversed(ticket["history"]) if e.get("field") == "assignee")
         title = " ".join(ticket["title"].splitlines())
         line = f'- {stamp[:10]} · "{title}": {entry["from"]} → {entry["to"]} (set by the user)\n'
-    if args.cmd == "set" and args.dev is not None:
-        if args.dev_number is not None or "dev" in changes or args.dev == "none":
-            changed |= set_dev_number(ticket, args.dev_number)
+    if args.cmd == "set" and (args.dev_number is not None or "dev" in changes or args.dev == "none"):
+        changed |= set_dev_number(ticket, args.dev_number)
     return changed or bool(event), event, line
 
 
@@ -514,6 +539,12 @@ def summary(ticket: dict, index: TicketIndex) -> str:
     title = " ".join(ticket["title"].splitlines())
     priority = "NOW  " if ticket.get("priority") == "now" else ""
     paused = "PAUSED  " if ticket.get("paused_at") else ""
+    owner = f'{ticket["assignee"]:<4}'
+    activity = ticket.get("activity")
+    if isinstance(activity, dict) and activity.get("by") == "lead" and activity.get("phase") in PHASES:
+        owner += f'  lead:{activity["phase"]}'
+        if elapsed(activity.get("at"), index.stamp) >= 1800:
+            owner += " (stale)"
     number = ticket.get("dev_number")
     prefix = f"Dev #{number} · " if type(number) is int and number > 0 else "dev: "
     dev = f'  ({prefix}{ticket["dev"]})' if ticket["dev"] else ""
@@ -529,7 +560,7 @@ def summary(ticket: dict, index: TicketIndex) -> str:
         for dep in ticket["waiting_on"]:
             if index.by_id.get(dep, {}).get("status") == "canceled":
                 details.append(f"⚠ {dep} canceled")
-    return (f'{ticket["id"]}  {priority}{paused}{ticket["status"]:<6}  {ticket["assignee"]:<4}  {title}{dev}'
+    return (f'{ticket["id"]}  {priority}{paused}{ticket["status"]:<6}  {owner}  {title}{dev}'
             + "  " + " · ".join(details))
 
 
@@ -1081,14 +1112,6 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     where = f"{root}/.claudex/tickets.json"
     data = parse_tickets(meta.read("tickets.json"), where)
     check_ids(data, where)
-    if args.cmd == "_dev-number":
-        changed = False
-        for item in data["tickets"]:
-            if item.get("dev") == args.dev and item.get("status") not in CLOSED:
-                changed |= set_dev_number(item, args.number)
-        if changed:
-            meta.write("tickets.json", dump(data))
-        return 0
     if args.cmd == "progress":
         return progress(meta, data, args)
     queue = Queue(args.queue) if getattr(args, "queue", None) else None
@@ -1144,8 +1167,10 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
                 q.save(rest)
         print(json.dumps({"acked": acked}))
         return 0
-    if args.cmd == "set" and args.depends_on is not None:
-        args.depends_on = dependencies(data["tickets"], args.id, args.depends_on)
+    if args.cmd == "set":
+        check_guards(data["tickets"], ticket, args)
+        if args.depends_on is not None:
+            args.depends_on = dependencies(data["tickets"], args.id, args.depends_on)
     changed, event, line = update_ticket(ticket, args)
     if args.cmd == "set":
         if args.ci_revision is not None:
@@ -1377,6 +1402,8 @@ def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> in
     data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
     tickets = data["tickets"]
     for ticket in tickets:
+        if args.cmd in ("list", "show") and args.json and args.with_revision:
+            ticket["revision"] = ticket_revision(ticket)
         if "decisions" in ticket:
             ticket["decisions"] = [current_decision(d) for d in ticket["decisions"]]
     if args.cmd == "decide":
@@ -1421,10 +1448,21 @@ def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> in
     return 0
 
 
-def slug(value: str) -> str:
-    if not re.fullmatch(r"[a-z0-9_-]+", value):
-        raise argparse.ArgumentTypeError("expected a dev slug")
+def validate_slug(value: str) -> str:
+    if value.startswith("cx-"):
+        raise ValueError("dev slug must not start with the reserved cx- prefix")
+    if len(value) > 29:
+        raise ValueError("dev slug must be at most 29 characters to fit the terminal name")
+    if not re.fullmatch(r"[a-z0-9_-]+", value) or value.strip("-") != value:
+        raise ValueError("expected a dev slug using a-z, 0-9, _ or - without leading or trailing hyphens")
     return value
+
+
+def slug(value: str) -> str:
+    try:
+        return validate_slug(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def branch_slug(cwd: Path) -> str:
@@ -1483,12 +1521,9 @@ def parser() -> argparse.ArgumentParser:
                 p.add_argument("--text")
                 p.add_argument("--defer-until", metavar="YYYY-MM-DD")
     for cmd in ("add", "list", "show", "set", "done", "comment", "progress", "stats",
-                "learned", "board", "next", "enqueue", "ack", "_dev-number", "report", "implement", "ci"):
+                "learned", "board", "next", "enqueue", "ack", "report", "implement", "ci"):
         p = sub.add_parser(cmd)
         p.add_argument("--root", type=Path, default=argparse.SUPPRESS, metavar="DIR")
-        if cmd == "_dev-number":
-            p.add_argument("--dev", required=True)
-            p.add_argument("number", type=dev_number)
         if cmd in ("show", "set", "done", "comment", "enqueue", "ack", "report", "implement", "ci"):
             p.add_argument("id", metavar="ID")
         if cmd == "ci":
@@ -1515,6 +1550,13 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("pct", type=int, metavar="PCT")
             p.add_argument("--ticket", dest="id", metavar="ID", help="otherwise use doing tickets on claudex/<slug>")
         if cmd == "set":
+            p.add_argument("--activity", choices=(*PHASES, "none"))
+            p.add_argument("--if-status", choices=STATUSES, help="require this status and an unpaused ticket")
+            p.add_argument("--if-dev", type=slug, metavar="SLUG")
+            p.add_argument("--if-assignee", choices=ASSIGNEES)
+            p.add_argument("--if-revision", help="revision from list or show --json --with-revision")
+            p.add_argument("--if-ready", action="store_true", help="require no pause or outstanding waits")
+            p.add_argument("--dev-number", type=dev_number, help=argparse.SUPPRESS)
             p.add_argument("--ci-revision", metavar="SHA")
             p.add_argument("--ci-pr", metavar="URL")
             p.add_argument("--priority", choices=("now", "none"),
@@ -1536,6 +1578,8 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--outcome", choices=OUTCOMES)
         if cmd == "board":
             p.add_argument("--done", type=int, default=DONE_SHOWN, metavar="N")
+        if cmd in ("list", "show"):
+            p.add_argument("--with-revision", action="store_true", help="include a revision for conditional set in JSON")
         if cmd == "list":
             p.add_argument("--all", action="store_true",
                            help="include backlog and closed tickets (--json already includes backlog)")
@@ -1587,16 +1631,19 @@ def main(argv: list[str]) -> int:
             return 0
         if args.cmd == "decide" and args.action == "list":
             return read_command(meta, root, args)
-        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack", "_dev-number", "decide", "implement", "ci"):
+        if args.cmd in ("add", "set", "done", "comment", "progress", "enqueue", "ack", "decide", "implement", "ci"):
             if meta is None:  # nothing to change: every ticket is unknown
-                if args.cmd == "_dev-number":
-                    return 0
                 if args.cmd == "progress" and args.id is None:
                     raise ValueError(f"no doing tickets for dev {args.dev}")
                 log.error("unknown ticket: %s", args.id)
                 return 3
-            if args.cmd == "set" and args.dev is not None:
-                args.dev_number = None if args.dev == "none" else live_dev_number(root, args.dev)
+            if args.cmd == "set":
+                if args.dev_number is not None and (args.dev is not None or not args.if_dev
+                        or args.if_assignee != "dev" or not args.if_revision or args.if_status not in STATUSES
+                        or args.if_status in CLOSED):
+                    raise Refused("Publishing a dev number requires a guarded open Dev ticket")
+                if args.dev is not None:
+                    args.dev_number = None if args.dev == "none" else live_dev_number(root, args.dev)
             # One lock for every writer (the lead's CLI and the view, which calls this CLI too).
             meta.lock()
             code = write_command(meta, root, args)

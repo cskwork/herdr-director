@@ -55,7 +55,7 @@ def test_add_defaults_and_format(tmp_path):
     assert re.fullmatch(STAMP, stamp)
     assert data == {"version": 1, "next": 2, "tickets": [{
         "id": "T-1", "title": "Réparer", "detail": "", "assignee": "lead", "status": "todo",
-        "kind": "change", "dev": None, "created_at": stamp, "updated_at": stamp, "history": [],
+        "kind": "change", "dev": None, "activity": None, "created_at": stamp, "updated_at": stamp, "history": [],
     }]}
     assert text == json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     assert ticket(tmp_path, "list") == "T-1  todo    lead  Réparer  spent 0m\n"
@@ -88,9 +88,97 @@ def test_list_show_and_done(tmp_path):
     assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ") + "T-2  todo    user  Decide  spent 0m\n"
 
 
+@pytest.mark.parametrize("slug", ["cx-fix", "a" * 30, "fix-"])
+def test_refuse_ambiguous_slugs(tmp_path, isolate_terminal, slug):
+    ticket(tmp_path, "add", "Bad", "--dev", slug, exit_code=2)
+    ticket(tmp_path, "add", "Job")
+    ticket(tmp_path, "set", "T-1", "--dev", slug, exit_code=2)
+    assert not isolate_terminal.exists()
+
+
+def test_activity_is_transient_and_shown_after_owner(tmp_path):
+    queue = tmp_path / "queue.json"
+    view(tmp_path, queue, "add", "Job", "--assignee", "dev")
+    queued = queue.read_bytes()
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    item = data["tickets"][0]
+    del item["activity"]  # existing v1 records
+    item["updated_at"] = "2001-01-01T00:00:00Z"
+    path.write_text(json.dumps(data))
+    assert json.loads(ticket(tmp_path, "show", "T-1", "--json"))["activity"] is None
+    for phase in ("preparing", "reviewing", "integrating", "fixing"):
+        result = json.loads(ticket(tmp_path, "set", "T-1", "--activity", phase, "--json", "--queue", queue))
+        assert result["changed"] and not result["notify"] and not result["queued"]
+        activity = result["activity"]
+        assert activity == dict(by="lead", phase=phase, at=activity["at"])
+        assert re.fullmatch(STAMP, activity["at"])
+        assert json.loads(path.read_text())["tickets"] == [dict(item, activity=activity)]
+        assert json.loads(ticket(tmp_path, "list", "--json"))[0]["activity"] == activity
+        assert json.loads(ticket(tmp_path, "board"))["tickets"][0]["activity"] == activity
+        assert f"dev   lead:{phase}  Job" in ticket(tmp_path, "list")
+    item["activity"] = dict(activity, at="2001-01-01T00:00:00Z")
+    path.write_text(json.dumps(data))
+    for args in (["list"], ["show", "T-1"]):
+        assert "lead:fixing (stale)" in ticket(tmp_path, *args)
+    ticket(tmp_path, "set", "T-1", "--activity", "unknown", exit_code=2)
+    ticket(tmp_path, "set", "T-1", "--activity", "none")
+    assert json.loads(path.read_text())["tickets"] == [dict(item, activity=None)]
+    assert queue.read_bytes() == queued
+
+
+@pytest.mark.parametrize("status", ["blocked", "canceled", "done"])
+def test_activity_clears_on_status_change(tmp_path, status):
+    ticket(tmp_path, "add", "Job")
+    ticket(tmp_path, "set", "T-1", "--activity", "reviewing")
+    if status == "done":
+        ticket(tmp_path, "done", "T-1")
+    else:
+        ticket(tmp_path, "set", "T-1", "--status", status, "--comment", "Stop", "--by", "user")
+    saved = json.loads((tmp_path / FILE).read_text())["tickets"][0]
+    assert saved["activity"] is None and [e["field"] for e in saved["history"]] == ["status"]
+
+
+def test_conditional_set_checks_snapshot_before_any_writes(tmp_path):
+    ticket(tmp_path, "add", "Job", "--assignee", "dev", "--dev", "x", "--status", "doing")
+    revision = json.loads(ticket(tmp_path, "list", "--json", "--with-revision"))[0]["revision"]
+    change = ["set", "T-1", "--status", "review", "--comment", "Finished"]
+    path = tmp_path / FILE
+    before = path.read_bytes()
+    ticket(tmp_path, "set", "T-1", "--dev-number", "7", exit_code=4)
+    assert path.read_bytes() == before
+    for guard in (["--if-dev", "y"], ["--if-status", "todo"], ["--if-assignee", "lead"]):
+        ticket(tmp_path, *change, *guard, exit_code=4)
+        assert path.read_bytes() == before
+    ticket(tmp_path, "set", "T-1", "--activity", "fixing")  # updated_at and history unchanged
+    before = path.read_bytes()
+    ticket(tmp_path, *change, "--if-revision", revision, exit_code=4)
+    assert path.read_bytes() == before
+    ticket(tmp_path, "set", "T-1", "--paused", "yes")
+    before = path.read_bytes()
+    ticket(tmp_path, *change, "--if-status", "doing", exit_code=4)
+    assert path.read_bytes() == before
+    ticket(tmp_path, "set", "T-1", "--paused", "no")
+    revision = json.loads(ticket(tmp_path, "show", "T-1", "--json", "--with-revision"))["revision"]
+    ticket(tmp_path, *change, "--if-revision", revision, "--if-status", "doing", "--if-dev", "x",
+           "--if-assignee", "dev")
+    saved = json.loads(path.read_text())["tickets"][0]
+    assert saved["status"] == "review" and [c["text"] for c in saved["comments"]] == ["Finished"]
+
+
+def test_conditional_rework_rechecks_other_tickets(tmp_path):
+    ticket(tmp_path, "add", "Base", "--status", "done")
+    ticket(tmp_path, "add", "Job", "--status", "review", "--depends-on", "T-1")
+    revision = json.loads(ticket(tmp_path, "show", "T-2", "--json", "--with-revision"))["revision"]
+    ticket(tmp_path, "set", "T-1", "--status", "todo")
+    before = (tmp_path / FILE).read_bytes()
+    ticket(tmp_path, "set", "T-2", "--status", "doing", "--if-ready", "--if-revision", revision, exit_code=4)
+    assert (tmp_path / FILE).read_bytes() == before
+
+
 def test_set_dev_number_from_live_terminal(tmp_path, monkeypatch, isolate_terminal):
-    name = "long-dev-" + "x" * 30
-    term = ("cx-" + name)[:32]
+    name = "long-dev-" + "x" * 20
+    term = "cx-" + name
     labels = {"claudex.project": str(tmp_path.resolve()), "claudex.slug": name, "claudex.role": "dev",
               "claudex.task": "Job", "claudex.number": "2"}
     info = {"name": term, "state": "live", "labels": labels}
@@ -906,7 +994,7 @@ def test_view_add_is_delivered_once(tmp_path):
     project.mkdir()
     out = view(project, queue, "add", "  Fix it  ", "--assignee", "dev")
     assert out == {"id": "T-1", "root": str(project), "changed": True,
-                   "notify": {"kind": "new", "revision": 1}, "queued": True, "dev": None, "spent_min": 0,
+                   "notify": {"kind": "new", "revision": 1}, "queued": True, "dev": None, "activity": None, "spent_min": 0,
                    "waiting_on": [], "blocks": []}
     saved = json.loads((project / FILE).read_text())["tickets"][0]
     assert saved["title"] == "Fix it" and saved["created_by"] == "user"

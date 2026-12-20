@@ -22,10 +22,8 @@ _loader.exec_module(cd)
 
 @pytest.mark.parametrize("name, expected", [
     ("selftest", "cx-selftest"),
-    ("cx-selftest", "cx-selftest"),
-    ("Fix Login/Bug", "cx-fix-login-bug"),
-    ("a" * 40, "cx-" + "a" * 29),
-    ("verify-codex-B12-very-long-0034", "cx-verify-codex-b12-very-long-00"),
+    ("a" * 29, "cx-" + "a" * 29),
+    ("fix_login-2", "cx-fix_login-2"),
 ])
 def test_term_name(name, expected):
     """Names are cx-prefixed, lowercase, at most 32 chars, never ending on a dash."""
@@ -34,10 +32,10 @@ def test_term_name(name, expected):
     assert len(got) <= 32 and not got.endswith("-")
 
 
-def test_term_name_empty():
-    """A name with nothing usable is refused."""
-    with pytest.raises(ValueError):
-        cd.term_name("///")
+@pytest.mark.parametrize("name", ["///", "Fix Login/Bug", "cx-selftest", "a" * 30, "fix-", "-fix"])
+def test_term_name_refuses_aliases(name):
+    with pytest.raises(ValueError, match="slug"):
+        cd.term_name(name)
 
 
 @pytest.mark.parametrize("info, expected", [
@@ -736,6 +734,9 @@ class FakeHC:
             out = json.dumps({"terminals": [{"name": name} for name in self.peers]})
         elif argv[1] == "get":
             info = self.peers[argv[2]] if argv[2] in self.peers else self.info()
+            if argv[2] in self.peers:
+                info.setdefault("name", argv[2])
+                info["labels"].setdefault("claudex.slug", argv[2][3:])
             out, code = (json.dumps(info), 0) if info else ("", 3)
         elif argv[1] == "label" and self.address in argv:
             key, value = argv[-1].split("=", 1)
@@ -830,7 +831,7 @@ def test_ask_missing_output_is_1(fake, tmp_path):
     assert [p.read_text() for p in tmp_path.glob(".claudex-previous-*")] == ["stale"]
 
 
-@pytest.mark.parametrize("cmd", ["ask", "run", "wait", "wait-idle"])
+@pytest.mark.parametrize("cmd", ["ask", "run", "reply", "wait", "wait-idle"])
 def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, capsys, cmd, monkeypatch):
     """Look up the original dev slug in the main checkout even from a linked worktree."""
     repo = tmp_path / "main"
@@ -838,15 +839,15 @@ def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, cap
     _git("init", "-q", str(repo), cwd=tmp_path)
     _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base", "--allow-empty", cwd=repo)
     _git("worktree", "add", "-q", "--detach", str(work), cwd=repo)
-    name = "long-dev-" + "x" * 30
-    paused = {"id": "T-7", "dev": name, "status": "doing", "paused_at": "2026-12-17T12:00:00Z"}
+    name = "long-dev-" + "x" * 20
+    paused = {"id": "T-7", "dev": name, "assignee": "dev", "status": "doing", "paused_at": "2026-12-17T12:00:00Z"}
     (repo / ".claudex").mkdir()
     (repo / ".claudex/tickets.json").write_text(json.dumps({"version": 1, "next": 8, "tickets": [paused]}))
     args = [cmd.split("-")[0], name, "--expect", str(tmp_path / "report.json")]
     states = [("working", 0), ("idle", 1)]
     if cmd == "wait-idle":
         states = [("idle", 1)]
-    if cmd in ("ask", "run"):
+    if cmd in ("ask", "run", "reply"):
         args.extend(["--file", _brief(tmp_path)])
         states.insert(0, ("idle", 0))
     if cmd == "run":
@@ -857,6 +858,7 @@ def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, cap
         monkeypatch.chdir(work)
         hc.launched(cd.run_args(name, str(work), _spec("codex"), "Task", str(repo)))
     assert cd.main(args) == 5
+    assert json.loads((repo / ".claudex/tickets.json").read_text())["tickets"] == [paused]
     assert capsys.readouterr().err == f"claudex-dev: (Dev #1 · {name}) paused by the user (T-7); the dev is kept\n"
     assert not hc.states and not hc.sent("kill") and not hc.sent("rm") and not hc.sent("read")
 
@@ -1281,7 +1283,7 @@ def test_restart_prefers_old_then_open_ticket_number(fake, settings, tmp_path, o
     hc.peers = {f"cx-peer{n}": peer(tmp_path, n) for n in occupied}
     store = tmp_path / ".claudex/tickets.json"
     store.parent.mkdir()
-    tickets = [{"id": f"T-{i}", "dev": name, "status": status, "dev_number": n, "updated_at": "old",
+    tickets = [{"id": f"T-{i}", "dev": name, "assignee": "dev", "status": status, "dev_number": n, "updated_at": "old",
                 "notify_rev": 4, "notify_lead": "pause", "history": [], "extra": "keep"}
                for i, (name, status, n) in enumerate([("x", "done", 8), ("x", "canceled", 6),
                                                        ("xx", "doing", 5), ("x", "blocked", True),
@@ -1303,7 +1305,7 @@ def test_reuse_labels_legacy_dev_and_syncs_tickets(fake, settings, tmp_path, exi
     store = tmp_path / ".claudex/tickets.json"
     store.parent.mkdir()
     store.write_text(json.dumps({"version": 1, "next": 2, "tickets": [
-        {"id": "T-1", "dev": "x", "status": "review", "history": []}]}))
+        {"id": "T-1", "dev": "x", "assignee": "dev", "status": "review", "history": []}]}))
     dev = cd.start("x", str(tmp_path))
     assert not dev.fresh and dev.number == expected and not hc.sent("run")
     assert hc.sent("label") == ([] if existing == "5" else [["hc", "label", "t9", "claudex.number=2"]])
@@ -1759,10 +1761,10 @@ def test_secrets_redacted(started, settings, monkeypatch, capsys, caplog):
 
 
 @pytest.mark.parametrize("cmd", ["ask", "reply", "stop", "wait", "start", "run"])
-@pytest.mark.parametrize("field, bad", [("role", "lead"), ("project", "/elsewhere"), ("slug", "a" * 30 + "other"),
+@pytest.mark.parametrize("field, bad", [("role", "lead"), ("project", "/elsewhere"), ("slug", "other"),
                                          ("task", ""), ("slug", "")])
 def test_dev_name_collision(fake, settings, tmp_path, cmd, field, bad):
-    name = "a" * 30 + "mine"
+    name = "a" * 29
     hc = fake([("idle", 0)])
     hc.launched(cd.run_args(name, str(tmp_path), _spec("codex"), "Task", str(tmp_path)))
     if bad:
@@ -1866,10 +1868,10 @@ def test_run_moves_only_matching_doing_tickets_to_review(fake, settings, tmp_pat
     _git("init", "-q", str(repo), cwd=tmp_path)
     _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base", "--allow-empty", cwd=repo)
     _git("worktree", "add", "-q", "--detach", str(work), cwd=repo)
-    name = "long-dev-" + "x" * 30
+    name = "long-dev-" + "x" * 20
     fields = [(name, "doing"), (name + "-other", "doing"), (name, "todo"),
               (name, "review"), (name, "done"), (name, "doing")]
-    tickets = [{"id": f"T-{i}", "dev": dev, "status": status, "history": []}
+    tickets = [{"id": f"T-{i}", "dev": dev, "assignee": "dev", "status": status, "history": []}
                for i, (dev, status) in enumerate(fields, 1)]
     store = repo / ".claudex/tickets.json"
     store.parent.mkdir()
@@ -1877,14 +1879,220 @@ def test_run_moves_only_matching_doing_tickets_to_review(fake, settings, tmp_pat
     report = tmp_path / "report.json"
     fake([None, ("idle", 0), ("idle", 0), None if outcome == "gone" else ("done", 1)])
     if outcome == "report":
-        monkeypatch.setattr(cd, "send_line", lambda *_, **__: report.write_text("{}"))
+        def write_report(*args, **kwargs):
+            kwargs["check"]()
+            report.write_text("{}")
+
+        monkeypatch.setattr(cd, "send_line", write_report)
     assert cd.main(["run", name, "--cwd", str(work), "--file", _brief(tmp_path), "--expect", str(report)]) == code
     result = json.loads(store.read_text())["tickets"]
-    assert result[1:5] == [tickets[1], dict(tickets[2], dev_number=1), dict(tickets[3], dev_number=1), tickets[4]]
+    assert result[1:3] == [tickets[1], dict(tickets[2], dev_number=1)] and result[4] == tickets[4]
+    assert [e["to"] for e in result[3]["history"]] == ["doing", "review"]
+    for item in (result[0], result[3], result[5]):
+        assert item["status"] == "review"
+        if outcome == "report":
+            assert not item.get("comments")
+        else:
+            reason = "Dev turn ended without a report" if outcome == "missing" else "Dev exited: terminal disappeared during the turn"
+            assert item["comments"] == [dict(at=item["updated_at"], by="lead", text=reason)]
     for item in (result[0], result[5]):
         assert item["status"] == "review" and item["dev_number"] == 1
         assert item["history"] == [{"at": item["updated_at"], "by": "lead", "field": "status",
                                     "from": "doing", "to": "review"}]
+
+
+def bound_tickets(root, *overrides):
+    store = root / ".claudex/tickets.json"
+    store.parent.mkdir(exist_ok=True)
+    rows = [dict({"id": f"T-{i}", "title": "Job", "assignee": "dev", "dev": "x",
+                  "status": "doing", "history": []}, **fields)
+            for i, fields in enumerate(overrides, 1)]
+    store.write_text(json.dumps(dict(version=1, next=len(rows) + 1, tickets=rows)))
+    return store
+
+
+@pytest.mark.parametrize("cmd", ["start", "run", "ask", "reply"])
+@pytest.mark.parametrize("owner", ["lead", "user"])
+def test_dispatch_refuses_any_conflicting_assignment(fake, settings, tmp_path, cmd, owner, caplog):
+    store = bound_tickets(tmp_path, {}, dict(status="review", assignee=owner))
+    before = store.read_bytes()
+    hc = fake([("idle", 0)])
+    args = [cmd, "x"]
+    if cmd in ("start", "run"):
+        args += ["--cwd", str(tmp_path)]
+    if cmd != "start":
+        args += ["--file", _brief(tmp_path)]
+    if cmd in ("start", "run"):
+        assert cd.main([*args, "--dry-run"]) == 2 and not hc.calls
+    assert cd.main(args) == 2
+    assert f"T-2 is assigned to {owner}" in caplog.text
+    assert all(c[1] in ("get", "ls") for c in hc.calls)
+    assert store.read_bytes() == before
+
+
+def test_dispatch_rechecks_owner_after_startup(fake, settings, tmp_path, monkeypatch):
+    store = bound_tickets(tmp_path, {})
+    hc = fake([None, ("idle", 0), ("idle", 0)])
+    launch = hc.launched
+
+    def reassign(argv):
+        launch(argv)
+        cd.ticket(str(tmp_path), "set", "T-1", "--by", "user", "--assignee", "lead")
+
+    monkeypatch.setattr(hc, "launched", reassign)
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 2
+    assert not hc.sent("send")
+    item = json.loads(store.read_text())["tickets"][0]
+    assert item["assignee"] == "lead" and "dev_number" not in item
+
+
+def test_list_devs_requires_exact_slug_and_project(fake, tmp_path):
+    hc = fake([])
+    hc.peers = {"cx-valid": peer(tmp_path, 1), "cx-alias": peer(tmp_path, 2),
+                "cx-unknown": peer(tmp_path, 3), "cx-foreign": peer("/other", 4)}
+    hc.peers["cx-alias"]["labels"]["claudex.slug"] = "cx-alias"
+    del hc.peers["cx-unknown"]["labels"]["claudex.project"]
+    assert [t["name"] for t in cd.list_devs(str(tmp_path))] == ["cx-valid"]
+    assert [t["name"] for t in cd.list_devs()] == ["cx-valid", "cx-foreign"]
+
+
+@pytest.mark.parametrize("cmd", ["ask", "reply", "wait"])
+@pytest.mark.parametrize("outcome,code", [("done", 0), ("missing", 1), ("gone", 4), ("absent", 4)])
+def test_standalone_turn_outcomes(fake, tmp_path, cmd, outcome, code):
+    store = bound_tickets(tmp_path, {}, dict(dev="y"), dict(paused_at="today", status="done"))
+    end = None if outcome == "gone" else ("done", 1)
+    initial = ("working" if cmd == "wait" else "idle", 0)
+    hc = fake([None] if outcome == "absent" else [initial, end])
+    args = [cmd, "x"]
+    if cmd != "wait":
+        args += ["--file", _brief(tmp_path)]
+    if outcome == "missing":
+        args += ["--expect", str(tmp_path / "report.json")]
+    assert cd.main(args) == code
+    item, other, closed = json.loads(store.read_text())["tickets"]
+    assert item["status"] == "review" and [e["to"] for e in item["history"]] == ["review"]
+    assert other["status"] == "doing" and closed["status"] == "done"
+    if code == 0:
+        assert not item.get("comments")
+    else:
+        comment, = item["comments"]
+        assert comment["by"] == "lead" and comment["at"] == item["updated_at"]
+        assert comment["text"].startswith("Dev exited: " if code == 4 else "Dev turn ended without a report")
+    assert not hc.sent("kill")
+
+
+@pytest.mark.parametrize("cmd", ["run", "ask", "reply", "wait"])
+@pytest.mark.parametrize("state,code", [("working", 2), ("blocked", 3), ("error", 3)])
+def test_unfinished_turn_keeps_doing(fake, settings, tmp_path, cmd, state, code):
+    store = bound_tickets(tmp_path, {})
+    initial = ("working" if cmd == "wait" else "idle", 0)
+    states = [initial, (state, 0)]
+    args = [cmd, "x", "--timeout", "1"]
+    if cmd == "run":
+        states[:0] = [None, ("idle", 0)]
+        args += ["--cwd", str(tmp_path)]
+    if cmd != "wait":
+        args += ["--file", _brief(tmp_path)]
+    fake(states)
+    assert cd.main(args) == code
+    item = json.loads(store.read_text())["tickets"][0]
+    assert item["status"] == "doing" and not item["history"] and not item.get("comments")
+
+
+@pytest.mark.parametrize("cmd", ["ask", "reply"])
+@pytest.mark.parametrize("delivered", [True, False])
+def test_rework_only_on_delivery_for_ready_review(fake, tmp_path, cmd, delivered):
+    activity = dict(by="lead", phase="reviewing", at="2026-12-20T12:00:00Z")
+    review = dict(status="review", activity=activity)
+    store = bound_tickets(tmp_path, review, dict(review, paused_at="today"),
+                          dict(review, depends_on=["T-1"]), dict(review, dev="y"))
+    before = store.read_bytes()
+    hc = fake([("idle", 0), ("working", 0)])
+    if not delivered:
+        hc.fail_send.append("failed")
+    args = [cmd, "x", "--file", _brief(tmp_path), "--timeout", "1"]
+    assert cd.main(args) == (2 if delivered else 1)
+    if not delivered:
+        assert store.read_bytes() == before
+        return
+    ready, paused, waiting, other = json.loads(store.read_text())["tickets"]
+    assert ready["status"] == "doing" and ready["activity"] is None
+    assert [(e["from"], e["to"]) for e in ready["history"]] == [("review", "doing")]
+    assert waiting["status"] == "review" and waiting["activity"] is None
+    assert all(t["status"] == "review" and t["activity"] == activity for t in (other, paused))
+
+
+@pytest.mark.parametrize("cmd", ["start", "run"])
+def test_launch_clears_activity_without_reordering(fake, settings, tmp_path, cmd):
+    activity = dict(by="lead", phase="preparing", at="2026-12-20T12:00:00Z")
+    item = dict(activity=activity, updated_at="old")
+    store = bound_tickets(tmp_path, item, dict(item, paused_at="today"), dict(item, status="done", assignee="lead"))
+    original = json.loads(store.read_text())["tickets"]
+    fake([None, ("idle", 0), ("idle", 0), ("blocked", 0)])
+    args = [cmd, "x", "--cwd", str(tmp_path)]
+    if cmd == "run":
+        args += ["--file", _brief(tmp_path)]
+    assert cd.main(args) == (0 if cmd == "start" else 3)
+    assert json.loads(store.read_text())["tickets"] == [dict(original[0], activity=None, dev_number=1), *original[1:]]
+
+
+@pytest.mark.parametrize("cmd", ["stop", "wait"])
+def test_stop_and_wait_skip_foreign_and_paused_tickets(fake, tmp_path, cmd):
+    store = bound_tickets(tmp_path, {}, dict(assignee="lead"), dict(assignee="user"),
+                          dict(paused_at="today"), dict(status="review"), dict(status="blocked"))
+    original = json.loads(store.read_text())["tickets"]
+    fake([("idle", 0)])
+    assert cd.main([cmd, "x"]) == 0
+    item, *others = json.loads(store.read_text())["tickets"]
+    assert others == original[1:] and item["status"] == "review"
+    if cmd == "stop":
+        assert item["comments"] == [dict(at=item["updated_at"], by="lead", text="Dev stopped")]
+    else:
+        assert not item.get("comments")
+
+
+@pytest.mark.parametrize("edit", [["--status", "canceled", "--comment", "Stop"], ["--assignee", "user"],
+                                  ["--paused", "yes"], ["--title", "New title"]])
+def test_review_does_not_overwrite_intervening_user_edit(fake, tmp_path, monkeypatch, edit):
+    store = bound_tickets(tmp_path, dict(title="Job"))
+    fake([("working", 0), None])
+    ticket = cd.ticket
+    saved = []
+
+    def interleave(root, *args):
+        result = ticket(root, *args)
+        if args[0] == "list" and not saved:
+            ticket(root, "set", "T-1", "--by", "user", *edit)
+            saved.append(store.read_bytes())
+        return result
+
+    monkeypatch.setattr(cd, "ticket", interleave)
+    assert cd.wait("x") == 4
+    assert saved == [store.read_bytes()]
+
+
+def test_reply_keys_does_not_replace_new_activity_during_send(fake, tmp_path, monkeypatch):
+    store = bound_tickets(tmp_path, dict(status="review"))
+    fake([("blocked", 0), ("working", 0)])
+    hc = cd.hc
+
+    def interleave(*args, **kwargs):
+        if args[0] == "keys":
+            cd.ticket(str(tmp_path), "set", "T-1", "--activity", "fixing")
+        return hc(*args, **kwargs)
+
+    monkeypatch.setattr(cd, "hc", interleave)
+    assert cd.reply("x", keys=["enter"], timeout=1) == 2
+    item = json.loads(store.read_text())["tickets"][0]
+    assert item["status"] == "review" and item["activity"]["phase"] == "fixing"
+
+
+def test_run_loses_dev_at_startup(fake, settings, tmp_path):
+    store = bound_tickets(tmp_path, {})
+    fake([None, None])
+    assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 4
+    item = json.loads(store.read_text())["tickets"][0]
+    assert item["status"] == "review" and item["comments"][0]["text"] == "Dev exited: terminal disappeared at startup"
 
 
 def test_run_succeeds_even_if_ticket_list_fails(fake, settings, tmp_path):
@@ -2147,10 +2355,11 @@ def test_investigation_run_expects_markdown_and_keeps_dev(fake, settings, tmp_pa
     run.mkdir(parents=True)
     store = tmp_path / ".claudex/tickets.json"
     store.write_text(json.dumps({"version": 1, "next": 2, "tickets": [
-        {"id": "T-1", "dev": "x", "kind": "investigation", "status": "doing", "history": []}]}))
+        {"id": "T-1", "dev": "x", "assignee": "dev", "kind": "investigation", "status": "doing", "history": []}]}))
     hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
 
     def send(*args, **kwargs):
+        kwargs["check"]()
         path = run / "audit.md"
         if deliverable == "report":
             path.write_text("## Findings")
