@@ -1159,7 +1159,7 @@ export class TicketsPart {
     const save = (_, cx) => {
       const links = draft.tickets.value().split(",").map(s => s.trim());
       const options = draft.options.map(pair => pair.map(s => s.value().trim()));
-      const args = ["--kind", draft.external ? "external_wait" : "user_choice",
+      const args = ["--by", "user", "--kind", draft.external ? "external_wait" : "user_choice",
         `--recommend=${options[draft.recommended][0]}`, `--why=${draft.why.value().trim()}`];
       if (!links.every(id => /^T-\d+$/.test(id)) || !draft.question.value().trim() || !draft.why.value().trim()
         || options.some(([label, cost]) => !label || !cost)) {
@@ -1301,6 +1301,9 @@ export class TicketsPart {
         .child(chip(t, d.id + " · " + detail).max_w("100%").whitespace_normal())
         .when(d.status === "deferred", el => el.child(badge(t, `Later · ${decisionDate(d.defer_until)}`, t.attention).max_w("100%").whitespace_normal())))
       .child(decisionText().flex_none().text_size(type.section).font_semibold().child(d.question))
+      .when(Array.isArray(d.categories), el => el.child(decisionText().flex_none().text_color(t.secondary)
+        .child(`Categories · ${d.categories.join(", ")}${d.integration ? " (" + d.integration + ")" : ""}`)))
+      .when(Boolean(d.user_limit), el => el.child(decisionText().flex_none().text_color(t.attention).child(`User limit · ${d.user_limit}`)))
       .child(decisionText().flex_none().text_color(t.secondary).child(d.linked_tickets.map(id => {
         const linked = this.byId.get(id);
         return linked ? `${id} ${linked.title} (${STATUS_LABEL[linked.status]})` : id;

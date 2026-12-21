@@ -37,6 +37,7 @@ KINDS = ("now", "cancel", "pause", "blocked", "close", "resume", "reopen", "impl
 PICKUPS = ("new", "now", "reopen", "implement")
 DECISION_EVENTS = {"answer": "answered", "drop": "dropped"}
 DECISION_KINDS = ("user_choice", "external_wait")
+INTEGRATION_LEVELS = ("ask", "merge", "push", "auto")
 LEAD_DECISIONS = ("decided_by_lead", "reverted")
 OUTCOMES = ("interrupted", "not-working", "not-running", "unverified", "failed")
 DONE_SHOWN = 100  # closed tickets the view's board carries, most recently updated first
@@ -214,6 +215,13 @@ def check_decisions(tickets: list[dict]) -> None:
                     or d.get("status") not in ("open", "deferred", "answered", "dropped", *LEAD_DECISIONS)):
                 raise ValueError(f"invalid decision {d['id']}")
             labels = {o["label"] for o in options}
+            keys = d.get("categories", [])
+            if (not isinstance(keys, list) or not all(valid_text(k) for k in keys)
+                    or ("integration" in keys and d.get("integration") not in INTEGRATION_LEVELS[1:])
+                    or ("integration" in d and "integration" not in keys)
+                    or ("user_limit" in d and not valid_text(d["user_limit"]))
+                    or not isinstance(d.get("history", []), list)):
+                raise ValueError(f"invalid decision metadata for {d['id']}")
             if len(labels) != len(options) or d.get("recommended") not in labels:
                 raise ValueError("use distinct option labels and recommend one of them")
             if d["status"] == "deferred":
@@ -247,6 +255,12 @@ def decision_summary(d: dict) -> str:
         elif d.get("acknowledged_at"):
             detail += " · acknowledged"
     options = " · ".join(f"{o['label']} ({o['cost']})" for o in d["options"])
+    if d.get("categories"):
+        detail += "  --category " + ",".join(d["categories"])
+    if d.get("integration"):
+        detail += " --integration " + d["integration"]
+    if d.get("user_limit"):
+        detail += "  User limit: " + d["user_limit"]
     return (f"{d['id']}  rev {d['revision']}  {d['kind']}  {d['status']} {detail}  "
             f"{', '.join(d['linked_tickets'])}  {d['question']}\n"
             f"  {options}\n  Recommended: {d['recommended']} — {d['why']}")
@@ -912,7 +926,41 @@ def matches_decision(event: dict, d: dict | None) -> bool:
     return all(event.get(k) == v for k, v in expected.items())
 
 
-def add_decision(tickets: list[dict], args: argparse.Namespace) -> dict:
+WAIT_EXCEPTIONS = ("Reserve --kind external_wait for steps only the user can perform (login, hardware, missing key). "
+                   "Use --user-limit only to quote an explicit user restriction. Neither is for approval, "
+                   "uncertainty, sensitivity or irreversibility.")
+
+
+def delegated(root: str, d: dict, args: argparse.Namespace) -> bool:
+    """Classify a lead question under the ticket lock. Never let take replace its scope."""
+    policy = runpy.run_path(str(Path(__file__).resolve().with_name("director-dev")))["decision_policy"]
+    enabled, _, level = policy(root)
+    if args.category is not None:
+        keys = list(dict.fromkeys(k.strip() for k in args.category.split(",")))
+        if "categories" in d and set(keys) != set(d["categories"]):
+            raise Refused("Cannot change a decision's categories.")
+        d["categories"] = keys
+    keys = d.get("categories", [])
+    if "integration" in keys:
+        needed = d.setdefault("integration", args.integration or "merge")
+        if args.integration and args.integration != needed:
+            raise Refused("Cannot change the required integration level.")
+        enabled["integration"] = INTEGRATION_LEVELS.index(level) >= INTEGRATION_LEVELS.index(needed)
+    elif args.integration:
+        raise ValueError("--integration requires --category integration")
+    if keys:
+        for key in keys:
+            if key not in enabled:
+                raise ValueError(f"Unknown --category {key!r}. See director-dev decisions or use integration.")
+        return all(enabled[k] for k in keys)
+    if args.action == "take":
+        raise Refused("Supply --category for this older question. See director-dev decisions.")
+    if any(enabled.values()) and not all(enabled.values()):
+        raise Refused("Supply --category for every applicable key. See director-dev decisions. " + WAIT_EXCEPTIONS)
+    return all(enabled.values())
+
+
+def add_decision(root: str, tickets: list[dict], args: argparse.Namespace) -> dict:
     links = list(dict.fromkeys([args.id] + ([x.strip() for x in args.link.split(",")] if args.link else [])))
     by_id = {t["id"]: t for t in tickets}
     for link in links:
@@ -924,6 +972,20 @@ def add_decision(tickets: list[dict], args: argparse.Namespace) -> dict:
          "recommended": args.recommend, "why": args.why, "linked_tickets": links, "wait": args.wait,
          "kind": args.kind, "status": "open", "revision": 1, "answer": None, "answer_text": None,
          "answered_at": None, "defer_until": None}
+    if args.created_by == "user":
+        if args.decided_by_lead is not None:
+            raise ValueError("A Board question cannot be decided by the lead.")
+        d["created_by"] = "user"
+    if args.user_limit is not None:
+        if not valid_text(args.user_limit) or not args.wait or args.kind != "user_choice":
+            raise ValueError("--user-limit requires a nonempty quote on a waiting user choice. " + WAIT_EXCEPTIONS)
+        d["user_limit"] = args.user_limit.strip()
+    waiting = (args.wait and args.kind == "user_choice" and args.created_by == "lead"
+               and args.user_limit is None and args.decided_by_lead is None)
+    if waiting or args.category is not None or args.integration:
+        if delegated(root, d, args) and waiting:
+            raise Refused("Already delegated. Replace --wait with --decided-by-lead LABEL to record "
+                          "the recommendation and proceed. " + WAIT_EXCEPTIONS)
     if args.decided_by_lead is not None:
         stamp = now()
         d.update(status="decided_by_lead", answer=args.decided_by_lead, created_at=stamp,
@@ -931,6 +993,21 @@ def add_decision(tickets: list[dict], args: argparse.Namespace) -> dict:
     by_id[args.id].setdefault("decisions", []).append(d)
     check_decisions(tickets)
     return d
+
+
+def take_decision(root: str, d: dict, args: argparse.Namespace) -> None:
+    if (d["revision"] != args.revision or current_decision(d)["status"] != "open"
+            or d["kind"] != "user_choice" or d.get("created_by", "lead") != "lead" or d.get("user_limit")):
+        raise Refused("Only a current open lead question without an explicit user limit can be taken.")
+    if not delegated(root, d, args):
+        raise Refused("Not delegated. Check director-dev decisions and director-dev integration.")
+    if args.why is not None and not valid_text(args.why):
+        raise ValueError("Supply a reason (1–4000 characters).")
+    stamp = now()
+    d.setdefault("history", []).append({k: d.get(k) for k in ("revision", "status", "wait", "why", "defer_until")})
+    d.update(status="decided_by_lead", revision=d["revision"] + 1, answer=d["recommended"],
+             why=args.why or d["why"], wait=False, defer_until=None, created_at=stamp, answered_at=stamp,
+             acknowledged_at=None)
 
 
 def resolve_decision(d: dict, args: argparse.Namespace) -> None:
@@ -971,13 +1048,15 @@ def revert_ticket(data: dict, d: dict) -> tuple[dict, dict]:
 def write_decision(meta: Folder, root: str, data: dict, args: argparse.Namespace, queue: Queue | None) -> int:
     tickets = data["tickets"]
     if args.action == "add":
-        d = add_decision(tickets, args)
+        d = add_decision(root, tickets, args)
     else:
         d = next((d for d in decisions(tickets) if d["id"] == args.id), None)
         if not d:
             log.error("unknown decision: %s", args.id)
             return 3
-        if args.action in ("ack", "revert"):
+        if args.action == "take":
+            take_decision(root, d, args)
+        elif args.action in ("ack", "revert"):
             if (d["revision"] != args.revision or d["status"] != "decided_by_lead"
                     or (args.action == "ack" and d.get("acknowledged_at"))):
                 raise Refused(f"{d['id']} changed or is no longer available for this action.")
@@ -1599,13 +1678,19 @@ def parser() -> argparse.ArgumentParser:
     decide = sub.add_parser("decide", help="manage Board decisions")
     decide.add_argument("--root", type=Path, default=argparse.SUPPRESS)
     actions = decide.add_subparsers(dest="action", required=True)
-    for action in ("add", "list", "answer", "drop", "ack", "revert"):
+    for action in ("add", "list", "take", "answer", "drop", "ack", "revert"):
         p = actions.add_parser(action)
         p.add_argument("--root", type=Path, default=argparse.SUPPRESS)
         p.add_argument("--json", action="store_true")
+        if action in ("add", "take"):
+            p.add_argument("--category", metavar="KEY[,KEY...]", help="all relevant director-dev decisions keys or integration")
+            p.add_argument("--integration", choices=INTEGRATION_LEVELS[1:], help="required level for integration (default merge)")
         if action == "list":
             p.add_argument("--all", action="store_true")
         elif action == "add":
+            p.epilog = WAIT_EXCEPTIONS
+            p.add_argument("--by", dest="created_by", choices=("lead", "user"), default="lead", help=argparse.SUPPRESS)
+            p.add_argument("--user-limit", metavar="QUOTE", help="explicit user restriction on this wait")
             p.add_argument("id", metavar="TICKET")
             p.add_argument("question")
             p.add_argument("--option", nargs=2, action="append", required=True, metavar=("LABEL", "COST"))
@@ -1618,7 +1703,10 @@ def parser() -> argparse.ArgumentParser:
         else:
             p.add_argument("id", metavar="DECISION")
             p.add_argument("--revision", type=revision, required=True)
-            p.add_argument("--queue", type=Path, metavar="FILE", required=action == "revert")
+            if action == "take":
+                p.add_argument("--why", help="reason for adopting the recommendation")
+            else:
+                p.add_argument("--queue", type=Path, metavar="FILE", required=action == "revert")
             if action == "answer":
                 p.add_argument("--option", metavar="LABEL")
                 p.add_argument("--text")

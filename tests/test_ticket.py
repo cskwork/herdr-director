@@ -1451,9 +1451,102 @@ def test_view_and_delivery_in_node(tmp_path):
     assert saved["T-1"]["notify_lead"] is None and saved["T-2"]["notify_lead"] is None
 
 
-def ask(root, *extra):
+def ask(root, *extra, exit_code=0):
     return ticket(root, "decide", "add", "T-1", "Export format?", "--option", "CSV", "Plain text",
-                  "--option", "XLSX", "Two days", "--recommend", "CSV", "--why", "Ready", *extra).strip()
+                  "--option", "XLSX", "Two days", "--recommend", "CSV", "--why", "Ready", *extra,
+                  exit_code=exit_code).strip()
+
+
+@pytest.fixture
+def decision_settings(tmp_path, monkeypatch):
+    home = tmp_path / "app"
+    monkeypatch.setenv("HERDR_APP_HOME", str(home))
+    state = home / "data/director/state.json"
+    state.parent.mkdir(parents=True)
+    ticket(tmp_path, "add", "Export")
+
+    def save(integration="ask", **keys):
+        lead = dict(integration=integration, decisions=keys)
+        state.write_text(json.dumps({"projects": {str(tmp_path.resolve()): {"lead": lead}}}))
+        return state
+    return save
+
+
+def test_delegated_wait_refuses_atomically_and_fails_safe(tmp_path, decision_settings):
+    decision_settings("auto", public=True)
+    before = (tmp_path / FILE).read_bytes()
+    ask(tmp_path, "--wait", exit_code=4)
+    ask(tmp_path, "--wait", "--category", "product,public", exit_code=4)
+    ask(tmp_path, "--wait", "--category", "typo", exit_code=1)
+    ask(tmp_path, "--wait", "--category", "product,", exit_code=1)
+    groups = runpy.run_path(str(CLI.with_name("director-dev")))["DECISION_GROUPS"]
+    state = decision_settings("auto", **{k: True for group in groups.values() for k in group})
+    for extra in [(), ("--category", "git_history,public"), ("--category", "investigations"),
+                  ("--category", "integration"), ("--category", "product,scope")]:
+        r = subprocess.run([CLI, "decide", "add", "T-1", "Format?", "--option", "CSV", "Free",
+                            "--recommend", "CSV", "--why", "Ready", "--wait", *extra],
+                           cwd=tmp_path, capture_output=True, text=True)
+        assert r.returncode == 4 and "--decided-by-lead" in r.stderr and "proceed" in r.stderr
+        assert "external_wait" in r.stderr and "--user-limit" in r.stderr
+    assert (tmp_path / FILE).read_bytes() == before
+    assert ask(tmp_path, "--category", "product", "--decided-by-lead", "CSV") == "D-1"
+    state.write_text("{")
+    assert ask(tmp_path, "--wait") == "D-2"
+    assert ask(tmp_path, "--wait", "--category", "product") == "D-3"
+    ticket(tmp_path, "decide", "take", "D-3", "--revision", "1", exit_code=4)
+
+
+def test_take_preserves_other_waits_and_review(tmp_path, decision_settings):
+    decision_settings(product=True)
+    ticket(tmp_path, "add", "Related")
+    ask(tmp_path, "--wait", "--category", "product,scope", "--link", "T-2")
+    ask(tmp_path, "--wait", "--kind", "external_wait")
+    take = ("decide", "take", "D-1", "--revision", "1")
+    before = (tmp_path / FILE).read_bytes()
+    ticket(tmp_path, *take, exit_code=4)
+    ticket(tmp_path, *take, "--category", "product", exit_code=4)
+    decision_settings(product=True, scope=True)
+    ticket(tmp_path, *take, "--why", " ", exit_code=1)
+    ticket(tmp_path, *take, "--revision", "2", exit_code=4)
+    assert (tmp_path / FILE).read_bytes() == before
+    d = json.loads(ticket(tmp_path, *take, "--why", "Smallest scope", "--json"))
+    assert d["status"] == "decided_by_lead" and d["revision"] == 2 and not d["wait"]
+    assert d["categories"] == ["product", "scope"] and d["answer"] == d["recommended"] == "CSV"
+    assert d["why"] == "Smallest scope" and d["history"][0]["why"] == "Ready"
+    assert [t["waiting_on"] for t in json.loads(ticket(tmp_path, "list", "--json"))] == [["D-2"], []]
+    ticket(tmp_path, *take, exit_code=4)
+    ticket(tmp_path, "decide", "ack", "D-1", "--revision", "2")
+    ticket(tmp_path, "decide", "revert", "D-1", "--revision", "3", "--queue", tmp_path / "queue")
+    assert json.loads(ticket(tmp_path, "show", "T-3", "--json"))["reverts_decision"] == "D-1"
+
+
+def test_take_legacy_and_protected_questions(tmp_path, decision_settings):
+    ask(tmp_path, "--wait")
+    decision_settings("auto")
+    ask(tmp_path, "--wait", "--by", "user")
+    ask(tmp_path, "--wait", "--kind", "external_wait")
+    ask(tmp_path, "--wait", "--user-limit", "Ask before release", "--category", "product")
+    ask(tmp_path, "--wait", "--user-limit", "   ", exit_code=1)
+    assert "User limit: Ask before release" in ticket(tmp_path, "decide", "list")
+    ticket(tmp_path, "decide", "take", "D-1", "--revision", "1", exit_code=4)
+    for n in (2, 3, 4):
+        ticket(tmp_path, "decide", "take", f"D-{n}", "--revision", "1", "--category", "product", exit_code=4)
+    d = json.loads(ticket(tmp_path, "decide", "take", "D-1", "--revision", "1", "--category", "product", "--json"))
+    assert d["why"] == "Ready" and d["categories"] == ["product"]
+
+
+def test_integration_wait_checks_required_level(tmp_path, decision_settings):
+    decision_settings("merge", public=True)
+    ask(tmp_path, "--wait", "--category", "integration", exit_code=4)
+    ask(tmp_path, "--wait", "--category", "integration,public", "--integration", "push")
+    take = ("decide", "take", "D-1", "--revision", "1")
+    ticket(tmp_path, *take, exit_code=4)
+    ticket(tmp_path, *take, "--integration", "merge", exit_code=4)
+    decision_settings("push", public=True)
+    ticket(tmp_path, *take)
+    ask(tmp_path, "--wait", "--category", "integration", "--integration", "auto")
+    decision_settings("auto")
+    ticket(tmp_path, "decide", "take", "D-2", "--revision", "1")
 
 
 def test_linked_decisions_leave_other_waits_and_ticket_state_alone(tmp_path):

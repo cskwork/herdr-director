@@ -1194,6 +1194,15 @@ export default class Director extends View {
     await exec("mkdir", ["-p", dir]);
     if (folder !== this.folder()) throw new Error("Project changed. Try again.");
     await writeTextFile(`${dir}/state.json`, text, stateText);
+    // Both Settings and the bar save here. Compare the net change across quick edits.
+    const data = live.get(this.spaceId);
+    if (data?.folder === folder && project.lead) {
+      const before = data.recheck?.before || current.lead, after = project.lead;
+      const rank = lead => INTEGRATIONS.findIndex(i => i.value === (lead.integration || "ask"));
+      const raised = rank(after) > rank(before)
+        || LEAD_DECISIONS.some(({ key }) => !decisionEnabled(before, key) && decisionEnabled(after, key));
+      data.recheck = raised ? { before, due: Date.now() + 800 } : null;
+    }
     const rev = Math.max(Date.now(), (shared("director.settings.rev") || 0) + 1);
     if (folder === this.folder()) {
       if (barEdit) Object.assign(this, { stateKey, stateFile: next, stateText: text });
@@ -1571,7 +1580,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     this.nextAway = 0;
     this.live.folder = folder;
     this.leadViewRoot = null;
-    this.live.brief = this.live.message = this.live.viewRequest = null;
+    this.live.brief = this.live.message = this.live.viewRequest = this.live.recheck = null;
     this.openBarMenu = null;
     this.swapArmed = 0;
     this.live.batch = null;
@@ -2326,9 +2335,33 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
+  recheckDecisions(cx, idle) {
+    const pending = this.live?.recheck;
+    if (!pending || pending.checking || Date.now() < pending.due || this.barEdits?.length) return;
+    pending.checking = true;
+    cx.spawn(async () => {
+      try {
+        const rows = JSON.parse(await ticketCommand(["decide", "list", "--root", idle.project, "--json"]));
+        if (this.live.recheck !== pending) return;
+        const open = rows.some(d => d.status === "open" && d.kind === "user_choice"
+          && d.created_by !== "user" && !d.user_limit);
+        // Never send question text from the checkout. The lead verifies the current permissions.
+        const message = "Director: the user changed Decisions or Integration. Recheck open lead questions with "
+          + "director-ticket decide list and director-ticket decide take where now delegated. Respect limits and mandates.";
+        if (!open || await this.sendIdleLead(idle, message, true)) {
+          if (this.live.recheck === pending) this.live.recheck = null;
+        }
+      } catch {} finally {
+        pending.checking = false;
+        pending.due = Date.now() + POLL_MS;
+      }
+    });
+  }
+
   watchProject(cx) {
     const idle = this.eventLead(true), root = this.project;
     this.syncPlaybook(cx, idle);
+    if (idle && root) this.recheckDecisions(cx, idle);
     if (this.watching || !root || !this.ready || this.settingsError || this.loadingSettings
         || this.needsConsent() || (this.roles().lead.watch === false && !this.returnPending) || !this.mine()
         || Date.now() < this.nextWatch) return;

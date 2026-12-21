@@ -303,9 +303,16 @@ Run `director-dev decisions` from any project folder to see which of the 13 cate
 - **Sensitive** covers secrets and credentials, spending, data outside the repo, Git history and
   public actions such as publishing or deploying to production, all off by default.
 
-For each checked category, the lead stays within your request, records its choice under
-**To decide → Decided by lead** or flags the action on the ticket, and keeps going.
-Otherwise it asks on the Board and continues unrelated work.
+When all applicable categories are checked, the lead chooses the safest option that meets
+your request, records it under **To decide → Decided by lead** or flags the action on
+the ticket, and proceeds without asking in chat or on the Board. If a necessary category
+is off, the lead can hold the affected tickets and continue unrelated work.
+
+Enable a category or raise **Integration** and Director prompts the idle lead to revisit
+open questions. It can adopt its recommendation and release the wait. Your own questions,
+explicit limits and steps only you can perform (such as signing in) stay with you.
+Decision cards show the categories and any quoted limit. Assignments, pauses, cancellations,
+away mandates and integration permissions still apply.
 
 - Click **OK** to mark a choice reviewed. **Show all** brings it back for later review.
 - Click **Revert** and **Confirm revert** to create a linked `todo` ticket and notify the lead.
@@ -322,7 +329,7 @@ without asking first.
 Sensitive actions still need your approval unless you enabled their category.
 Look for **Flagged** in Board or List and hover for details.
 
-The lead follows these rules through its playbook. Tool permissions stay the same.
+The CLI rejects waits for delegated choices. Tool permissions stay the same.
 The lead still reviews the diff and runs the checks on the combined changes. A failed check
 always stops integration.
 

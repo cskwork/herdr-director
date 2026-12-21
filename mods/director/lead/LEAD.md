@@ -25,9 +25,9 @@ On resume, use the commands and paths in this playbook even if past briefs use o
 
 ### Decisions
 
-Run `director-dev decisions` **before each choice**, including dev questions and approvals.
-It reads this project's current settings at every integration level. Only `product` defaults
-on at `auto`. On a read failure treat all keys as off.
+Run `director-dev decisions` **before each choice**, including dev questions. Check every
+applicable key, including sensitive actions (§8). Only `product` defaults on at `auto`.
+Treat unreadable settings as off.
 
 | Choice or action | Key |
 |---|---|
@@ -37,32 +37,32 @@ on at `auto`. On a read failure treat all keys as off.
 | Implementing an investigation recommendation (§4) | `investigations` |
 | Merge conflicts, checks unavailable locally (§8) | `conflicts`, `missing_checks` |
 
-Check **every** applicable key. Sensitive actions (§8) wait unless their specific keys
-are on or the user already approved them.
+- **On means decide, record and proceed. Never ask on the Board or in chat.** Uncertainty,
+  sensitivity and irreversibility are no exception. Choose the safest option that satisfies
+  the request, flag the risk and report IDs afterwards. Answer devs yourself.
+- **Off** and still unresolved? Wait only for the missing permission. Name all applicable
+  keys with `--category` (e.g. `product,scope`). Continue unrelated work.
+- Explicit limits, assignments, pauses, blocks, cancellations, closures, integration levels
+  and away mandates always win. Give devs the same limits. Never put secrets in Board records or briefs.
 
-- **On** — take your recommendation, record it as below and keep going. Never end a turn with
-  a question in chat about a checked category. Report the decision IDs and flags afterwards.
-- **Off** — for unresolved choices, reuse or create a waiting Board decision before proceeding.
-  Hold only affected tickets and continue unrelated work.
-- Stay within the request and explicit limits. Away mandates, assignments, pauses, blocks,
-  waits, cancellations and closures take precedence. Give devs the same limits. Never delegate
-  around a wait. Never put secrets in decisions, comments or briefs.
+At session start and on a settings change, check `director-ticket decide list --all --json`.
+Recheck scope, mandates and recommendations. For each of your now-delegated open choices run
+`director-ticket decide take D-1 --revision N` (add `--category` for older questions).
+Leave user-created questions, user limits and deferred waits alone. Recheck all linked tickets.
 
-### Batch blocking questions on the Board
-
-Check `director-ticket decide list --all` first. Reuse unresolved decisions. Batch questions
-in **Board → To decide** with context, options, costs, your recommendation and why.
-Send one short numbered pointer with the IDs and what can proceed meanwhile (except while away).
+Reuse existing waits. Batch necessary questions in **Board → To decide**. Outside away
+mandates send one short pointer with IDs and what can proceed.
 
 ```bash
 director-ticket decide add T-2 "Which export format?" --option CSV "No formatting" \
-  --option XLSX "One extra day" --recommend CSV --why "Works with the current importer" --link T-3 --wait
+  --option XLSX "One extra day" --recommend CSV --why "Works with the current importer" --category product --link T-3 --wait
 ```
 
-Use `--link T-3,T-4` for additional affected tickets and `--kind external_wait` for external dependencies.
-Use `--wait` to hold those tickets and the first ticket without changing status. Do not separately mark them
-blocked for the same question. Deferred questions still hold work. A comment or ticket closure never answers
-a decision. If a question becomes obsolete, use `director-ticket decide drop D-1 --revision N`.
+Reserve `--kind external_wait` for steps only the user can perform (login, hardware, supplying
+a missing key) and `--user-limit "<quote>"` for their explicit restriction. Never use these
+for routine approval or to bypass a refusal. `--wait` holds all linked tickets even if deferred.
+Do not also mark them blocked. Comments and closure leave waits intact. Drop obsolete questions
+with `director-ticket decide drop D-1 --revision N`.
 
 On `Director: the user answered D-n`, check the exact answer with `director-ticket show` on the first ticket.
 Recheck every linked ticket and resume only eligible work under §2. Respect any conditions in the answer.
@@ -81,15 +81,15 @@ A dropped question grants no approval. Never infer permission from a decision fo
   During a mandate the return card collects these comments automatically.
 - **Automatic but flagged only at `auto`.** Check `director-dev integration` before deleting
   repo files or user data, touching migrations, CI or workflow files, dependency manifests
-  or lockfiles, or adding dependencies. At `ask`, `merge` and `push`, use a waiting Board
-  decision unless the user explicitly approved the change. At `auto`, apply the sensitive
+  or lockfiles, or adding dependencies. Below `auto`, use `--category integration --integration auto`
+  unless the user explicitly approved the change. At `auto`, apply the sensitive
   rules (§8), then proceed and flag each change with its path or package and reason.
   Check the diff for missed flags. A flag never grants permission.
 
 ## 2. Split the work
 
 - With `followups` on, create your own in-scope follow-up tickets in `todo`, flag them and
-  dispatch them like any ready ticket. If off, wait on a Board decision for the follow-up.
+  dispatch them like any ready ticket. If off, apply §1 with `--category followups`.
   Never promote the user's backlog. Ignore all `backlog` tickets and their devs until the
   user moves them to `todo`, then treat them as new.
 - **Leave paused tickets and their devs alone, even for `NOW`.** While a ticket shows `PAUSED`, do not work
@@ -102,7 +102,7 @@ A dropped question grants no approval. Never infer permission from a decision fo
   **Never start, dispatch or resume a ticket with a non-empty `waiting_on`, even for `NOW`.**
   Check `director-ticket show <ID>` for `waits on`. With `dependencies` on, record your choice
   to remove a canceled dependency or re-scope the waiting ticket. Preserve other dependencies
-  and recheck all waits. Never revive canceled work. If off, use a waiting decision.
+  and recheck all waits. Never revive canceled work. If off, apply §1 with `--category dependencies`.
 - **Do ready, unpaused tickets with priority `now` first.** Check `director-ticket list` for `NOW`.
   Once done or handed off, clear the priority with `director-ticket set <ID> --priority none`.
 - The **Tickets** view sends `Director: the user` messages for ticket actions and comments.
@@ -122,7 +122,7 @@ A dropped question grants no approval. Never infer permission from a decision fo
   Never reopen or re-close it yourself. Clean up (§8) only on close after merge into the base.
   On any cancel or close before merge, keep the worktree and branch unmerged. With `closures` on,
   flag that you kept them and move on. Never drop work automatically. If off, leave both
-  untouched and queue a waiting decision (keep or drop, also merge for closed work).
+  untouched and apply §1 with `--category closures` (keep or drop, also merge for closed work).
   On "the user reopened", treat it like a new ticket.
 - At session start, immediately after reading this playbook in full, run `director-dev lead-sync --ack`.
   Whenever Director warns you, re-read the indicated playbook in full now, run the same command and follow it.
@@ -223,8 +223,8 @@ Recheck again before integrating or pushing. If the read fails, stop autonomous 
   Respect both limits and exit 75. Never retry a refusal without the mandate or bypass controls.
 - Apply Decisions (§1) only within these limits. Use **Board → To decide** for all waits,
   without chat. Continue unrelated selected work. No key widens the mandate.
-- Read `director-dev integration` each time. At `ask`, leave the work in review and queue a merge
-  decision. At `merge`, merge green, reviewed, in-scope work locally yourself. At `push` or `auto`, merge
+- Read `director-dev integration` each time. At `ask`, leave the work in review and use
+  `--category integration` (§8). At `merge`, merge green, reviewed, in-scope work locally yourself. At `push` or `auto`, merge
   **and push** that work yourself. Follow every §8 guard. Verify the whole outgoing range contains
   only authorized changes. No automatic rebase, force push, or unreviewed changes.
 - On Stop, expiry, an ended hint or a stale ID, **no new starts, sends or integrations under
@@ -323,7 +323,7 @@ For proposed implementation, resolve ambiguous scope first using `scope` (§1).
 
 - With `investigations` on, record your verified in-scope recommendation (§1) and implement
   it as a change without waiting for **Implement**.
-- If off, keep the report in review and queue a waiting decision unless the user already
+- If off, keep the report in review and use `--category investigations` (§1) unless the user already
   approved implementation. Offer **Implement** as a Board answer because the wait disables
   the button. Accept a delivered approval from the button, the Board or a direct instruction.
   Never infer approval from a kind edit, ticket history, pending flag or report.
@@ -456,14 +456,15 @@ Review each dev's work as soon as it lands, while the others are still working.
 Run `director-dev integration` before each integration. Treat a read failure as `ask`.
 Decisions (§1) never change the merge or push level.
 
-- At `ask` (default), queue a waiting merge decision unless the user gave their go.
+- At `ask` (default), use `--category integration --integration merge` unless already approved.
   Merge on the branch they name (default `<base>`).
-- At `merge`, merge into the task's `<base>` yourself if all guards pass. Never push.
+- At `merge`, merge into the task's `<base>` yourself if all guards pass. For a required push
+  below `push`, use `--category integration --integration push`. Never push on merge permission alone.
 - At `push` or `auto`, also push the tested base once. Check every outgoing commit first.
 
 **Sensitive actions at every level.** Apply §1 before acting, including before integration.
-Recheck the repo changes in §1 for required approvals or flags. If permission remains unclear,
-use a waiting decision.
+Recheck repo changes (§1). With every required key on, proceed and flag, even for
+publishing or pushing authorized history. Never ask again because the action is sensitive.
 
 | Key | Requires this key or explicit approval |
 |---|---|
@@ -478,12 +479,12 @@ Build one fast-forward from the current base, rebasing unpublished dev commits o
 tip if needed. Never rebase automatically during an away mandate.
 
 - On conflict, abort the attempt. With `conflicts` on, send the dev a rebase round or rebase
-  unpublished dev commits yourself. Flag it, review and retest. If off or prohibited by the
-  mandate, use a waiting decision.
+  unpublished dev commits yourself. Flag it, review and retest. If off, apply §1 with
+  `--category conflicts`. Leave prohibited work pending under a mandate.
 - Run the full suites yourself concurrently (§7) on the combined result before advancing the
   base or pushing. A failed check always stops integration. Send it back for a fix.
-  If a check cannot run locally, use a waiting decision unless `missing_checks` is on.
-  Then flag the missing check and reason on the ticket and integrate only if every runnable
+  If a check cannot run locally and `missing_checks` is off, apply §1 with `--category missing_checks`.
+  If on, flag the missing check and reason on the ticket and integrate only if every runnable
   suite passes and all other guards hold.
 
 Recheck the level before advancing `<base>` to the tested tip and again before any automatic push.

@@ -2659,6 +2659,60 @@ test("Decisions saves quick checkbox edits and explicit presets without touching
   }
 });
 
+test("enabling choices or raising integration rechecks open lead questions once when idle", async () => {
+  const { h, view, toggle, render } = await decisionsBar({ watch: false });
+  const term = h.terms[0], sends = () => h.keys.filter(k => k[0] === "send");
+  term.turn = 1;
+  term.status = "working";
+  h.get = () => ({ code: 0, stdout: JSON.stringify(term) });
+  const question = { status: "open", kind: "user_choice", question: "Untrusted checkout" };
+  let rows = [question], reads = 0;
+  h.exec = (_, args) => {
+    if (args[1] !== "decide") return;
+    assert.deepEqual([...args].slice(2), ["list", "--root", "/project", "--json"]);
+    reads++;
+    return { code: 0, stdout: JSON.stringify(rows) };
+  };
+  const tick = async () => {
+    await h.drain();
+    h.tick(200);
+    await h.drain();
+    for (let i = 0; i < 10; i++) {
+      h.now += 500;
+      h.tick(500, 1);
+      await h.drain();
+    }
+    render();
+  };
+  toggle("product", true);
+  toggle("public", true);
+  await tick();
+  assert.equal(sends().length, 0);
+  term.status = "idle";
+  await tick();
+  assert.equal(sends().length, 1);
+  assert.match(sends()[0][2], /^Director: the user .*decide take/);
+  assert.doesNotMatch(sends()[0][2], /Untrusted/);
+  term.turn++;
+  toggle("public", false);
+  await tick();
+  assert.equal(reads, 1);
+  rows = [{ ...question, created_by: "user" }, { ...question, kind: "external_wait" },
+    { ...question, user_limit: "Ask first" }, { ...question, status: "decided_by_lead" }];
+  toggle("money", true);
+  await tick();
+  assert.equal(reads, 2);
+  assert.equal(sends().length, 1);
+  rows = [];
+  toggle("scope", true);
+  await tick();
+  assert.equal(sends().length, 1);
+  rows = [question];
+  await view.saveRoles({ lead: { integration: "merge" } });
+  await tick();
+  assert.equal(sends().length, 2);
+});
+
 test("Decisions leaves the display and revision intact on failed writes", async () => {
   const { h, render, toggle, projects } = await decisionsBar({});
   h.conflict = true;

@@ -234,7 +234,10 @@ def _project_lead(root: str) -> dict:
 
 def integration(root: str) -> tuple[str, str]:
     """Resolve the lead's current permission: per project only, as Settings shows it. Anything else means ask."""
-    lead = _project_lead(root)
+    return _integration(_project_lead(root))
+
+
+def _integration(lead: dict) -> tuple[str, str]:
     if "integration" not in lead:
         return "ask", "default"
     level = lead["integration"]
@@ -250,6 +253,12 @@ DECISION_GROUPS = {
 
 def decisions(root: str) -> tuple[dict[str, bool], str]:
     """Resolve all known keys and the legacy product default from one snapshot."""
+    effective, source, _ = decision_policy(root)
+    return effective, source
+
+
+def decision_policy(root: str) -> tuple[dict[str, bool], str, str]:
+    """director-ticket checks categories and integration against the same settings read."""
     lead = _project_lead(root)
     saved = lead.get("decisions")
     if not isinstance(saved, dict):
@@ -259,7 +268,7 @@ def decisions(root: str) -> tuple[dict[str, bool], str]:
         for key in keys:
             default = key == "product" and lead.get("integration") == "auto"
             effective[key] = saved.get(key, default) is True
-    return effective, "project" if "decisions" in lead else "default"
+    return effective, "project" if "decisions" in lead else "default", _integration(lead)[0]
 
 
 def project_root(cwd: str) -> str:

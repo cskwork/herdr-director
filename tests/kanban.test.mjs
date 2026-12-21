@@ -1393,6 +1393,16 @@ test("Later, deferred history, dropping, closing and comments are separate from 
   assert.equal(h.commands.at(-2)[3], "drop");
 });
 
+test("the Board shows the categories and exact user limit on a decision", async () => {
+  const h = host();
+  h.items = [ticket(4, "doing", { decisions: [{ ...decision, categories: ["public", "integration"],
+    integration: "push", user_limit: "Wait until Friday" }] })];
+  await h.open("board");
+  await h.click("view-decisions");
+  assert.ok(h.labels.includes("Categories · public, integration (push)"));
+  assert.ok(h.labels.includes("User limit · Wait until Friday"));
+});
+
 test("the Board can ask a linked decision without the CLI terminal", async () => {
   const h = host();
   await h.open("board");
@@ -1411,6 +1421,7 @@ test("the Board can ask a linked decision without the CLI terminal", async () =>
   await h.click("create-decision");
   const args = h.commands.at(-2);
   assert.deepEqual(args.slice(2, 4), ["decide", "add"]);
+  assert.equal(args[args.indexOf("--by") + 1], "user");
   for (const flag of ["--link=T-3", "--wait", "--recommend=JSON", "external_wait", "T-2", "Format?"])
     assert.ok(args.includes(flag), flag);
   assert.equal(h.part.decisionDraft, null);

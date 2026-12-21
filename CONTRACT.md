@@ -207,6 +207,8 @@ recommendation with `--decided-by-lead`. For actions it adds a `Flagged:` ticket
 Never include secret values. For disabled categories use a waiting Board
 decision and continue unrelated work. These settings never extend the request, change
 integration permissions or override explicit user actions, assignments, waits or away mandates.
+Within those bounds, an enabled choice must never be put back to the user on the Board or
+in chat. Choose the safest option satisfying the request and flag risks even if irreversible.
 
 At `ask`, `merge` and `push`, deleting repo files or user data, touching migrations,
 CI or workflow files, dependency manifests or lockfiles, or adding dependencies requires a waiting
@@ -951,9 +953,27 @@ a decision. Its revision starts at 1 and increases on every change.
 
 - `decide add T-2 "Which export format?" --option CSV "No formatting" --option XLSX "One extra day"
   --recommend CSV --why "Works with the current importer" [--link T-3,T-4] [--wait]
-  [--kind user_choice|external_wait]` prints the ID. Labels are unique. Supply at least one option.
+  [--kind user_choice|external_wait] [--category KEY[,KEY...]] [--user-limit QUOTE]`
+  prints the ID. Labels are unique. Supply at least one option.
   `decide list` shows open decisions, `--all` includes all statuses. All decision
   commands accept `--json`. A write returns the decision, a list returns an array.
+- Store the applicable keys in `categories`. Use the keys from `director-dev decisions`
+  plus `integration` with `--integration merge|push|auto` (default `merge`, stored in
+  `integration`). This key is on when the current level reaches the required level.
+  For a lead's waiting `user_choice`, refuse without writing (exit 4) if all named keys
+  are on. With no keys named, refuse if all decision switches are on and require
+  `--category` if only some are on. Missing or unreadable settings allow waits.
+- Reserve `external_wait` for steps only the user can perform. A waiting user choice
+  may quote an explicit restriction in `user_limit` with `--user-limit`. Neither exception
+  covers uncertainty or sensitivity. The Board marks its own questions with `--by user`
+  (`created_by: "user"`). They bypass delegation and stay with the user.
+- `decide take D-1 --revision N [--why TEXT]` checks the open lead choice under lock.
+  All its categories must now be enabled. Supply `--category` for legacy questions.
+  Stored categories and required levels cannot be replaced. Reject stale, resolved,
+  still deferred, user-created, external or user-limited questions. Keep the ID and
+  links, save the previous revision, status, wait, reason and deferral in `history`,
+  increase the revision and adopt the recommendation as below. Preserve the reason
+  unless replaced. Only this wait clears. OK and Revert remain available.
 - `decide add … --decided-by-lead LABEL` records a resolved `user_choice` before acting.
   LABEL must equal the recommended option. Reject `--wait` and external waits. Store
   `status: "decided_by_lead"`, `wait: false`, the chosen label in `answer`, the reason in `why`,

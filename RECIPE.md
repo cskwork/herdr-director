@@ -177,6 +177,9 @@ The tab has four regions; every pane is a copy of the `director` mod except the 
    **Product choices** follows Integration, on at **Full auto** and off otherwise. All other switches start
    off. A switch or preset overrides its defaults until changed. Choices stay within your request
    and the lead records each one on the Board or in a `Flagged:` ticket comment.
+   Enabling categories or raising Integration in the bar or Settings sends one reminder to the
+   idle lead to revisit open choices with `decide take`. Rapid clicks count as one change.
+   Skip the reminder if only user questions, quoted limits, deferred or external waits remain.
    Next come **I'm away**, playbook reminders and notices with the full text on hover. A bare shell offers
    **Start lead** or **Start anyway**. The live dev count opens Settings. **New ticket** opens the Board's
    form and preserves an existing draft. Narrow panes collapse controls to icons with tooltips.
@@ -284,7 +287,8 @@ The narrow stacked layout does not change.
   wrap under the title.
 - **To decide** counts open questions and unreviewed lead choices separately, including on closed
   tickets. The bar uses the same counts and opens this view. Text wraps inside each card, including
-  linked tickets, costs and long paths. **Make decision** opens the options with their trade-offs.
+  linked tickets, costs and long paths. Show categories, the required integration level and
+  any quoted user limit below the question. **Make decision** opens the options with their trade-offs.
   The answer and **+ Decision** dialogs grow with their content up to 820 px wide and the available
   pane height. Reduce padding in small panes. Keep the title, close button and actions outside the
   scrolling body. When those controls would leave too little reading space, scroll the entire form.
