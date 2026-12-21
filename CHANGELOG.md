@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.49] - 2026-12-21
+
+- Align Director pane headers and terminal titles, compact controls and keep the version visible (03bbf73)
+
 ## [0.1.48] - 2026-12-21
 
 - Add a 1280x640 Director social preview image for GitHub (f45aed8)
