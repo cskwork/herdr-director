@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.39] - 2026-12-21
+
+- Build the Director design system and migrate Herdr surfaces (9bcf4a2)
+
 ## [0.1.38] - 2026-12-21
 
 - Files: dim Git-ignored entries in All for each worktree (d75c388)
