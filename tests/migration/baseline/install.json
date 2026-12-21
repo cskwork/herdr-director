@@ -1,0 +1,27 @@
+{
+  "revision": "30bd34fb351622b33880b9e5311a6bd212b84fde",
+  "version": "0.1.50",
+  "commands": ["accounts", "dev", "open", "restart-lead", "status", "statusline", "ticket", "update", "watch"],
+  "labels": [
+    "mods/claudex", "data/claudex/lead",
+    "skills/claudex/SKILL.md", "skills/claudex/LEAD.md",
+    "skills/director/SKILL.md", "skills/director/LEAD.md",
+    "account/claudex", "account/director"
+  ],
+  "hooks": ["post-checkout", "post-merge", "post-rewrite"],
+  "json": {
+    "programs.json": {
+      "name": "Director",
+      "icon": "mods/claudex/brand/Director-icon.svg",
+      "tint": false,
+      "run": ["@APP@/mods/claudex/bin/claudex-open", "--menu", "--home", "@APP@"]
+    },
+    "keys.json": {
+      "ctrl-s": "claudex.save",
+      "ctrl-f": "claudex.find",
+      "ctrl-g": "claudex.goto",
+      "f3": "claudex.find-next",
+      "shift-f3": "claudex.find-prev"
+    }
+  }
+}

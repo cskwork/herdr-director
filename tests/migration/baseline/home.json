@@ -1,0 +1,24 @@
+{
+  "programs.json": {"programs": {"other": {"name": "Keep", "run": ["other"]}}},
+  "keys.json": {"global": {"ctrl-u": "unrelated"}},
+  "shared.json": {"claudex.rev": 7, "claudex.settings.rev": 4, "claudex.editor.wrap": true, "unrelated": "claudex"},
+  "view.json": {"active": "sp1", "spaces": {"sp1": "tb1"}, "tabs": {"tb1": {"focused": "lead", "before": ["side"], "zoomed": null, "settled": null}}},
+  "data/claudex/config.json": {"accounts": {"claude": ["@ACCOUNT@"]}, "custom": {"keep": true}},
+  "data/claudex/state.json": {"projects": {"@ROOT@": {
+    "lead": {"engine": "claude", "account": "@ACCOUNT@", "integration": "ask"},
+    "dev": {"engine": "codex", "max_concurrent": 2}
+  }}},
+  "data/claudex/lead-sessions/sp1.json": {
+    "folder": "@ROOT@", "terminal": "t4", "marker": "claudex-lead-100-demo", "created": 100,
+    "engine": "claude", "account": {"dir": "@ACCOUNT@"}, "session_id": "test-session"
+  },
+  "data/claudex/store-39ff3fb1f7cb1f59.json": {
+    "claudex.layout": "claudex-8",
+    "claudex.panes": "{\"lead\":{\"tab\":\"tb1\",\"marker\":\"claudex-lead-100-demo\",\"terminal\":\"t4\",\"pane\":\"lead\",\"created\":100}}",
+    "claudex.files.tab.sp1": "tickets",
+    "claudex.tickets.view.@ROOT@": "{\"board\":true,\"showDone\":false}",
+    "claudex.files.view": "{\"@ROOT@\":{\"sel\":\"@ROOT@/.claudex/worktrees/trace\",\"filter\":\"changed\",\"base\":\"branch\"}}",
+    "claudex.brief.@ROOT@": "true",
+    "unrelated": "claudex"
+  }
+}

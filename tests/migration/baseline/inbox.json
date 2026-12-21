@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "root": "@ROOT@",
+  "slug": "trace",
+  "notes": [
+    {
+      "id": 1,
+      "text": "Check staged edits",
+      "state": "pending",
+      "at": 1797874855704
+    },
+    {
+      "id": 2,
+      "text": "Superseded",
+      "state": "cancelled",
+      "at": 1797874855798
+    }
+  ]
+}

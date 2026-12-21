@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "events": [
+    {
+      "root": "@ROOT@",
+      "id": "T-2",
+      "kind": "comment",
+      "revision": 1,
+      "title": "Export – Claudex",
+      "assignee": "dev",
+      "at": "2026-12-21T17:40:55Z",
+      "comment": "Keep Claudex: unchanged in history."
+    }
+  ]
+}

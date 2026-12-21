@@ -1,0 +1,42 @@
+{
+  "version": 17,
+  "value": {
+    "spaces": [{
+      "id": "sp1",
+      "folder": "@ROOT@",
+      "name": "Demo",
+      "tabs": [{
+        "id": "tb1",
+        "name": "Custom title",
+        "root": {
+          "type": "row",
+          "id": "tb1",
+          "children": [
+            {
+              "id": "left",
+              "type": "column",
+              "size": {"weight": 0.58},
+              "children": [
+                {"id": "bar", "type": "block", "content": {"mod": "claudex", "props": {"folder": "@ROOT@", "space": "sp1"}}},
+                {"id": "lead", "type": "block", "content": {"terminal": "t4"}}
+              ]
+            },
+            {
+              "id": "side",
+              "type": "block",
+              "title": "Inspector",
+              "size": {"weight": 0.42},
+              "content": {"mod": "claudex", "props": {"folder": "@ROOT@", "part": "files", "space": "sp1"}}
+            }
+          ]
+        }
+      }, {
+        "id": "tb2",
+        "name": "Claudex",
+        "root": {"id": "tb2", "type": "row", "children": [
+          {"id": "other", "type": "block", "content": {"mod": "notes", "props": {"mod": "claudex"}}}
+        ]}
+      }]
+    }]
+  }
+}

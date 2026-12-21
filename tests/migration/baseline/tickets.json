@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "next": 3,
+  "tickets": [
+    {
+      "id": "T-1",
+      "title": "Trace",
+      "detail": "",
+      "assignee": "dev",
+      "status": "review",
+      "kind": "investigation",
+      "dev": "trace",
+      "activity": null,
+      "created_at": "2026-12-21T17:40:55Z",
+      "updated_at": "2026-12-21T17:41:33Z",
+      "history": [
+        {
+          "at": "2026-12-21T17:40:55Z",
+          "by": "lead",
+          "field": "status",
+          "from": "doing",
+          "to": "review"
+        },
+        {
+          "at": "2026-12-21T17:41:33Z",
+          "by": "lead",
+          "field": "status",
+          "from": "review",
+          "to": "doing"
+        },
+        {
+          "at": "2026-12-21T17:41:33Z",
+          "by": "lead",
+          "field": "status",
+          "from": "doing",
+          "to": "review"
+        }
+      ],
+      "investigation_report": "@ROOT@/.claudex/runs/trace/audit notes.md"
+    },
+    {
+      "id": "T-2",
+      "title": "Export – Claudex",
+      "detail": "",
+      "assignee": "dev",
+      "status": "doing",
+      "kind": "change",
+      "dev": "dr-beta",
+      "activity": null,
+      "created_at": "2026-12-21T17:40:55Z",
+      "updated_at": "2026-12-21T17:40:55Z",
+      "history": [],
+      "decisions": [
+        {
+          "id": "D-1",
+          "question": "Export format?",
+          "options": [
+            {
+              "label": "CSV",
+              "cost": "Plain"
+            },
+            {
+              "label": "XLSX",
+              "cost": "Two days"
+            }
+          ],
+          "recommended": "CSV",
+          "why": "Ready",
+          "linked_tickets": [
+            "T-2"
+          ],
+          "wait": true,
+          "kind": "user_choice",
+          "status": "open",
+          "revision": 1,
+          "answer": null,
+          "answer_text": null,
+          "answered_at": null,
+          "defer_until": null
+        }
+      ],
+      "comments": [
+        {
+          "at": "2026-12-21T17:40:55Z",
+          "by": "user",
+          "text": "Keep Claudex: unchanged in history."
+        }
+      ],
+      "notify_lead": "comment",
+      "notify_rev": 1
+    }
+  ]
+}

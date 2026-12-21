@@ -1,0 +1,9 @@
+{
+  "report": "@ROOT@/.claudex/runs/trace/audit notes.md",
+  "checks": [
+    {
+      "cmd": "true",
+      "exit": 0
+    }
+  ]
+}

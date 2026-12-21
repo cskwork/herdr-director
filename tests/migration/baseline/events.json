@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "root": "@ROOT@",
+  "events": [
+    {
+      "id": "T-2",
+      "instance": "demo-1",
+      "kind": "dev-asking",
+      "revision": 1,
+      "at": 1797874856,
+      "slug": "dr-beta"
+    }
+  ],
+  "next": 2,
+  "delivered": [],
+  "last_woken": null,
+  "watch": {
+    "tickets": {
+      "T-1": {
+        "waiting": false,
+        "slug": "trace"
+      },
+      "T-2": {
+        "waiting": true,
+        "slug": "dr-beta",
+        "instance": "demo-1"
+      }
+    },
+    "devs": {
+      "demo-1": {
+        "slug": "dr-beta",
+        "state": "blocked",
+        "turn": 4,
+        "report": null,
+        "ended": false
+      }
+    }
+  }
+}

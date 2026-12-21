@@ -1,0 +1,15 @@
+[
+  {
+    "address": "t4", "state": "live", "created_ms": 100, "cwd": "@ROOT@",
+    "argv": ["bash", "-i"], "labels": {"herdr.tab": "tb1", "claudex.marker": "claudex-lead-100-demo"}
+  },
+  {
+    "address": "t9", "name": "cx-dr-beta", "state": "live", "turn": 4, "status": {"state": "working"},
+    "cwd": "@ROOT@/.claudex/worktrees/dr-beta",
+    "labels": {
+      "claudex.role": "dev", "claudex.engine": "codex", "claudex.project": "@ROOT@",
+      "claudex.task": "Export", "claudex.slug": "dr-beta", "claudex.instance": "demo-1",
+      "claudex.number": "2", "claudex.lead": "t4"
+    }
+  }
+]
