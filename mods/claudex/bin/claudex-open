@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open or show the Claudex tab in the current Herdr space."""
+"""Open or show the Director tab in the current Herdr space."""
 import argparse
 import json
 import os
@@ -31,9 +31,9 @@ def main():
     terminal = os.environ.get("HC_TERMINAL_ID")
     tab = launcher_tab(terminal) if args.menu and terminal else None
     try:
-        # Herdr starts this launcher in the focused tab's folder: hand it on so Claudex opens there too.
+        # Herdr starts this launcher in the focused tab's folder: hand it on so Director opens there too.
         subprocess.run(["herdr-app", "do", "tab.new",
-                        json.dumps({"mod": "claudex", "name": "Claudex", "props": {"from": os.getcwd()}})],
+                        json.dumps({"mod": "claudex", "name": "Director", "props": {"from": os.getcwd()}})],
                        capture_output=True, check=True)
     except (OSError, subprocess.SubprocessError):
         print("claudex-open: herdr-app is not reachable (run it inside Herdr).", file=sys.stderr)

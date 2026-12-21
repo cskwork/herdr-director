@@ -1,5 +1,6 @@
 // Exercise Tickets with the Files panel's real segment buttons and a fake Herdr host.
 import test from "node:test";
+import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -166,6 +167,7 @@ function host() {
     };
   } };
   const imports = {
+    ...directorHost(element),
     h_flex: () => element(null, "row"), v_flex: () => element(null, "column"), div: element,
     InputState: input, TextareaState: input,
     props: () => ({ space: "s" }), openEditor: (path, ctx) => { h.editor = { path, ctx }; },
@@ -219,7 +221,7 @@ function host() {
       pulses.length = labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
       sizes.clear(); fields.clear(); keys.clear();
       clicks.clear(); elements.clear();
-      h.part.render({ ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
+      h.part.render({ doing: "blue", attention: "warning", review: "purple", ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
     },
     async resize(size, id = "viewport") {
       sizes.get("cxt-" + id)(size, cx);
@@ -314,7 +316,7 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
   const h = host();
   await h.open("board");
   await h.click("width-default");
-  assert.deepEqual(h.labels.slice(0, 8), ["Claudex Board", "6 open", "Board", "List", "To decide · 0", "Filters · 0", "+ New", "Show done"]);
+  assert.deepEqual(h.labels.slice(0, 8), ["Director Board", "6 open", "Board", "List", "To decide · 0", "Filters · 0", "+ New", "Show done"]);
   assert.equal(h.elements.get("cxt-header").direction, "row");
   assert.ok(!h.labels.includes("T-4"));
   assert.ok(!h.clicks.has("cxt-T-1-edit"));
@@ -771,7 +773,7 @@ test("List keeps progress inline and timing on hover, Board shows a compact foot
     assert.ok(!h.labels.includes("90%") && !h.labels.includes("0m"));
     assert.ok(h.tips.includes("Reported by the dev 5 min ago"));
     assert.ok(h.tips.includes("Reported by Lead"));
-    for (const [label, expected] of [["blocked", "red"], ["review", "purple"]])
+    for (const [label, expected] of [["blocked", "warning"], ["review", "purple"]])
       assert.ok(h.styles.some(([s, color]) => s === label && color === expected), label);
     if (board) {
       assert.ok(h.tips.includes("Time in doing (excluding pauses)"));
@@ -785,7 +787,7 @@ test("List keeps progress inline and timing on hover, Board shows a compact foot
     }
     assert.equal(h.widths.includes("40%"), board);
     assert.equal(h.widths.includes("0%"), board);
-    assert.equal(h.colors.includes("accent"), board);
+    assert.equal(h.colors.includes("blue"), board);
   }
 });
 

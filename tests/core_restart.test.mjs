@@ -28,7 +28,7 @@ function host() {
     async drain() { while (tasks.length) await tasks.shift(); },
     tick(ms) { for (const t of timers.filter((t) => t.ms === ms && !t.done)) t.fn(cx); },
     add(slot, program, argv) {
-      const pane = { pane: "p-" + slot, terminal: "t-" + slot, tab: "tab", program, name: slot === "feed" ? "Claudex" : undefined };
+      const pane = { pane: "p-" + slot, terminal: "t-" + slot, tab: "tab", program, name: slot === "feed" ? "Director" : undefined };
       const term = { address: pane.terminal, created_ms: h.now, state: "live", status: null, argv, labels: {},
         pid: 40, foreground: { pid: 40, argv: ["bash", "-c", "…"] } };
       h.panes.push(pane);
@@ -41,7 +41,7 @@ function host() {
       const feed = h.add("feed", shell, ["bash", "-c", "idle", "claudex-feed-1"]);
       h.panes.push({ pane: "hl", tab: "tab", mod: "claudex", name: "🧑‍💼 Tech Lead Dev" },
         { pane: "hf", tab: "tab", mod: "claudex", name: "🧑‍💻 Dev Team" },
-        { pane: "files", tab: "tab", mod: "claudex", name: "Claudex files" });
+        { pane: "files", tab: "tab", mod: "claudex", name: "Director files" });
       storage["claudex.layout"] = "claudex-7";
       storage["claudex.panes"] = JSON.stringify({
         lead: { tab: "tab", marker: "claudex-lead-1", pane: "p-lead", terminal: "t-lead", created: h.now },

@@ -1,7 +1,7 @@
 /*
  * Keep one new TicketsPart(root, { layout: "board" }) per Board tab. Files uses
  * layout: "panel" (default). root is the project's absolute main checkout or local folder.
- * render(t, seg, live) returns the full tab or a flex child for Files. Pass theme(),
+ * render(t, seg, live) returns the full tab or a flex child for Files. Pass the Director palette,
  * FilesPart.prototype.seg (t, id, text, selected, tooltip, action(cx)) and a Map of
  * live devs keyed by full slug from TicketsPart.liveDevs().
  * Call poll(cx) on mount and every 500 ms while visible (reads at most every 2 s).
@@ -215,8 +215,8 @@ function watchLabel(watch) {
   return (watch.enabled ? "" : "Wake off · ") + pending + last;
 }
 
-const statusColor = (t, status) => status === "doing" ? t.accent
-  : status === "blocked" ? t.ansi1 : status === "review" ? t.ansi5 : t.dim;
+const statusColor = (t, status) => status === "doing" ? t.doing
+  : status === "blocked" ? t.attention : status === "review" ? t.review : status === "done" ? t.working : t.dim;
 const pill = (text, color) => div().flex_none().text_size(10.5).text_color(color)
   .px(5).rounded(5).border_1().border_color(color).child(text);
 const nowBadge = (t) => div().flex_none().px(5).rounded(5).text_size(10.5)
@@ -300,9 +300,9 @@ function ticketFooter(t, ticket, el, dev) {
     .when(count > 0, (row) => row.child(commentBadge(t, count)));
   if (progress != null) {
     const tip = progressTip(ticket, dev);
-    line.child(div().flex_none().text_color(t.accent).tooltip(tip).child(`${progress}%`));
+    line.child(div().flex_none().font_family(t.type?.data).text_color(t.doing).tooltip(tip).child(`${progress}%`));
     el.child(div().absolute().bottom(0).left(0).w_full().h(3).bg(t.selected).tooltip(tip)
-      .child(div().h_full().w(`${progress}%`).bg(t.accent)));
+      .child(div().h_full().w(`${progress}%`).bg(t.doing)));
   }
   return el.child(line);
 }
@@ -317,8 +317,8 @@ function ticketOwner(t, assignee, dev, showName = false, editor = false) {
     if (assignee === "dev" && label) row.child(dim ? div().text_color(t.dim).child(dev.displayLabel) : label);
     else if (showName || dev.mismatch) row.child(owner);
   }
-  if (working) row.child(div().size(8).rounded_full().flex_none().bg(terminal.tint || t.accent)
-    .loop("opacity", { from: 0.4, to: 1, period: 1200 }))
+  if (working) row.child(div().size(8).rounded_full().flex_none().bg(t.working)
+    .when(!t.reducedMotion, el => el.loop("opacity", { from: 0.4, to: 1, period: 1200 })))
     .child(div().text_color(t.foreground).child(label || "Dev"));
   else if (lead) row.child(pill(lead, stale ? t.dim : t.ansi5));
   return row;
@@ -1220,7 +1220,7 @@ export class TicketsPart {
     if (expectsDev(ticket) && !TicketsPart.matchDev(ticket, live)) {
       const badge = this.starting(ticket)
         ? div().flex_none().text_size(11).text_color(t.ansi3).tooltip("Waiting for its dev to start")
-          .loop("opacity", { from: 0.3, to: 1, period: 900 }).child("dev starting")
+          .when(!t.reducedMotion, el => el.loop("opacity", { from: 0.3, to: 1, period: 900 })).child("dev starting")
         : pill("dev stopped", t.dim).tooltip("Its dev is not running. Ask the lead, or move the ticket to review or todo.");
       return request ? h_flex().gap(4).items_center().flex_wrap().child(request).child(badge) : badge;
     }
@@ -1279,7 +1279,7 @@ export class TicketsPart {
     const heading = narrow ? h_flex().items_center().gap(5) : row;
     heading
       .when(ticket.priority === "now", (el) => el.child(nowBadge(t)))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
+      .child(div().flex_none().text_size(11).text_color(t.dim).font_family(t.type?.data).child(id))
       .when(grouped && status === "backlog", el => el.child(this.moveToTodoButton(t, id)))
       .when(ticket.kind === "investigation", el => el.child(pill(grouped ? "Investigation" : "INV", t.ansi5)
         .tooltip("Investigation · Markdown report")))
@@ -1294,7 +1294,7 @@ export class TicketsPart {
       .when(Boolean(ticket.ci), el => el.child(TicketsPart.ciBadge(t, ticket, "row")))
       .when(Boolean(ticket.waiting_on?.length), (el) => el.child(this.waitingBadge(t, ticket)))
       .when(Boolean(badge), (el) => el.child(badge));
-    const percent = () => div().flex_none().text_size(11).text_color(t.accent)
+    const percent = () => div().flex_none().font_family(t.type?.data).text_size(11).text_color(t.doing)
       .tooltip(progressTip(ticket, dev)).child(`${progress}%`);
     if (grouped) {
       // Align metadata across rows. Below 700 px let it wrap under the title, including beside the drawer.
@@ -1354,7 +1354,7 @@ export class TicketsPart {
       .when(!this.form && !this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.startForm(ticket, cx)))
       .child(h_flex().gap(4).items_start()
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(id))
+        .child(div().flex_none().text_size(11).text_color(t.dim).font_family(t.type?.data).child(id))
         .child(div().flex_1().min_w(0).font_semibold().overflow_hidden().when(fit, (el) => el.truncate())
           .when(Boolean(ticket.paused_at) || closed(status), (el) => el.text_color(t.dim))
           .when(closed(status), (el) => el.line_through()).child(title))
@@ -1438,7 +1438,7 @@ export class TicketsPart {
       this.setView({ columns }, cx);
     };
     const header = h_flex().id("cxt-header").flex_none().px(8).py(5).gap(6).items_center().border_b_1().border_color(t.border)
-      .when(board, (el) => el.flex_wrap().child(div().flex_none().font_semibold().text_size(14).child("Claudex Board")))
+      .when(board, (el) => el.flex_wrap().child(div().flex_none().font_semibold().text_size(14).child("Director Board")))
       .child(div().when(!board, (el) => el.flex_1()).min_w(0).truncate().text_size(11.5)
         .text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
       .when(board, (el) => el.child(h_flex().flex_none().max_w("100%").flex_wrap().rounded(6).bg(t.chrome).p(2)

@@ -1,16 +1,18 @@
-// The side panel of a Claudex tab (copy {space, folder, part: "files"}, pane "Claudex files"): its Files tab shows the
+// The side panel of a Director tab (copy {space, folder, part: "files"}, pane "Director files"): its Files tab shows the
 // changed files and their +/− lines of the main checkout or of a dev's worktree, its Tickets tab the project's tickets,
 // and a Plan usage card at the bottom each polled account's 5h and weekly usage (view.planUsage(): no poll of its own).
 // Dots on each worktree chip show which dev works where (a dev's terminal cwd under a `git worktree list` path).
-// Click a file to edit it in Claudex's editor.
+// Click a file to edit it in Director's editor.
 // Stats: the main checkout is measured against HEAD (the empty tree before the first commit); a dev worktree from
 // merge-base(HEAD, <main checkout branch>) by default (its commits plus its uncommitted work), or against HEAD.
 // Untracked files count all their lines as added. Every git call is read-only (READ, see gitstat.js).
 // Refresh: watch the shown worktree, poll Git every 10 s and the project ticket count every 2 s on either tab.
 // Must not import main.js: the view it gets is the main class's instance (devs(), folder(), space(), onScreen()).
+import { hover } from "./components.js";
+import { directorTheme } from "./theme.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input, InputState } from "gpui-base";
-import { exec, props, settings, terminals, theme, watchFolder } from "herdr";
+import { exec, props, settings, terminals, watchFolder } from "herdr";
 import { READ, EMPTY_TREE, RANK, parseWorktrees, parseNumstatZ, parseNameStatusZ, parseStatusZ, parseCounts, totals, devWorktree, stateOf as fileState } from "./gitstat.js";
 import { openEditor } from "./editor.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
@@ -529,8 +531,9 @@ export class FilesPart {
 
   // ── Drawing ──
   seg(t, id, text, on, tip, action) {
-    return h_flex().id(id).h(20).px(7).flex_none().items_center().rounded(5).cursor_pointer().text_size(11)
-      .border_1().border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.dim).hover((s) => s.bg(t.hover))
+    const button = h_flex().id(id).h(20).px(7).flex_none().items_center().rounded(5).cursor_pointer().text_size(11)
+      .border_1().border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.dim);
+    return hover(t, button, this, id, t.hover, 5)
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .on_click((_e, cx) => action(cx)).child(text);
   }
@@ -558,8 +561,8 @@ export class FilesPart {
     for (const ticket of tickets) lines.push(`${ticket.id} · ${ticket.title}`);
     const tip = lines.join("\n");
     const dot = div().id(`cxf-dev-${d.address}`).size(6).flex_none().rounded_full().tooltip(tip)
-      .bg(st === "working" ? "#4ade80" : st === "blocked" ? t.ansi3 : t.dim)
-      .when(st === "working", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
+      .bg(st === "working" ? t.working : st === "blocked" ? t.ansi3 : t.dim)
+      .when(st === "working" && !t.reducedMotion, (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
     return { dot, tip, name };
   }
 
@@ -600,7 +603,7 @@ export class FilesPart {
     return h_flex().flex_none().flex_wrap().gap(4).px(8).py(5).items_center().border_b_1().border_color(t.border)
       .children(shown.map((w) => this.wtChip(t, w, byWt.get(w.path) || [])))
       .when(many && (hidden > 0 || this.allWorktrees), (el) => el.child(this.seg(t, "cxf-wt-more", this.allWorktrees ? "Fewer" : `+${hidden}`, false,
-        this.allWorktrees ? "Show the main checkout, Claudex worktrees and worktrees with a dev only" : "Show every worktree of the repository",
+        this.allWorktrees ? "Show the main checkout, Director worktrees and worktrees with a dev only" : "Show every worktree of the repository",
         (cx) => { this.allWorktrees = !this.allWorktrees; cx.notify(); })));
   }
 
@@ -647,7 +650,7 @@ export class FilesPart {
   }
 
   fileList(t, tree, S, rows, count) {
-    const root = this.sel, s = settings(), font = s.font_family || "monospace", id = tree ? "cxf-tree" : "cxf-changed";
+    const root = this.sel, s = settings(), font = t.type?.data, id = tree ? "cxf-tree" : "cxf-changed";
     const key = (i) => tree ? (rows[i].entry.dir ? "d" : "f") + rows[i].path
       : (rows[i].code === "D" ? "x" : "f") + rows[i].rel;
     // Lazy lists need an explicit height. Measure the space left by the header and any limit notes.
@@ -678,14 +681,14 @@ export class FilesPart {
       .child(div().flex_none().text_color(t.accent).child("Git"))
       .child(div().max_w(130).min_w(0).truncate().text_color(t.foreground).child(base(this.mainPath)))
       .child(div().flex_none().child("·"))
-      .child(div().flex_1().min_w(0).truncate().text_ellipsis_middle().child(branch))
+      .child(div().flex_1().min_w(0).truncate().font_family(t.type?.data).text_ellipsis_middle().child(branch))
       .when(w.path !== this.mainPath, (el) => el.child(div().flex_none().text_size(10.5).px(5).rounded(5)
         .border_1().border_color(t.border).child("worktree")));
   }
 
   // The Plan usage card sits under either tab at a fixed height, so the list above keeps the room left and scrolls.
   render(t) {
-    t = t || theme();
+    t = t || directorTheme();
     const root = this.renderTab(t);
     // A ticket being edited here needs the whole height.
     const editing = this.showTickets && (this.tickets?.form || this.tickets?.saving);
@@ -753,7 +756,7 @@ export class FilesPart {
     if (this.local || w) root.child(this.place(t, w));
     if (this.showTickets && this.tickets) {
       const live = TicketsPart.liveDevs(this.tickets.root, this.devs(), engine => this.view.engineTint(t, engine));
-      return root.child(this.tickets.render(t, this.seg, live));
+      return root.child(this.tickets.render(t, this.seg.bind(this), live));
     }
     const list = v_flex().id("cxf-list").flex_1().min_h(0).overflow_hidden().px(4).py(2);
     const note = (text, color) => div().p(8).text_size(12).text_color(color || t.dim).child(text);

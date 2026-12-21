@@ -1,4 +1,4 @@
-# Claudex
+# Director
 
 A Herdr tab where one coding agent leads and others work for it. The lead (Claude Code or Codex) runs in the left
 half and is the only one you talk to: it splits your request, hands each task to a dev (Claude Code, Codex,
@@ -8,13 +8,126 @@ own terminal when you click it. A side panel on the far right shows what changed
 account's plan usage. A thin
 bar on top shows the project, notices and controls.
 
-![The Claudex tab on a demo project: the lead's conversation on the left, the Dev Team header and four dev cards in the middle, the side panel with changed files and Plan usage on the right, the bar on top](preview.png)
+![The Director tab on a demo project: the lead's conversation on the left, the Dev Team header and four dev cards in the middle, the side panel with changed files and Plan usage on the right, the bar on top](preview.png)
+
+## Director design system
+
+**You direct. Your AI team delivers.** Keep the lead terminal available from the first prompt.
+Use the open D at 16 px or larger with a quarter of its width clear on each side.
+Use `image("mods/claudex/brand/Director.svg")` for the coral mark, the mono SVG as a tinted mask
+on solid backgrounds and the graphite icon in New tab. Use the wordmark on dark backgrounds at
+136 px or wider. The banner, icon, wordmark and presentation-only motion SVG live in
+`assets/brand/`. Reserve the line pattern for the banner and decision card. Keep reading surfaces plain.
+
+### Choosing colors
+
+`mods/claudex/director.js` exports the two palettes, `palette(appearance, reducedMotion)`,
+`agentIdentity`, `type`, `spacing`, `radius`, `motionMs` and `easing`. In a view, call
+`directorTheme(cx, reducedMotion)` from `theme.js` on every render and pass the result down as
+`t`. Most surfaces already receive it. Use the named roles below. The adapter follows
+`cx.theme().appearance` live and falls back to the terminal background on hosts without this field.
+Herdr draws native terminal contents and system controls. Director owns its panels and syntax colors.
+GPUI fixes syntax at editor creation, so a change of appearance rebuilds the code control from
+the current buffer and selection. Its native undo history and scroll position may reset.
+
+Light contrast ratios use WCAG relative luminance. For foregrounds these are the minimums
+across backdrop, panel, tile, hover and selected. For backgrounds the comparison is with
+`text`, except for primary fills, which take `ink`. The two subtle rules are decorative.
+
+| Token | Dark | Light | Light contrast | Use |
+| --- | --- | --- | --- | --- |
+| backdrop | #0E1013 | #E9EDF2 | 14.56:1 | Workspace |
+| panel | #15181D | #FFFFFF | 17.12:1 | Panel, popover |
+| tile | #1C2026 | #F4F6F9 | 15.81:1 | Card, secondary button |
+| hover | #272B32 | #E3E8EF | 13.90:1 | Pointer feedback |
+| selected | #30343C | #DDE4ED | 13.36:1 | Count, selection |
+| stroke | #30343C | #C6CDD7 | 1.60:1 against panel | 1 px outline |
+| divider | #272B32 | #DBE0E7 | 1.33:1 against panel | 1 px separator |
+| text | #F4F4F2 | #171C23 | 13.36:1 | Reading |
+| secondary | #AFB5C0 | #394351 | 7.82:1 | Context |
+| muted | #979FAB | #505B69 | 5.39:1 | Metadata, idle |
+| action | #FF7952 | #A53414 | 5.29:1 | Direction, decisions, selection, focus |
+| working | #66DBB0 | #076448 | 5.60:1 | Activity and success |
+| doing | #89B5FF | #2359A1 | 5.44:1 | Work in progress |
+| attention | #F4C36D | #795000 | 5.54:1 | Waiting, needs lead, quota warning |
+| review | #C5A3FF | #6937A4 | 6.11:1 | Review |
+| danger | #FF8791 | #AD203B | 5.38:1 | Failure, interruption, destructive action |
+| primary | #FF7952 | #FF7952 | 7.36:1 | Filled primary button |
+| primaryHover | #FF997A | #FF997A | 9.15:1 | Hovered primary button |
+| ink | #0E1013 | #0E1013 | 7.36:1 against primary | Text on bright coral |
+
+Always pair status color with an icon and a text label. Say who or what is blocking work.
+Keep failures distinct from usage warnings and idle or disconnected sessions. Reserve coral
+for direction and decisions. Keep permission settings separate from integration and merge approval.
+The older dense views use aliases from the same palette. In order, `ansi1…6` map to danger,
+working, attention, doing, review and doing. `ansi9` maps to danger.
+
+### Type and geometry
+
+Use Helvetica Neue, Helvetica, Arial, then system sans for UI. Use Menlo, Consolas, then system
+monospace for paths, IDs, counters and code. GPUI accepts one family per `font_family`, so
+`t.type.ui` and `t.type.data` select an installed font once, with Herdr's fonts as fallback.
+Title 25 px, section 19, body 16, controls 14, code 13. Short section labels alone use spaced
+capitals. In the existing 20–26 px Herdr controls and narrow terminal headers keep 11–13 px
+type and 10–11 px micro labels to leave room for actions and metrics. Honor editor font size.
+Use the 4 px grid (4, 8, 12, 16, 24, 32). Use 8 px corners for controls, 12 for cards, 15 for
+panels and 20 for dialogs.
+
+### Shared builders
+
+Import from `./components.js`. Each builder returns a GPUI element. Give interactive controls
+a stable, unique ID and the owning view to track hover. Callbacks take `(event, cx)`.
+For keyboard activation, call `initControls(this, cx, ["ticket-save"])` once in the view's
+`init` with all its button and tab IDs, then `releaseControls(this)` in `close`. GPUI needs
+a stable focus handle for Enter and Space. Create handles outside render.
+
+```js
+const save = button(t, this, "ticket-save", "Save", (_event, cx) => this.submit(cx), "primary");
+const heading = panelHeader(t, "Ticket", { subtitle: "Changes awaiting review", actions: [save] });
+return card(t).child(heading).child(data(t, ticket.id)).child(statusPill(t, "review"));
+```
+
+- Use `button(t, view, id, label, click, variant, icon)` for a primary action, secondary
+  alternative (default), ghost action or danger action. Omit the handler to disable.
+  `iconButton(t, view, id, icon, tip, click)` needs a descriptive tooltip.
+  `navTab(t, view, id, label, active, click, count)` underlines the active destination.
+- Use `chip(t, text, selected)` for choices, `badge(t, text, color)` for metadata,
+  `countPill(t, n)` for counts, `data(t, value, size)` for metrics, and `sectionLabel(t, text)`
+  for short headings. Attach interaction to the parent of a passive chip.
+- Use `card(t, selected)` for a group and `panelHeader(t, title, { icon, subtitle, actions })`
+  for its heading. Use `emptyState(t, title, hint, action)` to offer a next step and
+  `toast(t, message, failed)` for transient feedback. The caller owns placement and dismissal.
+- `agentTile(t, devNumber, size)` displays the number and symbol together. Resolve the live
+  number before the saved ticket number. Dev 01–04 use asterisk, slashes, sparkle and grid,
+  colored from `t.devAccents` (action, doing, attention, review). Dev 05 repeats the asterisk.
+  Use the same mapping in every view regardless of engine. An unknown number gets a neutral tile.
+- `statusPill(t, state, label)` accepts working, doing, waiting, blocked (Needs lead), review,
+  error, decision, idle, done or success. Unknown states use a neutral style. Use `progressBar(t, percent, color)`
+  for measured 0–100 progress and pair it with the numeric value. Use `activitySignal(t, state)`
+  for live work only. Its six bars share a 1.65 s native loop while working.
+
+### Interaction and verification
+
+`focusRing(t, element)` gives immediate keyboard feedback. `hover(t, element, view, id)`
+cross-fades a background layer over 120 ms. Add the layer before the content. Retain the
+terminal's shortcuts. Use `transition(t, element, property, timing)` with `view` (160 ms)
+for selection, `drawer` (220 ms) for opening, `move` (260 ms) after saving a move and
+`confirm` (320 ms) for confirmation. Preserve the previous context on Escape and keep scroll
+position on a move. The design curve is cubic-bezier(0.2, 0.8, 0.2, 1). GPUI supports named
+easings on opacity, width, height, left and top. Use ease-out for transitions and ease-in-out
+for loops. Native spring is available for those same properties.
+
+Set `"reduced_motion": true` in Herdr's `data/claudex/config.json` and reload Director for
+immediate end states and static signals. This GPUI version exposes no motion preference.
+Always keep labels and contrast. Test both appearances with `scripts/ui-sandbox open gallery`
+after starting the sandbox, then toggle **Motion on** to preview reduced motion.
+Run `node --test tests/director.test.mjs` to check contrast, symbols, typography and native policies.
 
 ## What you see
 
 The tab has four regions; every pane is a copy of the `claudex` mod except the two terminals.
 
-1. **Bar** (full width, top, Herdr's minimum height + 46px). The Claudex logo and dim installed version share a
+1. **Bar** (full width, top, Herdr's minimum height + 46px). The Director logo and dim installed version share a
    tooltip with the version, commit, date and install mode. An asterisk marks local changes at installation.
    Beside the version, a quiet **Check for updates** (**↻** in a window under 1200px) runs a fresh check
    (`claudex-update check --max-age 0`) and shows **Checking…**, then **✓ Up to date** or **Check failed** (reason
@@ -42,13 +155,13 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    Next come **I'm away**, **Board** with its open ticket count, **To decide** when needed and **Side panel**
    filled while open. The **⋯** menu holds **Settings**, **⇄ Swap** (hover to see the roles), **Layout** and **Exit**.
    During setup the bar shows a loader with
-   `claudex.svg` 40px, "Setting up Claudex…" 15px, a dim 12px phase and a 240×5px progress bar in the theme
-   accent. Below 140px high it switches to a row with a 16px icon, "Claudex" 13px, the same phase and a
+   `brand/Director.svg` 40px, "Setting up Director…" 15px, a dim 12px phase and a 240×5px progress bar in the Director
+   accent. Below 140px high it switches to a row with a 16px icon, "Director" 13px, the same phase and a
    120×5px progress bar. The phase reads "Starting…", "Creating panes…", "Sizing panes…" or "Balancing columns…".
-   While the window is hidden it reads "Waiting for this window to be on screen to set up Claudex…".
+   While the window is hidden it reads "Waiting for this window to be on screen to set up Director…".
 2. **Lead column** (left half). On top, the header pane named `🧑‍💼 Tech Lead Dev` (minimum + 62px), then the
    lead's terminal. The header uses up to 52px, with one or two lines aligned to the top.
-   - line 1: engine badge (`Claude` on `#D97757` or `Codex` on `#4E8DEB`, ink `#101722`, 18px high, 11px
+   - line 1: engine badge (`Claude` on action or `Codex` on doing, ink from backdrop, 18px high, 11px
      semibold), account pill from 700px wide (always in the badge tooltip), **Lead**, `repo · branch` dim
      (a `worktree` tag in a linked worktree; hover: the path), and a ⚙ gear on the right that opens Settings;
    - line 2: a 7px state dot, the model name, `effort: high` (Claude) or `reasoning: high` (Codex) pill, the
@@ -56,7 +169,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      context meter (`ansi2` up to 60%, `ansi3` to 85%, `ansi1` above) with its percent, the session cost
      (`$1.60`, Claude only), usage bars `5h` and `week` (Claude) or `week` (Codex; Antigravity, which can add `day`): 38×7px tracks showing what is
      left, then the token total (Codex) or a `skill: <name>` pill (Claude). Narrow banners prioritize usage
-     and show percentages used instead of bars. Limits stay dim below 70% usage and turn orange to red above.
+     and show percentages used instead of bars. Limits stay dim below 70% usage and turn amber at 70% and red at 90%.
 3. **Devs column** (right half, balanced with the lead in terminal columns). The `🧑‍💻 Dev Team` header
    shows **Devs** and a live count, which never shrink, then one badge per agent allowed for new devs
    (Settings → Devs), the default first with a ring, then Settings order. A badge counts the devs running
@@ -88,15 +201,15 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      Click it to open the side panel's **Files** tab on that branch. With no cards, the list shows "No dev running." and a hint
      to ask the lead.
    - **one dev** — The card has a **← Devs** button. The bottom pane shows the dev's live terminal under
-     `Claudex · Dev #N · <task>` or `Claudex · <task>` when unnumbered. With the list shown, that pane
+     `Director · Dev #N · <task>` or `Director · <task>` when unnumbered. With the list shown, that pane
      shrinks to its minimum, 12px above the window's bottom edge, and holds a blank, silent shell.
-4. **Side panel** (optional, far right, full height under the bar, minimum + 320px, pane `Claudex files`). A
+4. **Side panel** (optional, far right, full height under the bar, minimum + 320px, pane `Director files`). A
    32px header with two segments, **Files** and **Tickets** followed by a small pill showing the open ticket
    count, and a ⟳ refresh. Under either tab, the **Plan usage** card (see below) keeps a fixed compact height
    at the bottom; the list above takes the rest and scrolls.
    - **Files**: a 26px line `Git <repo> · <branch>` (`Git` in the accent; a `worktree` tag off the main
      checkout), one chip per worktree (main branch first, then each linked branch without its `claudex/`
-     prefix). Each dev has a 6px state dot before the branch name, green `#4ade80` while working. Hover over
+     prefix). Each dev has a 6px state dot before the branch name, mint while working. Hover over
      the chip for the checkout path, branch and each dev's number, slug, task and open tickets. Hover over
      a dot for one dev's details. Below the chips are `Since <branch>` / `Uncommitted` for a dev worktree,
      `Changed` / `All` and **+** (New file), a total line
@@ -119,7 +232,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      first session". **▾** in its header hides it to a small **Usage ▴** chip, which brings it back; the choice
      is remembered per project. The card steps aside while a ticket is edited in the panel.
 
-The separate **Claudex Board** tab shows **Claudex Board**, the open count, a **Board | List | To decide** switch,
+The separate **Director Board** tab shows **Director Board**, the open count, a **Board | List | To decide** switch,
 **Filters · N**, **+ New** and **Show done**. Each project remembers its last view.
 The **Default | Auto** switch at the right end, captioned **Board layout**, starts on **Auto**.
 **Auto** shares the space left by the drawer evenly between the visible columns, with no minimum
@@ -152,11 +265,11 @@ Empty sections start collapsed. **Filters · N** expands the status, owner, **On
 and **Hide waiting** choices. The count tracks changes from the default filters. Filtering hides empty
 groups. Both modes share filters and the editor drawer. Switching modes keeps any open draft.
 
-Both ticket views use `ansi1` for `blocked`, `ansi5` for `review` and the accent for `doing`.
+Both ticket views use attention for `blocked`, review for `review` and doing for `doing`.
 The assignee remains the owner. Board, List, side rows and the editor's **Assign to** row show
 who is working alongside the owner. Hover for the owner, current activity, last dev, slug and task.
 
-- A working **Dev #N** has a pulsing dot. Claudex checks the local terminal's project and full slug,
+- A working **Dev #N** has a pulsing dot. Director checks the local terminal's project and full slug,
   plus the launch instance when known. The live number takes precedence over the saved number.
   Until a live terminal reports its state, the dot is dim, the card has no engine tint and the
   state reads **unknown**. A closed ticket or a ticket without a matching live dev shows its saved
@@ -167,13 +280,13 @@ who is working alongside the owner. Hover for the owner, current activity, last 
 - **Dev working on a Lead ticket** or **Dev working on a You ticket** flags a different owner.
   **still working** warns when the dev is active despite a pause, block, dependency or decision wait.
 
-Hover over a **CI** badge to see the short commit SHA and how long ago Claudex checked it.
+Hover over a **CI** badge to see the short commit SHA and how long ago Director checked it.
 Before the first check the tooltip gives the target and its registration age. In review it also
 explains whether the ticket awaits checks, failure verification, a manual check or final confirmation.
 
 A canceled dependency appears in red with
 instructions on hover. **Show done** includes done and canceled tickets with struck-through titles.
-Board filters also let you select these two statuses separately. The side panel and Claudex Board remember their
+Board filters also let you select these two statuses separately. The side panel and Director Board remember their
 settings independently for each project.
 
 **Settings** opens a dialog covering 90% of the window width up to 1100px and 86% of its height. The
@@ -210,7 +323,7 @@ of allowed agents and copies the original default's settings to its entry in `de
   (loaded in the background: **Loading agy models…**, then **Models from agy models (refreshed daily).**), Effort
   adds `none`, and hovering **Auto-approve** / **Ask first** shows **Skip permissions** / **Agent mode**. Account is
   a read-only line, the signed-in account and **· one account**, plus a **Sign-in** line (e.g. **Signed in with
-  Google**) when Claudex can verify it. No Multiple account devs section. It cannot lead.
+  Google**) when Director can verify it. No Multiple account devs section. It cannot lead.
 - **Basic support** offers Mode and an optional Command. An empty field uses the configured or catalog
   command. The hint shows which flags **Auto-approve** (`yolo`) adds or when to supply your own. **Ask first**
   (`safe`) adds no flags. A basic default disables **⇄ Swap**.
@@ -223,14 +336,13 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 
 ## How it behaves
 
-- **Agent states**, for the lead dot, dev cards and ticket rows: working = the dot in the engine color
-  (`#D97757` Claude, `#4E8DEB` Codex) pulsing opacity 0.4 → 1 every 1.2 s; blocked = an `ansi3` dot
+- **Agent states**, for the lead dot, dev cards and ticket rows: working = a mint dot pulsing opacity 0.4 → 1 every 1.2 s; blocked = an `ansi3` dot
   with **Needs lead** on dev cards; idle and done = dim dot, `idle`. Headers refresh every 4 s from `claudex-status`.
 - **Model and effort** in the lead header and live dev cards preview the role's settings until the terminal
-  reports its own values. The **Start lead** tooltip also previews the selected model. Claudex looks up
+  reports its own values. The **Start lead** tooltip also previews the selected model. Director looks up
   defaults in the background with `claudex-status defaults` and reuses them for three minutes per engine and account.
-- **Opening**: palette → **Claudex**, or New tab → **Claudex**. One Claudex tab per space: opening it again
-  selects the existing tab. In a remote space it shows "Claudex needs a local space. Remote spaces are not
+- **Opening**: palette → **Director**, or New tab → **Director**. One Director tab per space: opening it again
+  selects the existing tab. In a remote space it shows "Director needs a local space. Remote spaces are not
   supported." The first open builds the layout (one pane action per 150 ms step) and focuses the lead.
 - **The lead pane** runs a shell that stays when the agent quits; the agent starts in the space's folder with
   its role and the full playbook in its system prompt (Claude) or the role and playbook path in its first
@@ -242,7 +354,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   A second click exchanges the lead and dev roles (engine, account, model, effort, mode) and restarts the lead.
 - **⋯ → Exit** opens a confirmation even with no agents running. It lists the lead and live devs
   (number, slug, state) and marks uncommitted and unmerged worktrees under **Worktrees kept**.
-  **Cancel** leaves everything running. **Exit Claudex** (`ansi3`) stops this project's devs and lead,
+  **Cancel** leaves everything running. **Exit Director** (`ansi3`) stops this project's devs and lead,
   ends polling and closes its panes. A warning toast lists failures. After reopening the same space
   and folder, **Start lead** tries the saved session with the same engine and account.
 - **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
@@ -253,7 +365,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
 - **Board** opens the Kanban in its own Herdr tab in the same space. Click again to select that tab.
   It follows the same project as the side panel, waiting for you to save or cancel any open edit before switching.
-  Closing Board leaves the Claudex layout intact.
+  Closing Board leaves the Director layout intact.
 - **Side panel → Files**: click a worktree chip to show that worktree. Files remembers the selection per folder
   and checks it against the next successful Git worktree listing. Click a file to open it in the editor.
   **All** shows the tree immediately. As Git reports ignored files and folders, their names and folder
@@ -297,13 +409,18 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 
 ## Built from
 
+Director is the display name. Keep the mod ID, data paths, command names, skill, lead instructions
+and `Claudex: …` terminal messages unchanged. Restored tabs accept the earlier Claudex feed,
+Files, header and Board names. Migrate only the default titles and preserve custom tab names.
+
+
 The mod folder is `mods/claudex/` and is self-contained for the mod itself: its tools in `mods/claudex/bin/` are
 Python scripts called by absolute path (`python3 <appHome>/mods/claudex/bin/<tool>`), the lead gets that `bin/`
 first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `claude-lead-prompt.md`,
 `codex-lead-prompt.md`). A full install also needs `./install.sh` from the repository (see Watch out).
 
 - **No layout file**: the mod builds its own tab with `pane.split` / `pane.swap` / `pane.resize` / `pane.rename`
-  from the bar pane, and recognises its panes by name (`🧑‍💼 Tech Lead Dev`, `🧑‍💻 Dev Team`, `Claudex files`)
+  from the bar pane, and recognises its panes by name (`🧑‍💼 Tech Lead Dev`, `🧑‍💻 Dev Team`, `Director files`)
   or, for the two terminals, by a unique marker passed as `bash -c`'s `$0`.
 - **Mod copies**, told apart by `props`: `{}` launcher (palette / New tab, opens or selects the real tab then
   closes itself); `{space, folder}` main (the bar, the layout, the 4 s status poll, ticket delivery);
@@ -311,7 +428,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   `{…, part: "files"}` the side panel (`files.js`, `tickets.js`, Git parsers in `gitstat.js`);
   `{…, part: "board"}` the Board tab (`tickets.js`);
   `{…, part: "editor", file, root}` the editor window (`editor.js`). `terms.js` holds each engine's words and the plan usage wording.
-- **`mod.json`**: `place: "none"`, one palette entry → `tab.new {mod: "claudex", name: "Claudex"}`.
+- **`mod.json`**: `place: "none"`, one palette entry → `tab.new {mod: "claudex", name: "Director"}`.
 - **herdr functions**: `exec`, `hc`, `run`, `panes`, `spaces`, `terminals`, `focused`, `props`, `theme`,
   `readTextFile`, `writeTextFile` (expected-text guarded), `watchFolder`, `shared` / `setShared`,
   `openOverlay` / `closeOverlay`, `nextCommand`, `localStorage`.
@@ -328,7 +445,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   `worktrees/`), project files through the editor, and `~/.claude*` / `~/.codex*` (session status, usage,
   account email; tokens are never read out), `~/.gemini/antigravity-cli/` (read only: `settings.json`'s model and
   its logs' sign-in line), and caches `agy models` / `agy usage` in `~/.cache/claudex/`.
-- **Art**: `claudex.svg` (bar, loader, Settings, New tab icon), `gear.svg` (the spinning skill gear).
+- **Art**: `brand/Director.svg` (bar, loader, Settings), `brand/Director-icon.svg` (New tab), `gear.svg` (the spinning skill gear).
 - **Keys**: the section `"mod:claudex": {"ctrl-s": "claudex.save", "ctrl-f": "claudex.find", "ctrl-g":
   "claudex.goto", "f3": "claudex.find-next", "shift-f3": "claudex.find-prev"}`.
 
@@ -341,13 +458,13 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   own (the agents do; for Antigravity it runs `agy models` and `agy usage`, which ask Google's servers).
 - **Copying `mods/claudex/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
   clone of the repository: it installs the Claude Code skill (`~/.claude/skills/claudex/`), the **New tab >
-  Claudex** entry in `programs.json`, the `mod:claudex` keys in `keys.json`, and optional copies of the tools in
+  Director** entry in `programs.json`, the `mod:claudex` keys in `keys.json`, and optional copies of the tools in
   `~/.local/bin` (`--no-bin` skips them). Auto-update Git hooks are opt-in (`--hooks`). Everything it writes is
   listed in `data/claudex/install.json` and removed by `./install.sh --uninstall` if unchanged. A Claude lead
   receives the playbook even without the skill.
 - **Requirements**: `git`, `python3` ≥ 3.9, Claude Code and/or the Codex CLI (both roles may use the same engine),
   and `hc` (installed with Herdr). `install.sh` checks Herdr, `hc`, `git` and Python before it changes anything;
-  the bar names a missing Claudex tool or a `python3` that cannot run.
+  the bar names a missing Director tool or a `python3` that cannot run.
 - **First Claude lead launch.** When Claude Code asks whether you trust the project folder, Herdr shows
   **Needs you** in the lead terminal’s header. Choose **Yes, I trust this folder** only if you trust the project.
   The default **No, exit** quits the lead. Click **Start lead** to try again.
@@ -364,13 +481,13 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   axis triggers another pass after 600 ms without a change. The layout stamp in `localStorage` is `claudex-7`.
   Changing the stamp in the mod reapplies the layout.
 - **After a core restart** (reboot, `hc server stop`, crash), Herdr relaunches the lead and feed terminals as
-  plain shells and their argv loses Claudex's split marker. Claudex finds them again through the
+  plain shells and their argv loses Director's split marker. Director finds them again through the
   `claudex.marker` core label it writes on its own terminals, and starts the lead once in the restarted lead
   shell. Panes made by a version without the label still show "Panes not verified" after a restart. Close them
   or use **⋯ → Layout** to create new ones.
-- **Codex needs `--no-daemon` and the inline TUI** (`-c tui.alternate_screen="never"`) inside Herdr: Claudex adds
+- **Codex needs `--no-daemon` and the inline TUI** (`-c tui.alternate_screen="never"`) inside Herdr: Director adds
   both to every Codex it starts.
-- **Usage limits**: a Claude session not started by Claudex shows `limits: n/a` until restarted from Claudex.
+- **Usage limits**: a Claude session not started by Director shows `limits: n/a` until restarted from Director.
 - **Multiple account devs** are off by default and carry a terms-of-service warning in Settings.
 
 ## Done when
@@ -379,7 +496,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - In a temporary clone with default Git hooks, `./install.sh --link` adds a `commit-msg` check across worktrees.
   Changes under `mods/claudex/` or `skill/`, or to `install.sh`, require a staged `README.md` change or a
   `Docs: <reason>` trailer. Check that `--uninstall` restores any previous hook and a copy install adds none.
-- Palette → **Claudex** opens one tab per space; opening it again selects the same tab.
+- Palette → **Director** opens one tab per space; opening it again selects the same tab.
 - The bar, both headers, the lead terminal, the Devs list and the side panel appear; the lead pane starts the
   chosen engine and its header fills (model, access, context) within a few seconds.
 - `claudex-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a

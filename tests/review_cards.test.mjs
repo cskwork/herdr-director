@@ -1,5 +1,6 @@
 // Exercise Dev Team and Files together without a Herdr window or access to the user's project.
 import test from "node:test";
+import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as terms from "../mods/claudex/terms.js";
@@ -62,6 +63,7 @@ function host() {
     },
   };
   const imports = {
+    ...directorHost(element),
     openOverlay: overlay => { h.overlay = overlay; },
     readTextFile: async path => h.files?.[path] ?? null,
     Textarea: { new: element },

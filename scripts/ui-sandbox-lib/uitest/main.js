@@ -4,8 +4,12 @@
 // the Claudex Board (its own tab in Claudex, shown here in a dialog so no tab is opened).
 // scripts/ui-sandbox splits a short-lived opener pane (props {opener: true}); the opener reads
 // data/cx-uitest/next.json, opens the dialog it describes, and the script closes the opener pane.
-import { div } from "gpui-kit";
+import { div, image } from "gpui-kit";
 import { props, readTextFile, appHome, openOverlay, closeOverlay, exec } from "herdr";
+import { h_flex, v_flex } from "gpui-base";
+import { directorTheme } from "./theme.js";
+import { radius, type } from "./director.js";
+import { initControls, releaseControls, button, iconButton, navTab, badge, chip, countPill, statusPill, sectionLabel, card, panelHeader, progressBar, agentTile, emptyState, toast, data } from "./components.js";
 import Claudex from "./claudex-main.js";
 
 const updates = globalThis[Symbol.for("claudex.updates")] ??= {};
@@ -19,7 +23,9 @@ export default class UiTest extends Claudex {
         let next = {};
         try { next = JSON.parse(await readTextFile(`${appHome()}/data/cx-uitest/next.json`)) || {}; } catch {}
         const base = { space: next.space, folder: next.folder, uitest: next };
-        if (next.view === "board") {
+        if (next.view === "gallery") {
+          openOverlay({ mod: "cx-uitest", kind: "dialog", width: 900, height: 0.88, props: { ...base, part: "gallery" } });
+        } else if (next.view === "board") {
           openOverlay({ mod: "cx-uitest", kind: "dialog", width: next.width || 0.96, height: next.height || 0.94,
             props: { ...base, part: "board" } });
         } else if (next.view === "files") {
@@ -32,9 +38,19 @@ export default class UiTest extends Claudex {
       });
       return;
     }
+    if (P.part === "gallery") {
+      this.gallery = true;
+      initControls(this, cx, ["motion", "close", "overview", "board", "decisions", "primary", "secondary", "ghost", "danger"]);
+      return;
+    }
     super.init(p, cx);
     this.uitest = P.uitest || {};
     cx.timer.every(300, (cx) => this.drive(cx));
+  }
+
+  async close(cx) {
+    if (this.gallery) releaseControls(this);
+    else if (!this.opener) await super.close(cx);
   }
 
   drive(cx) {
@@ -88,6 +104,32 @@ export default class UiTest extends Claudex {
   }
 
   render(cx) {
-    return this.opener ? div() : super.render(cx);
+    if (!this.gallery) return this.opener ? div() : super.render(cx);
+    const t = directorTheme(cx, this.reduce);
+    const row = () => h_flex().items_center().gap(12).flex_wrap();
+    const toggle = (_, cx) => { this.reduce = !this.reduce; cx.notify(); };
+    const activate = (_, cx) => { this.saved = !this.saved; cx.notify(); };
+    const close = () => closeOverlay(props().overlay);
+    return v_flex().size_full().p(24).gap(16).rounded(radius.dialog).bg(t.backdrop).text_color(t.text).font_family(t.type.ui)
+      .child(panelHeader(t, "Director", { icon: image("mods/claudex/brand/Director.svg").size(40),
+        subtitle: "You direct. Your AI team delivers.", actions: [
+          button(t, this, "motion", this.reduce ? "Reduced motion" : "Motion on", toggle),
+          iconButton(t, this, "close", "×", "Close", close)] }))
+      .child(row().child(navTab(t, this, "overview", "Overview", !this.saved, activate))
+        .child(navTab(t, this, "board", "Board", this.saved, activate, 14))
+        .child(navTab(t, this, "decisions", "Decisions", false, activate, 1)))
+      .child(card(t).child(sectionLabel(t, "Actions")).child(row()
+        .child(button(t, this, "primary", "New ticket", activate, "primary", "+"))
+        .child(button(t, this, "secondary", "Open ticket", activate))
+        .child(button(t, this, "ghost", "Cancel", close, "ghost"))
+        .child(button(t, this, "danger", "Delete", activate, "danger"))
+        .child(chip(t, "main", true)).child(badge(t, "Default")).child(countPill(t, 12))))
+      .child(sectionLabel(t, "Dev team"))
+      .child(row().children([1, 2, 3, 4, 5].map(n => agentTile(t, n))))
+      .child(row().children(["working", "doing", "blocked", "review", "error", "decision"].map(state => statusPill(t, state))))
+      .child(card(t, true).child(row().child(data(t, "T-11")).child(div().flex_1().text_size(type.body).child("Export invoices as CSV"))
+        .child(data(t, "65%").text_color(t.working))).child(progressBar(t, 65)))
+      .child(emptyState(t, "No other sessions", "Tell the lead what you want to build next."))
+      .child(row().justify_center().child(toast(t, this.saved ? "Ticket saved" : "Decision sent")));
   }
 }

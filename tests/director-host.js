@@ -1,0 +1,18 @@
+// Feed GPUI recorders through the same component and theme code as the native views.
+import { readFileSync } from "node:fs";
+import * as tokens from "../mods/claudex/director.js";
+
+function load(name, result, imports) {
+  const source = readFileSync(new URL("../mods/claudex/" + name + ".js", import.meta.url), "utf8")
+    .replace(/^import .*$/gm, "").replace(/^export /gm, "");
+  return Function(...Object.keys(imports), source + "\nreturn " + result)(...Object.values(imports));
+}
+
+export function directorHost(element) {
+  const directorTheme = load("theme", "directorTheme", {
+    ...tokens, fonts: () => ["Helvetica Neue", "Menlo"], settings: () => ({}), theme: () => ({}),
+  });
+  const components = load("components", "({ initControls, releaseControls, hover, focusRing, button, activitySignal, statusPill, agentTile, progressBar })",
+    { ...tokens, div: element, h_flex: element, v_flex: element, svg: element });
+  return { ...components, directorTheme };
+}

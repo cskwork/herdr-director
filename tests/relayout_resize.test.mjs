@@ -1,4 +1,5 @@
 import test from "node:test";
+import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -14,8 +15,8 @@ function host({ files = true, detail = false } = {}) {
   const mod = (pane, name) => ({ tab: tab.id, pane, name, mod: "claudex" });
   const panes = [mod("bar"), mod("a", "🧑‍💼 Tech Lead Dev"), mod("b", "🧑‍💻 Dev Team"),
     { tab: tab.id, pane: "lead", terminal: "l" },
-    { tab: tab.id, pane: "feed", terminal: "f", name: detail ? "Claudex · Task" : "Claudex" }];
-  if (files) panes.push(mod("files", "Claudex files"));
+    { tab: tab.id, pane: "feed", terminal: "f", name: detail ? "Director · Task" : "Director" }];
+  if (files) panes.push(mod("files", "Director files"));
   const terms = ["l", "f"].map((address) => ({ address, state: "live", created_ms: 1, argv: [address] }));
   if (detail) terms.push({ address: "d", state: "live", cwd: "/p",
     labels: { "claudex.role": "dev", "claudex.task": "Task" } });
@@ -45,7 +46,7 @@ function host({ files = true, detail = false } = {}) {
     spaces: () => [{ id: "s", active: true, tabs: [tab] }], focused: () => ({ pane: "lead" }),
     window: () => win, globalThis: { window: { viewport_size: () => viewport } },
     panes: () => panes, terminals: () => terms, Date: { now: () => now },
-    theme: () => ({}), div: element, h_flex: element, v_flex: element, image: element, Popover: { new: element },
+    ...directorHost(element), div: element, h_flex: element, v_flex: element, image: element, Popover: { new: element },
     shared() {}, setShared() {}, localStorage: { getItem: (k) => storage[k], setItem(k, v) { storage[k] = v; } },
     openOverlay(spec) { calls.push(spec); },
     run(cmd, args) { calls.push([cmd, args.pane, args.direction, args.px]); },

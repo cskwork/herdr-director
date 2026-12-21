@@ -1,4 +1,4 @@
-// Claudex's editor: a window (overlay) opened by the Files column. Ported from an earlier editor mod.
+// Director's editor: a window (overlay) opened by the Files column. Ported from an earlier editor mod.
 // openEditor(file, ctx) opens openOverlay({ kind: "window", key: "claudex-editor", mod: "claudex",
 // props: { part: "editor", file, space, folder, root } }); while it is open, later files are handed to it through
 // globalThis[Symbol.for("claudex.editor")] (one VM for every mod copy) instead of opening another window.
@@ -7,9 +7,11 @@
 // local edits the file reloads silently. Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, Aa = match case), Ctrl+G
 // goes to a line ("42" or "42:7"), Esc closes the bar (the bar's on_key_down: the Editor keeps its own Esc).
 // Files over 1 MB and binary files are refused: readTextFile stops at 1 MiB and saving a cut file would lose data.
+import { hover } from "./components.js";
+import { directorTheme } from "./theme.js";
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState } from "gpui-base";
-import { exec, props, readTextFile, writeTextFile, watchFolder, theme, settings, shared, setShared, terminals, home, appHome, nextCommand, openOverlay, closeOverlay, window } from "herdr";
+import { exec, props, readTextFile, writeTextFile, watchFolder, settings, shared, setShared, terminals, home, appHome, nextCommand, openOverlay, closeOverlay, window } from "herdr";
 import { READ, parseWorktrees, devWorktree } from "./gitstat.js";
 
 const REG = Symbol.for("claudex.editor");
@@ -181,6 +183,10 @@ export class EditorPart {
       let dirty = false;
       while (this.queue.length) { const [name, arg] = this.queue.shift(); this.command(name, arg, cx); dirty = true; }
       if (this.code && window()?.active !== false) { // the caret cannot move while Herdr is in the background
+        if (this.nextPalette && this.nextPalette.appearance !== this.appearance) {
+          this.applyPalette(this.nextPalette);
+          dirty = true;
+        }
         const r = this.code.selected_range();
         if (r.start !== this.sel?.start || r.end !== this.sel?.end) { this.sel = r; dirty = true; }
       }
@@ -264,27 +270,42 @@ export class EditorPart {
         this.base = this.recovery ? saved.base : disk;
         this.conflict = this.base !== disk;
         this.dirty = this.recovery;
-        const t = theme(), s = settings();
         this.lang = language(file, text);
         this.setText(text);
-        this.code = EditorState.new({ language: this.lang, value: text, tab_size: TAB4.has(this.lang) ? 4 : 2,
-          font_family: s.font_family, font_size: s.font_size, soft_wrap: shared(WRAP) === true,
-          // Theme colours (ansi*) rather than the built-in dark palette: light themes work too.
-          syntax: { keyword: t.ansi5, string: t.ansi2, "string.escape": t.ansi6, comment: t.dim, function: t.ansi4, type: t.ansi3,
-            number: t.ansi1, constant: t.ansi6, boolean: t.ansi6, heading: t.ansi4, link: t.ansi6, code: t.ansi2, quote: t.dim } });
-        this.code.on("change", (_e, cx) => {
-          if (this.gen !== gen) return;
-          this.setText(this.code.value());
-          this.revealing = (this.revealing ?? 0) + 1; // typing cancels a scroll in progress (reveal)
-          if (this.findOpen) this.search(false);
-          const d = this.text !== this.base;
-          if (d !== this.dirty) { this.dirty = d; this.backup(cx); }
-          cx.notify();
-        });
+        this.applyPalette(directorTheme(cx));
         this.follow(file, cx);
       } catch (e) { if (this.gen === gen) this.error = `Could not read the file: ${String(e).slice(0, 160)}`; }
       finally { cx.notify(); }
     });
+  }
+
+  // GPUI takes syntax colors only at construction. Preserve the live buffer and selection,
+  // including unsaved edits, and leave the disk watcher and draft checkpoint untouched.
+  applyPalette(t) {
+    const prior = this.code, text = prior ? prior.value() : this.text;
+    const selection = prior?.selected_range(), s = settings();
+    const code = EditorState.new({ language: this.lang, value: text, tab_size: TAB4.has(this.lang) ? 4 : 2,
+      font_family: t.type.data, font_size: s.font_size, soft_wrap: shared(WRAP) === true,
+      syntax: { keyword: t.ansi5, string: t.ansi2, "string.escape": t.ansi6, comment: t.dim, function: t.ansi4, type: t.ansi3,
+        number: t.ansi1, constant: t.ansi6, boolean: t.ansi6, heading: t.ansi4, link: t.ansi6, code: t.ansi2, quote: t.dim } });
+    code.on("change", (_e, cx) => {
+      if (this.code !== code) return;
+      this.setText(this.code.value());
+      this.revealing = (this.revealing ?? 0) + 1; // typing cancels a scroll in progress (reveal)
+      if (this.findOpen) this.search(false);
+      const d = this.text !== this.base;
+      if (d !== this.dirty) { this.dirty = d; this.backup(cx); }
+      cx.notify();
+    });
+    code.on("focus", () => { if (this.code === code) this.codeFocused = true; });
+    code.on("blur", () => { if (this.code === code) this.codeFocused = false; });
+    this.code = code;
+    this.appearance = t.appearance;
+    if (prior) {
+      code.set_selected_range(selection);
+      prior.release();
+      if (this.codeFocused) code.focus();
+    }
   }
 
   // Size on disk in bytes, or null when the file is missing.
@@ -532,8 +553,8 @@ except FileNotFoundError:
   // ── Drawing ──
   btn(t, id, text, action, primary, danger) {
     return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(5).cursor_pointer().text_size(12)
-      .when(Boolean(primary), (el) => el.bg(danger ? t.ansi1 : t.accent).text_color(t.background))
-      .when(!primary, (el) => el.border_1().border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)))
+      .when(Boolean(primary), (el) => el.bg(danger ? t.danger : t.primary).text_color(danger ? t.background : t.ink))
+      .when(!primary, (el) => hover(t, el.border_1().border_color(t.border).text_color(t.foreground), this, id, t.hover, 5))
       .on_mouse_down("left", stop)
       .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(text);
   }
@@ -615,7 +636,7 @@ except FileNotFoundError:
     if (isMain) tags.push(this.tag(t, "cxe-tag-main", "main checkout", null, "The repository's main checkout"));
     for (const d of devs) {
       const st = stateOf(d);
-      tags.push(this.tag(t, `cxe-tag-${d.address}`, cut(d.labels?.["claudex.task"] || d.name || d.address, 32), st === "working" ? "#4ade80" : st === "blocked" ? t.ansi3 : t.dim,
+      tags.push(this.tag(t, `cxe-tag-${d.address}`, cut(d.labels?.["claudex.task"] || d.name || d.address, 32), st === "working" ? t.working : st === "blocked" ? t.ansi3 : t.dim,
         `${d.name || d.address} · ${d.labels?.["claudex.engine"] || "dev"} · ${st || "no status"}`));
     }
     if (!isMain && !devs.length) {
@@ -633,7 +654,8 @@ except FileNotFoundError:
   }
 
   render(t) {
-    t = t || theme();
+    t = t || directorTheme();
+    this.nextPalette = t;
     const s = settings();
     const root = v_flex().id("cxe").size_full().min_h(0).overflow_hidden().rounded(8).bg(t.background).text_color(t.foreground)
       .border_1().border_color(t.border);
@@ -649,7 +671,7 @@ except FileNotFoundError:
         .child(h_flex().flex_1().min_w(0).gap(8).items_center()
           .when(this.dirty, (el) => el.child(div().flex_none().text_size(10).text_color(t.ansi3).child("●")))
           .child(div().flex_none().font_bold().text_size(14).child(name))
-          .child(div().flex_shrink_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(this.folderOf()))
+          .child(div().flex_shrink_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).font_family(t.type.data).child(this.folderOf()))
           .children(tags))
         .when(this.dirty && !this.recovery, (el) => el.child(this.btn(t, "cxe-save", this.saving ? "…" : "Save  Ctrl+S", (cx) => this.save(cx), true)))
         .child(this.btn(t, "cxe-close", armed ? "Close without saving?" : "Close", (cx) => this.closeEditor(cx), armed, true)))
@@ -670,7 +692,7 @@ except FileNotFoundError:
       .when(Boolean(this.code && this.gotoOpen && this.gotoInput), (el) => el.child(this.gotoBar(t)))
       .child(this.recovery || this.discarding ? div().flex_1() : this.code
         ? div().flex_1().min_h(0).on_mouse_down("left", stop)
-            .child(Editor.new(this.code).font_family(s.font_family).text_size(s.font_size).size_full())
+            .child(Editor.new(this.code).font_family(t.type.data).text_size(s.font_size).size_full())
         : div().flex_1().p(12).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error || "Loading…"))
       .when(Boolean(this.code && !this.recovery), (el) => el.child(this.statusBar(t)));
   }

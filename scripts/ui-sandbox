@@ -9,7 +9,7 @@ Usage: scripts/ui-sandbox start [--no-devs] [--wide|--demo] [--up-to-date]
        scripts/ui-sandbox view files [--worktree SLUG] [--uncommitted] [--all-files]
        scripts/ui-sandbox view list|board [--done] [--columns a,b] [--owners a,b] [--only-now] [--hide-paused]
                                 [--hide-waiting]
-       scripts/ui-sandbox open settings [--agent KEY] [--changelog]
+       scripts/ui-sandbox open gallery | open settings [--agent KEY] [--changelog]
        scripts/ui-sandbox open form T-n|new | open tickets|board [--board|--list] [--done] [--set JSON]
                               (board: [--form T-n]; any open: [--width PX] [--height FRACTION])
        scripts/ui-sandbox restart                  quit and reopen the sandbox window (terminals keep running)
@@ -355,9 +355,9 @@ open_harness() { # settings [--agent KEY] [--changelog] | form T-n|new | tickets
   python3 - "$home/data/cx-uitest/next.json" "$(cat "$sb/space.id")" "$project" "$@" <<'PY'
 import json, sys
 path, space, folder, what, *rest = sys.argv[1:]
-if what not in ("settings", "form", "tickets", "board"):
-    sys.exit("open: settings, form, tickets or board")
-spec = {"space": space, "folder": folder, "view": what if what in ("settings", "board") else "files"}
+if what not in ("settings", "form", "tickets", "board", "gallery"):
+    sys.exit("open: settings, form, tickets, board or gallery")
+spec = {"space": space, "folder": folder, "view": what if what in ("settings", "board", "gallery") else "files"}
 if what == "form":
     target = rest.pop(0) if rest and not rest[0].startswith("--") else "new"
     spec["form"] = None if target == "new" else target
@@ -378,8 +378,8 @@ PY
   sx herdr-app do overlay.close >/dev/null 2>&1 || true
   # A short-lived pane in the sandbox's Claudex tab opens the dialog; the dialog outlives it.
   local bar opener
-  bar=$(sx herdr-app ls | json 'next(t["terminals"][0]["pane"] for s in d["spaces"] for t in s["tabs"] if t["name"] == "Claudex")') \
-    || die "no Claudex tab in the sandbox"
+  bar=$(sx herdr-app ls | json 'next(t["terminals"][0]["pane"] for s in d["spaces"] for t in s["tabs"] if t["name"] in ("Director", "Claudex"))') \
+    || die "no Director tab in the sandbox"
   opener=$(sx herdr-app do pane.split --direction down --pane "$bar" --mod cx-uitest --props '{"opener": true}' | json 'd["pane"]') \
     || die "could not open the harness"
   sleep 2
@@ -465,7 +465,7 @@ start() {
   local space
   space=$(sx herdr-app do space.new --name acme-shop --folder "$project" | json 'd["space"]') || die "space.new failed"
   echo "$space" > "$sb/space.id"
-  sx herdr-app do tab.new --space "$space" --mod claudex --name Claudex >/dev/null || die "tab.new failed"
+  sx herdr-app do tab.new --space "$space" --mod claudex --name Director >/dev/null || die "tab.new failed"
   [[ $size == demo ]] && sidebar hide
   [[ $devs == yes ]] && { sleep 8; devs_start; }
   echo "Ready. Screenshot with: scripts/ui-sandbox shot /path/to/file.png"

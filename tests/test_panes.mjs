@@ -1,5 +1,7 @@
 // node --test tests/test_panes.mjs — real mod callbacks with a fake clock and no Herdr or hc process.
 import test from "node:test";
+import { directorHost } from "./director-host.js";
+import { palette } from "../mods/claudex/director.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -96,7 +98,7 @@ function host() {
     openOverlay(options) { h.overlay = options; },
     View: class {}, checking: () => h.checking ?? false, props: () => h.props,
     spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => h.focus,
-    theme: () => ({}), window: () => ({ visible: h.visible ?? true }), Date: class extends Date { static now() { return h.now; } },
+    ...directorHost(element), window: () => ({ visible: h.visible ?? true }), Date: class extends Date { static now() { return h.now; } },
     home: () => "/home/test", appHome: () => "/app",
     shared: (k) => shared[k], setShared(k, v) { published.push([k, v]); shared[k] = v; },
     localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
@@ -414,6 +416,51 @@ test("ambiguous legacy panes are named and block both repair and Layout until un
     h.panes.pop();
     assert.equal(v.ownedPane(v.inTab(), slot), first.pane);
     assert.equal(v.notice, null);
+  }
+});
+
+test("Director adopts both generations of Files and named feeds and migrates only default titles", async () => {
+  for (const brand of ["Director", "Claudex"]) for (const detail of [false, true]) {
+    const h = host(), tab = h.spaces[0].tabs[0];
+    tab.name = detail ? "My project" : brand;
+    h.panes[0].name = detail ? "My controls" : undefined;
+    const lead = h.add("legacy-lead", engine, oldLead());
+    const feed = h.add("named", shell, ["bash"]);
+    feed.pane.name = brand + (detail ? " · Dev #8 · Task" : "");
+    const files = { tab: "tab", pane: "files", mod: "claudex", name: brand + " files" };
+    h.panes.push(files, { tab: "tab", pane: "hl", mod: "claudex", name: "🧑‍💼 Tech Lead Dev" },
+      { tab: "tab", pane: "hf", mod: "claudex", name: "🧑‍💻 Dev Team" });
+    h.storage["claudex.layout"] = "claudex-7";
+    h.run = (cmd, args) => {
+      if (cmd === "tab.rename") tab.name = args.name;
+      if (cmd === "pane.rename") h.panes.find(p => p.pane === args.pane).name = args.name;
+    };
+    const view = h.init(space);
+    await h.drain();
+    assert.equal(view.mine().pane, "bar");
+    assert.equal(view.filesOf(view.inTab()), files);
+    assert.equal(view.feedOf(view.inTab()), feed.pane);
+    for (let i = 0; i < 4; i++) h.tick(1500);
+    assert.equal(view.leadOf(view.inTab()), lead.pane);
+    assert.equal(view.feedOf(view.inTab()), feed.pane);
+    assert.equal(tab.name, detail ? "My project" : "Director");
+    assert.equal(h.panes[0].name, detail ? "My controls" : "Director");
+    assert.equal(files.name, "Director files");
+    assert.ok(!h.calls.some(([cmd]) => cmd === "pane.split"));
+  }
+});
+
+test("reduced motion is shared with the Board and Files copies that skip loading settings", async () => {
+  const h = host();
+  h.files["/app/data/claudex/config.json"] = '{"reduced_motion":true}';
+  const { view } = await h.main();
+  for (const part of ["main", "board", "files"]) {
+    const copy = part === "main" ? view : Object.assign(Object.create(view), { part, config: {} });
+    let seen;
+    copy.renderPart = t => { seen = t; return { font_family() {} }; };
+    copy.render({ theme: () => ({ appearance: "light" }) });
+    assert.equal(seen.reducedMotion, true);
+    assert.equal(seen.appearance, "light");
   }
 });
 
@@ -994,7 +1041,7 @@ test("Board opens once per space, tolerates delayed publication and reopens afte
   click();
   const props = { ...space, part: "board" };
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [
-    ["tab.new", { space: "s", mod: "claudex", name: "Claudex Board", props }],
+    ["tab.new", { space: "s", mod: "claudex", name: "Director Board", props }],
   ]);
   h.git = () => noGit;
   const board = h.init(props);
@@ -1005,7 +1052,7 @@ test("Board opens once per space, tolerates delayed publication and reopens afte
   click();
   assert.equal(h.calls.at(-1)[1].id, tab.id);
   h.tick(500, 2);
-  assert.equal(pane.name, "Claudex Board");
+  assert.equal(pane.name, "Director Board");
   tab.name = "Renamed";
   click();
   assert.equal(h.calls.at(-1)[0], "tab.select");
@@ -1028,7 +1075,7 @@ test("Board selects a legacy tab both before and after the pane has been named",
     h.git = () => noGit;
     h.init({ ...space, part: "board" });
     await h.drain();
-    assert.equal(pane.name, "Claudex Board");
+    assert.equal(pane.name, "Director Board");
     view.openBoard();
     assert.equal(h.calls.at(-1)[0], "tab.select");
     assert.equal(h.calls.at(-1)[1].id, tab.id);
@@ -1036,7 +1083,7 @@ test("Board selects a legacy tab both before and after the pane has been named",
 });
 
 test("Board migrates only its exact legacy tab title and leaves custom titles alone", async () => {
-  for (const title of ["Board", "Board notes", "Claudex Board"]) {
+  for (const title of ["Board", "Board notes", "Claudex Board", "Director Board"]) {
     const h = host();
     const { tab, pane } = publishBoard(h);
     tab.name = title;
@@ -1047,8 +1094,9 @@ test("Board migrates only its exact legacy tab title and leaves custom titles al
     await h.drain();
     h.tick(500);
     const renamed = h.calls.filter(([cmd]) => cmd === "tab.rename").map(([, args]) => [args.id, args.name]);
-    assert.deepEqual(renamed, title === "Board" ? [[tab.id, "Claudex Board"]] : []);
-    assert.equal(tab.name, title === "Board" ? "Claudex Board" : title);
+    const legacy = title === "Board" || title === "Claudex Board";
+    assert.deepEqual(renamed, legacy ? [[tab.id, "Director Board"]] : []);
+    assert.equal(tab.name, legacy ? "Director Board" : title);
   }
 });
 
@@ -1061,11 +1109,12 @@ test("restoring and closing Board leaves the cockpit verified and the launcher s
     h.add("feed", shell);
     h.storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" }, feed: { marker: "feed", tab: "tab" } });
     h.storage["claudex.layout"] = "claudex-7";
-    for (const name of ["🧑‍💼 Tech Lead Dev", "🧑‍💻 Dev Team", "Claudex files"])
+    for (const name of ["🧑‍💼 Tech Lead Dev", "🧑‍💻 Dev Team", "Director files"])
       h.panes.push({ tab: "tab", pane: name, name, mod: "claudex" });
     const main = h.init(space);
     await h.drain();
     assert.equal(main.mine().pane, "bar");
+    h.panes[0].name = "Director";
     assert.equal(main.onScreen(), false);
     assert.ok(main.inTab().every(p => p.tab === "tab"));
     h.spaces[0].tabs.push({ id: "launcher" });
@@ -1126,7 +1175,7 @@ test("Board renders the linked checkout's live devs, polls only while visible an
   board.render();
   assert.ok(h.labels.includes("Filters · 0"));
   assert.ok(h.labels.includes("Test card"));
-  assert.equal(h.controls["cxt-card-T-1"].bg, "#4E8DEB14");
+  assert.equal(h.controls["cxt-card-T-1"].bg, "#89B5FF14");
   await tick();
   let notifications = 0;
   h.cx.notify = () => notifications++;
@@ -1221,7 +1270,7 @@ test("Exit lists live work and changed worktrees, stops only this project once, 
   assert.ok(h.labels.includes("one · uncommitted and unmerged"));
   assert.doesNotMatch(h.labels.join(" "), /other|legacy|remote|merged ·/);
   assert.equal(h.controls["exit-confirm"].border_color, "yellow");
-  assert.deepEqual(h.labels.slice(-2), ["Cancel", "Exit Claudex"]);
+  assert.deepEqual(h.labels.slice(-2), ["Cancel", "Exit Director"]);
   h.exec = (cmd, args, opts) => {
     if (args[1] === "stop") calls.push([args[1], args.at(-1), opts.cwd]);
     if (args[0].endsWith("claudex-status")) return { code: 0, stdout: JSON.stringify({
@@ -1307,7 +1356,7 @@ test("Exit skips mismatched dev names and never interrupts a replacement lead, t
   assert.ok(!calls.includes("_lead"));
   assert.deepEqual(h.calls, []);
   assert.ok(view.ready);
-  assert.match(h.notices[0].body, /bad.*graceful lead shutdown.*Claudex tab/);
+  assert.match(h.notices[0].body, /bad.*graceful lead shutdown.*Director tab/);
 });
 
 test("an Exit confirmation cannot transfer to another project or replacement bar", async () => {
@@ -1330,14 +1379,14 @@ test("the bar shows Integration and groups Settings, Swap, Layout and Exit under
   view.reviewState().count = 12;
   const render = () => {
     h.labels.length = 0;
-    view.renderBar({ accent: "blue", selected: "filled", ansi3: "yellow", border: "gray", hover: "highlight" });
+    view.renderBar({ accent: "blue", selected: "filled", ansi3: "yellow", border: "gray", reducedMotion: true, hover: "highlight" });
     return h.labels;
   };
-  const bar = ["Claudex", "v1.2.3", "Check for updates", "project", "Integration · Ask ▾", "Decisions · None ▾", "I'm away", "Board", "12", "Side panel", "⋯"];
+  const bar = ["Director", "v1.2.3", "Check for updates", "project", "Integration · Ask ▾", "Decisions · None ▾", "I'm away", "Board", "12", "Side panel", "⋯"];
   assert.deepEqual(render(), bar);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
   assert.equal(h.clicks["claudex-swap"], undefined);
-  assert.equal(h.tips["claudex-board"], "Open Claudex Board");
+  assert.equal(h.tips["claudex-board"], "Open Director Board");
   assert.equal(h.tips["claudex-more"], "Settings, Swap, Layout and Exit");
   for (const id of ["integration", "lead-decisions", "board", "files", "more"]) {
     const button = h.controls["claudex-" + id];
@@ -1483,7 +1532,7 @@ test("only an available release shows Update, with new notes shared across hourl
   const hidden = () => assert.ok(!h.render().some(label => label.startsWith("Update to")));
   hidden();
   await h.poll(4000);
-  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Update to v0.1.5", "project"]);
+  assert.deepEqual(h.render().slice(0, 4), ["Director", "v0.1.3", "Update to v0.1.5", "project"]);
   assert.equal(h.controls["claudex-update"].flex_none, true);
   assert.equal(h.controls["claudex-update"].border_color, "blue");
   assert.match(h.tips["claudex-update"], /Newest change[\s\S]*Another change/);
@@ -1507,11 +1556,11 @@ test("bar click applies once, updates the notice and offers a separate idle rest
   h.render();
   h.click("claudex-update");
   h.click("claudex-update");
-  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Updating…", "project"]);
+  assert.deepEqual(h.render().slice(0, 4), ["Director", "v0.1.3", "Updating…", "project"]);
   await h.drain();
   assert.equal(h.updates.filter(cmd => cmd === "apply").length, 1);
   const labels = h.render();
-  assert.deepEqual(labels.slice(0, 4), ["Claudex", "v0.1.5", "Check for updates", "project"]);
+  assert.deepEqual(labels.slice(0, 4), ["Director", "v0.1.5", "Check for updates", "project"]);
   assert.ok(labels.includes("Updated to v0.1.5. Restart the lead to use it."));
   assert.ok(!labels.includes("Update to v0.1.5"));
   assert.deepEqual(h.keys, []);
@@ -1534,7 +1583,7 @@ test("a lost apply (mod reloaded during install) stops showing Updating after th
   await h.poll(200000);
   const labels = h.render();
   assert.ok(!labels.includes("Updating…"));
-  assert.deepEqual(labels.slice(0, 3), ["Claudex", "v0.1.5", "Check for updates"]);
+  assert.deepEqual(labels.slice(0, 3), ["Director", "v0.1.5", "Check for updates"]);
 });
 
 test("an apply started by an earlier copy of the module (reloaded by install.sh) stops showing Updating at once", async () => {
@@ -1553,7 +1602,7 @@ test("an apply started by an earlier copy of the module (reloaded by install.sh)
   await h.poll(4000);
   const labels = h.render();
   assert.ok(!labels.includes("Updating…"));
-  assert.deepEqual(labels.slice(0, 3), ["Claudex", "v0.1.5", "Check for updates"]);
+  assert.deepEqual(labels.slice(0, 3), ["Director", "v0.1.5", "Check for updates"]);
 });
 
 test("a late hourly check cannot restore an update after a successful click", async () => {
@@ -1642,7 +1691,7 @@ test("Check for updates runs a fresh check and shows Up to date for five seconds
   const h = await updateHost();
   h.check = { current: "0.1.3", latest: "0.1.3", checked_at: 1797497030, available: false, error: null };
   await h.poll(4000);
-  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Check for updates", "project"]);
+  assert.deepEqual(h.render().slice(0, 4), ["Director", "v0.1.3", "Check for updates", "project"]);
   assert.equal(h.controls["claudex-check"].flex_none, true);
   assert.equal(h.tips["claudex-check"], "Check for updates");
   let finish;
@@ -1652,17 +1701,17 @@ test("Check for updates runs a fresh check and shows Up to date for five seconds
     return args[1] === "check" ? new Promise(resolve => { finish = () => resolve(result); }) : result;
   };
   h.click("claudex-check");
-  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Checking…", "project"]);
+  assert.deepEqual(h.render().slice(0, 4), ["Director", "v0.1.3", "Checking…", "project"]);
   h.click("claudex-check"); // a second click while checking starts nothing
   await Promise.resolve();
   finish();
   await h.drain();
   assert.deepEqual(h.updateArgs, [["check"], ["check", "--max-age", "0"]]);
-  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "✓ Up to date", "project"]);
+  assert.deepEqual(h.render().slice(0, 4), ["Director", "v0.1.3", "✓ Up to date", "project"]);
   assert.match(h.tips["claudex-check"], /^Checked \d\d:\d\d$/);
   h.now += 5000;
   h.tick(5000);
-  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Check for updates", "project"]);
+  assert.deepEqual(h.render().slice(0, 4), ["Director", "v0.1.3", "Check for updates", "project"]);
   assert.ok(!h.updates.includes("apply"));
 });
 
@@ -1674,7 +1723,7 @@ test("Check for updates reports a failure with its reason, then offers the check
   h.render();
   h.click("claudex-check");
   await h.drain();
-  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Check failed", "project"]);
+  assert.deepEqual(h.render().slice(0, 4), ["Director", "v0.1.3", "Check failed", "project"]);
   assert.equal(h.tips["claudex-check"], h.check.error);
   h.now += 5000;
   assert.ok(h.render().includes("Check for updates"));
@@ -1700,7 +1749,7 @@ test("a found release turns Check for updates into Update to vX in the bar and t
   assert.ok(h.render(popup).includes("Checking…"));
   assert.ok(h.render().includes("Checking…"));
   await h.drain();
-  assert.deepEqual(h.render().slice(0, 4), ["Claudex", "v0.1.3", "Update to v0.1.5", "project"]);
+  assert.deepEqual(h.render().slice(0, 4), ["Director", "v0.1.3", "Update to v0.1.5", "project"]);
   assert.match(h.tips["claudex-update"], /Newest change/);
   assert.ok(h.render(popup).includes("Update to v0.1.5"));
   assert.ok(!h.labels.includes("Check for updates"));
@@ -1743,8 +1792,8 @@ test("startup and Settings publish only changed local launchers, keeping argv an
     { key: "wrapper", name: "wrapper", run: ["tool", "codex"], installed: true }]);
   assert.equal(view.engineName("gemini"), "Gemini");
   assert.equal(view.engineName("constructor"), "constructor");
-  assert.equal(terms.engineTint("gemini", entries[0], "#abcabc"), "#002244");
-  assert.equal(terms.engineTint("__proto__", null, "#abcabc"), "#abcabc");
+  assert.equal(terms.engineTint("gemini", palette("light")), "#394351");
+  assert.equal(terms.engineTint("__proto__", palette("dark")), "#AFB5C0");
   assert.equal(h.writes.length, 1);
   h.tick(4000);
   await h.drain();
@@ -2853,7 +2902,7 @@ test("Herdr's antigravity launcher is published as the agy engine, once, with it
   const saved = JSON.parse(h.files[catalog]);
   assert.deepEqual(saved.agents, [{ key: "agy", name: "Antigravity", run: ["agy"], installed: true }, gemini]);
   assert.equal(view.engineName("agy"), "Antigravity");
-  assert.equal(terms.engineTint("agy", null, "#abcabc"), "#8AB4F8");
+  assert.equal(terms.engineTint("agy", palette("dark")), "#C5A3FF");
 });
 
 test("Antigravity model list settles on failure, empty output and timeout instead of staying on Loading", async () => {

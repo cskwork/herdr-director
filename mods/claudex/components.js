@@ -1,0 +1,132 @@
+// GPUI builders. The owning view holds hover and keyboard focus. See RECIPE.md.
+import { div, svg } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { agentIdentity, motionMs, radius, type } from "./director.js";
+
+const row = () => h_flex().items_center().gap(8).min_w(0);
+const label = (t, text, size = type.control) => div().font_family(t.type.ui).text_size(size).child(String(text));
+export const data = (t, text, size = type.code) => label(t, text, size).font_family(t.type.data);
+export const sectionLabel = (t, text) => data(t, [...text.toUpperCase()].join("\u2009"), 11).font_semibold().text_color(t.muted);
+
+export function transition(t, el, property, timing) {
+  // GPUI accepts named easing curves and numeric properties only.
+  if (!t.reducedMotion && el.transition) el.transition(property, { duration: motionMs[timing], easing: "ease-out" });
+  return el;
+}
+
+// Create handles once in init, never during render. Do not steal focus from terminals.
+export function initControls(view, cx, ids) {
+  view.directorFocus = new Map(ids.map(id => [id, cx.focus_handle()]));
+}
+export function releaseControls(view) {
+  for (const handle of view.directorFocus.values()) handle.release();
+  view.directorFocus.clear();
+}
+
+export function focusRing(t, el, color = t.action) {
+  return el.tab_index(0).focus(s => s.border_2().border_color(color));
+}
+
+// Cross-fade a passive layer behind the children. The native hover style is the immediate fallback.
+export function hover(t, el, view, id, color = t.hover, rounding = radius.action) {
+  if (t.reducedMotion || !view || !el.transition) return el.hover(s => s.bg(color));
+  const layer = div().id(id + "-hover").absolute().inset_0().rounded(rounding).bg(color)
+    .opacity(view.directorHover === id ? 1 : 0);
+  return el.relative().child(transition(t, layer, "opacity", "hover")).on_hover((over, cx) => {
+    if (!over && view.directorHover !== id) return;
+    view.directorHover = over ? id : null;
+    cx.notify();
+  });
+}
+
+function control(t, view, id, click, variant) {
+  const primary = variant === "primary", danger = variant === "danger";
+  const el = row().id(id).flex_none().h(36).rounded(radius.action).border_1().justify_center()
+    .border_color(primary ? t.primary : danger ? t.danger : variant === "ghost" ? "#00000000" : t.stroke)
+    .text_color(primary ? t.ink : danger ? t.danger : t.text).font_family(t.type.ui).text_size(type.control).font_semibold();
+  if (primary) el.bg(t.primary);
+  if (variant === "secondary") el.bg(t.tile);
+  if (!click) return el.opacity(0.6);
+  const handle = view?.directorFocus?.get(id);
+  if (handle) el.track_focus(handle);
+  hover(t, el, view, id, primary ? t.primaryHover : t.hover);
+  return focusRing(t, el, primary ? t.ink : t.action).role("button").cursor_pointer().on_click(click)
+    .on_key_down((e, cx) => {
+      if (e.keystroke !== "enter" && e.keystroke !== "space") return;
+      cx.stop_propagation();
+      if (!e.is_held) click(e, cx);
+    });
+}
+
+export function button(t, view, id, text, click, variant = "secondary", icon) {
+  return control(t, view, id, click, variant).px(12).when(icon, el => el.child(icon)).child(text);
+}
+export function iconButton(t, view, id, icon, tip, click) {
+  return control(t, view, id, click, "ghost").w(36).tooltip(tip).child(icon);
+}
+export function navTab(t, view, id, text, active, click, count) {
+  return button(t, view, id, text, click, "ghost").h(44).role("tab").aria_selected(active)
+    .text_color(active ? t.text : t.secondary)
+    .when(count != null, el => el.child(countPill(t, count)))
+    .when(active, el => el.relative().child(div().absolute().bottom(0).left(8).right(8).h(3).rounded(1).bg(t.action)));
+}
+
+export const badge = (t, text, color = t.secondary) => label(t, text, 12).flex_none().rounded(6).px(8).py(4)
+  .bg(t.tile).text_color(color).font_semibold();
+export const chip = (t, text, selected = false) => badge(t, text, selected ? t.action : t.secondary)
+  .rounded(radius.action).border_1().border_color(selected ? t.action : t.stroke);
+export const countPill = (t, count) => data(t, count, 12).flex_none().px(8).py(4).rounded_full().bg(t.selected).text_color(t.text);
+
+export function activitySignal(t, state) {
+  const active = state === "working";
+  const signal = h_flex().items_center().flex_none().gap(2).h(14);
+  for (const height of [5, 10, 6, 14, 9, 4]) {
+    const bar = div().w(2).h(height).rounded(1).bg(active ? t.working : t.muted);
+    if (active && !t.reducedMotion && bar.loop)
+      bar.loop("height", { from: height / 2, to: height, period: motionMs.activityCycle, easing: "ease-in-out" });
+    signal.child(bar);
+  }
+  return signal;
+}
+
+const statuses = {
+  idle: ["muted", "○", "Idle"], done: ["working", "✓", "Done"],
+  working: ["working", "", "Working"], doing: ["doing", "▶", "Doing"],
+  waiting: ["attention", "Ⅱ", "Waiting"], blocked: ["attention", "Ⅱ", "Needs lead"],
+  review: ["review", "◎", "In review"], error: ["danger", "!", "Error"],
+  decision: ["action", "◇", "Decision"], success: ["working", "✓", "Done"],
+};
+export function statusPill(t, state, text) {
+  const [role, icon, title] = Object.hasOwn(statuses, state) ? statuses[state] : ["muted", "○", "Unknown"];
+  return row().flex_none().px(8).py(4).rounded_full().bg(t.tile).text_color(t[role])
+    .child(icon ? label(t, icon) : activitySignal(t, state)).child(label(t, text || title, 13).font_semibold());
+}
+
+export function agentTile(t, number, size = 36) {
+  const agent = agentIdentity(t, number);
+  const tile = row().flex_none().size(size).justify_center().rounded(Math.round(size * 0.3));
+  if (!agent) return tile.bg(t.tile).text_color(t.muted).child(data(t, "?"));
+  tile.bg(agent.color + "22").child(svg("mods/claudex/brand/" + agent.symbol + ".svg").size(size).text_color(agent.color));
+  return row().flex_none().child(tile).child(data(t, "Dev " + String(agent.number).padStart(2, "0")).text_color(t.text));
+}
+
+export const card = (t, selected = false) => v_flex().min_w(0).gap(12).p(16).rounded(radius.card)
+  .border_1().border_color(selected ? t.action : t.stroke).bg(t.tile).text_color(t.text).font_family(t.type.ui);
+export function panelHeader(t, title, { icon, subtitle, actions = [] } = {}) {
+  return row().flex_none().px(16).py(12).border_b_1().border_color(t.divider).text_color(t.text)
+    .when(icon, el => el.child(icon))
+    .child(v_flex().flex_1().min_w(0).gap(4).child(label(t, title, type.section).font_semibold().truncate())
+      .when(subtitle, el => el.child(label(t, subtitle).text_color(t.secondary).truncate())))
+    .children(actions);
+}
+export function progressBar(t, percent, color = t.working) {
+  const value = Math.min(100, Math.max(0, Number(percent) || 0));
+  return div().w_full().h(5).rounded(3).bg(t.stroke).overflow_hidden().tooltip(value + "%")
+    .child(div().h_full().rounded(3).w(value + "%").bg(color));
+}
+export const emptyState = (t, title, hint, action) => v_flex().items_center().justify_center().p(24).gap(8)
+  .child(label(t, title, type.body).text_color(t.text).font_semibold())
+  .child(label(t, hint).text_color(t.secondary)).when(action, el => el.child(action));
+export const toast = (t, text, failed = false) => row().px(16).py(12).rounded(radius.card).bg(t.panel)
+  .border_1().border_color(failed ? t.danger : t.working).text_color(failed ? t.danger : t.working)
+  .child(label(t, failed ? "!" : "✓")).child(label(t, text));

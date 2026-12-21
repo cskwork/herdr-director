@@ -9,11 +9,11 @@ Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
 
   (no option)   copy the mod, tools, skill and playbook
   --link        symlink for development and install the clone's README commit-msg hook
-  --no-bin      skip the copies of the tools in ~/.local/bin (Claudex calls them from the mod folder;
+  --no-bin      skip the copies of the tools in ~/.local/bin (Director calls them from the mod folder;
                 they are only a convenience for your own shell)
-  --hooks       opt in to auto-update: Git pull/merge/checkout/rebase in this checkout reinstall Claudex
+  --hooks       opt in to auto-update: Git pull/merge/checkout/rebase in this checkout reinstall Director
   --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
-  --backup      move existing paths Claudex did not install to data/claudex/backup/ instead of refusing
+  --backup      move existing paths Director did not install to data/claudex/backup/ instead of refusing
   --check       only check the mod with herdr-app
   --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
 EOF
@@ -47,11 +47,11 @@ if [ "$action" != uninstall ]; then need herdr-app "install Herdr first"; fi
 if [ "$action" != check ]; then
   need python3 "Python 3.9 or newer"
   if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
-    missing+=("python3: $(python3 -V 2>&1 || true) is too old, Claudex needs Python 3.9 or newer")
+    missing+=("python3: $(python3 -V 2>&1 || true) is too old, Director needs Python 3.9 or newer")
   fi
 fi
 if [ "$action" = install ]; then
-  need git "Claudex runs devs in Git worktrees"
+  need git "Director runs devs in Git worktrees"
   need hc "Herdr's terminal CLI, installed with Herdr"
 fi
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -79,9 +79,10 @@ link = mode == "--link"
 MENU_RUN = [str(herdr / "mods/claudex/bin/claudex-open"), "--menu"]
 # Herdr terminals do not inherit the window's HERDR_APP_HOME.
 home_args = [] if herdr == Path.home() / ".config/herdr-app" else ["--home", str(herdr)]
-PROGRAM = {"name": "Claudex", "icon": "mods/claudex/claudex.svg", "tint": False,
+PROGRAM = {"name": "Director", "icon": "mods/claudex/brand/Director-icon.svg", "tint": False,
            "run": MENU_RUN + home_args}
-OLD_PROGRAM = {**PROGRAM, "run": ["claudex-open"]}  # what installers before the manifest wrote
+# Historical strings only, to recognize launcher entries written before the manifest.
+OLD_PROGRAM = {**PROGRAM, "name": "Claudex", "icon": "mods/claudex/claudex.svg", "run": ["claudex-open"]}
 KEYS = {"ctrl-s": "claudex.save", "ctrl-f": "claudex.find", "ctrl-g": "claudex.goto",
         "f3": "claudex.find-next", "shift-f3": "claudex.find-prev"}
 
@@ -99,7 +100,7 @@ def digest(p):
 
 
 def fingerprint(p):
-    """What is at p, enough to tell whether it changed since Claudex put it there."""
+    """What is at p, enough to tell whether it changed since Director put it there."""
     if p.is_symlink():
         return {"kind": "link", "target": os.readlink(p)}
     if p.is_dir():
@@ -188,7 +189,7 @@ except (OSError, ValueError):
     fail(f"{manifest} is not readable JSON: fix or remove it, then rerun (nothing was changed).")
 if old is not None and not isinstance(old, dict):
     fail(f"{manifest}: expected a JSON object (nothing was changed).")
-legacy = old is not None and "files" not in old  # installed before the manifest: its paths are Claudex's
+legacy = old is not None and "files" not in old  # installed before the manifest: its paths are Director's
 owned = {}
 for e in (old or {}).get("files", []):
     if not (isinstance(e, dict) and isinstance(e.get("path"), str) and os.path.isabs(e["path"])):
@@ -262,13 +263,13 @@ for label, dest, src in targets:
     elif legacy and cur["kind"] == "link":
         step = "replace"
     elif rec is not None or legacy or backup == "yes":
-        step = "backup"  # changed since installed, or not Claudex's and --backup: moved aside, not deleted
+        step = "backup"  # changed since installed, or not Director's and --backup: moved aside, not deleted
     else:
         conflicts.append(dest)
         continue
     plan.append((label, dest, src, want, step))
 if conflicts:
-    fail("Nothing was changed: these paths exist and were not installed by Claudex:\n"
+    fail("Nothing was changed: these paths exist and were not installed by Director:\n"
          + "".join(f"  {p}\n" for p in conflicts)
          + "Move them away, or rerun with --backup to move them to " + str(data / "backup") + " first.")
 
@@ -296,7 +297,7 @@ for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_P
             fail(f'{p}: "{section}" is not an object (nothing was changed).')
     entry = holder.get(key)
     if section and isinstance(entry, dict) and entry.get("run") in (MENU_RUN, PROGRAM["run"]):
-        before = {**PROGRAM, "run": entry["run"]}  # also recognise --menu entries from before --home
+        before = {**OLD_PROGRAM, "run": entry["run"]}  # also recognise --menu entries from before --home
     prev = recorded.get(name, before)
     prev = prev if isinstance(prev, dict) else {}
     if action == "install":
@@ -315,7 +316,7 @@ for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_P
                     entry[k] = written[k] = v
             if written != mine:
                 notes.append(f"  {p}: kept your changes to {key}")
-        else:  # the keys section as a whole, replaced only while it is the one Claudex wrote
+        else:  # the keys section as a whole, replaced only while it is the one Director wrote
             written = mine if not entry or entry == prev else {}
             if written:
                 entry = dict(mine)
@@ -329,7 +330,7 @@ for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_P
         elif entry is not None:
             notes.append(f"  {p}: {key} has your changes; left in place")
         if section and not holder and (section not in doc or key in doc[section]):
-            del new[section]  # empty once Claudex's entry is gone (or only just added by setdefault)
+            del new[section]  # empty once Director's entry is gone (or only just added by setdefault)
         if not new and raw is not None and created.get(name) is True and not p.is_symlink():
             new = None
     if new != doc:
@@ -435,7 +436,7 @@ try:
             remove(path)
             print(f"  removed {path}")
         else:
-            print(f"  {path} has your changes: left in place (no longer managed by Claudex)")
+            print(f"  {path} has your changes: left in place (no longer managed by Director)")
         state.pop(str(path), None)
     for path in [Path(p) for p in list(state) if p not in keep_paths and fingerprint(Path(p)) is None]:
         state.pop(str(path), None)
@@ -454,7 +455,7 @@ try:
         write_atomic(p, json.dumps(new, indent=2) + "\n", raw or b"")
         if raw is None:
             created[p.name] = True
-        print(f"  {p} ({'Claudex entry' if action == 'install' else 'Claudex entry removed'})")
+        print(f"  {p} ({'Director entry' if action == 'install' else 'Director entry removed'})")
     json_state.update(json_rec)
     for line in notes:
         print(line)
@@ -535,7 +536,7 @@ install_wrappers() (
 enable_hooks() (
   hooks_ctx || { echo "  Not a Git checkout: auto-update needs one." >&2; exit 0; }
   if git -C "$here" config --get core.hooksPath >/dev/null; then
-    echo "  core.hooksPath is set; skipping Claudex auto-update hooks." >&2
+    echo "  core.hooksPath is set; skipping Director auto-update hooks." >&2
     exit 0
   fi
   install_wrappers "${update_hooks[@]}"
@@ -543,12 +544,12 @@ enable_hooks() (
   tmp="$(mktemp "$state.XXXXXX")"
   printf '%s\0' claudex-hooks-2 "$(git -C "$here" rev-parse HEAD)" "$mode" "$tools" "$herdr" "$bin" "$skills" > "$tmp"
   mv "$tmp" "$state"
-  echo "  Auto-update on: Git updates of this checkout reinstall Claudex (./install.sh --no-hooks to stop)."
+  echo "  Auto-update on: Git updates of this checkout reinstall Director (./install.sh --no-hooks to stop)."
 )
 
 if [[ $action = uninstall || $mode = --link ]] && hooks_ctx; then
   if git -C "$here" config --get core.hooksPath >/dev/null; then
-    echo "  core.hooksPath is set; skipping Claudex README hook." >&2
+    echo "  core.hooksPath is set; skipping Director README hook." >&2
   elif [ "$action" = uninstall ]; then
     restore_wrappers "${docs_hook[@]}"
   else
@@ -558,7 +559,7 @@ fi
 
 if [ "$action" = uninstall ]; then
   disable_hooks force
-  echo "Claudex uninstalled. Settings in $herdr/data/claudex are kept."
+  echo "Director uninstalled. Settings in $herdr/data/claudex are kept."
   exit 0
 fi
 
@@ -588,5 +589,5 @@ elif ! command -v codex >/dev/null; then
 elif ! command -v claude >/dev/null; then
   echo "Claude Code not found. Codex is enough. In Settings, choose Codex for both roles and click Save."
 fi
-echo "Open it in Herdr: New tab -> Claudex (or search Claudex in the palette)."
+echo "Open it in Herdr: New tab -> Director (or search Director in the palette)."
 if [ "$mode" = --link ]; then touch -h "$herdr/mods/claudex"; fi

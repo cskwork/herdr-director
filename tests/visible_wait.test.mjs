@@ -1,11 +1,12 @@
 import test from "node:test";
+import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
-const waiting = "Waiting for this window to be on screen to set up Claudex…";
+const waiting = "Waiting for this window to be on screen to set up Director…";
 
 function host() {
   const win = { visible: false }, tab = { id: "tab", active: true };
@@ -32,7 +33,7 @@ function host() {
     View: class {}, checking: () => false, props: () => ({ space: "s", folder: "/project" }),
     spaces: () => [{ id: "s", active: true, tabs: [tab] }], window: () => win,
     panes: () => panes, terminals: () => terms, Date: { now: () => now },
-    theme: () => ({}), div: element, h_flex: element, v_flex: element, image: element, Popover: { new: element },
+    ...directorHost(element), div: element, h_flex: element, v_flex: element, image: element, Popover: { new: element },
     shared() {}, localStorage: { getItem() {}, setItem() {} },
     run(cmd, args) { calls.push([cmd, args]); },
   });
@@ -51,7 +52,7 @@ function host() {
 
 test("a hidden window waits for visibility, then starts the first build on the short timer", () => {
   const h = host();
-  assert.deepEqual(h.render(), ["Setting up Claudex…", waiting]);
+  assert.deepEqual(h.render(), ["Setting up Director…", waiting]);
   h.tick();
   h.tick();
   assert.ok(!h.view.building);
@@ -88,7 +89,7 @@ test("a hidden mid-build window keeps its progress and resumes only in the activ
   assert.ok(build);
   h.win.visible = false;
   h.view.compactLoader = true;
-  assert.deepEqual(h.render(), ["Claudex", waiting]);
+  assert.deepEqual(h.render(), ["Director", waiting]);
   for (let i = 0; i < 420; i++) h.tick();
   h.tab.active = false;
   h.win.visible = true;
@@ -97,7 +98,7 @@ test("a hidden mid-build window keeps its progress and resumes only in the activ
   h.tab.active = true;
   h.tick();
   assert.equal(h.view.building, build);
-  assert.deepEqual(h.render(), ["Claudex", "Creating panes…"]);
+  assert.deepEqual(h.render(), ["Director", "Creating panes…"]);
   assert.deepEqual(h.calls.map(([cmd]) => cmd), ["pane.split"]);
 });
 

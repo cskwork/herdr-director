@@ -1,5 +1,7 @@
 // Render the real lead, team and dev banners against a small GPUI tree recorder.
 import test from "node:test";
+import { directorHost } from "./director-host.js";
+import { palette } from "../mods/claudex/director.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -7,7 +9,7 @@ import * as terms from "../mods/claudex/terms.js";
 
 const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
-const theme = { background: "#151515", dim: "#888888", ansi1: "#ff0000", ansi2: "#11cc44", ansi3: "#fcaf22" };
+const theme = palette("dark");
 const five = { label: "5h", percent: 13.2, resets_at: 1893456000 };
 const week = { label: "week", percent: 54, resets_at: 1893459600 };
 const lead = { engine: "claude", limits: [five, week], model: "Opus", effort: "high", mode: "yolo",
@@ -35,7 +37,7 @@ function tree(el) {
 
 function render(slot, width, stacked, { opened = false, status = lead, multi = false, session = dev, state = "working", progress,
   engines = ["codex"], agents = null, profiles = { codex: { profile: dev, account: "default" } }, devRole = {}, devLabels = {} } = {}) {
-  const h = { ...terms, View: class {}, TicketsPart: { devNumber: (n) => /^[1-9]\d*$/.test(String(n ?? "")) ? Number(n) : null }, div: element, h_flex: element, v_flex: element, svg: element,
+  const h = { ...directorHost(element), ...terms, View: class {}, TicketsPart: { devNumber: (n) => /^[1-9]\d*$/.test(String(n ?? "")) ? Number(n) : null }, div: element, h_flex: element, v_flex: element, svg: element,
     props: () => ({ slot, space: "s", folder: "/repo" }), spaces: () => [{ id: "s" }], panes: () => [],
     shared: () => stacked ? 64 : 32, setShared() {},
     terminals: () => [{ address: "t2", state: "live", cwd: "/repo", name: "cx-task", status: state,
@@ -114,11 +116,11 @@ test("limits stay dim below 70% in both compact and expanded form", () => {
   const status = { ...lead, limits: [{ ...five, percent: 69 }, { ...week, percent: 70 }] };
   const compact = render("lead", 320, true, { status })("claudex-head-lead");
   assert.equal(compact.find(el => el.kids.includes("5h 69%")).attrs.text_color, theme.dim);
-  assert.match(compact.find(el => el.kids.includes("wk 70%")).attrs.text_color, /^#fa/);
+  assert.equal(compact.find(el => el.kids.includes("wk 70%")).attrs.text_color, theme.attention);
   const expanded = render("lead", 900, true, { status })("claudex-head-lead");
   const fill = label => tree(expanded.find(el => el.kids.includes(label))).find(el => el.attrs.h_full).attrs.bg;
   assert.equal(fill("5h"), theme.dim);
-  assert.match(fill("week"), /^#fa/);
+  assert.equal(fill("week"), theme.attention);
 });
 
 test("dev title, state, slug, mode and progress have distinct space at 320px and on a wide screen", () => {

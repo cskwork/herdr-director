@@ -1,11 +1,11 @@
-// Claudex: the words each engine uses for its own settings, and small formatters for the headers.
+// Director: the words each engine uses for its own settings, and small formatters for the headers.
 // Pure module (no imports): testable with node.
 
-export function engineTint(key, agent, fallback) {
-  if (key === "claude") return "#D97757";
-  if (key === "codex") return "#4E8DEB";
-  if (key === "agy") return "#8AB4F8";
-  return /^#[0-9a-f]{6}$/i.test(agent?.tile) ? agent.tile : fallback;
+export function engineTint(key, t) {
+  if (key === "claude") return t.action;
+  if (key === "codex") return t.doing;
+  if (key === "agy") return t.review;
+  return t.secondary;
 }
 
 export function engineReview(engine) {

@@ -476,7 +476,7 @@ def test_engine_advice_and_opening_instructions(clone, engines, advice):
     for engine in engines:
         script(c.home / engine, "exit 1")
     result = c.install(PATH=str(c.home))
-    assert result.stdout.splitlines()[-1] == "Open it in Herdr: New tab -> Claudex (or search Claudex in the palette)."
+    assert result.stdout.splitlines()[-1] == "Open it in Herdr: New tab -> Director (or search Director in the palette)."
     if not engines:
         assert "Warning: neither Claude Code nor the Codex CLI" in result.stderr and advice in result.stderr
     else:
@@ -634,14 +634,18 @@ def test_older_install_without_manifest_is_adopted(clone, short):
     (c.app / "mods/claudex/main.js").write_text("// older")
     data = json.loads((c.app / "programs.json").read_text())
     launcher = str(c.app / "mods/claudex/bin/claudex-open")
+    data["programs"]["claudex"].update(name="Claudex", icon="mods/claudex/claudex.svg")
     data["programs"]["claudex"]["run"] = ["claudex-open"] if short else [launcher, "--menu"]
     (c.app / "programs.json").write_text(json.dumps(data))
     c.install()
     assert (c.app / "mods/claudex/main.js").read_bytes() == (c.repo / "mods/claudex/main.js").read_bytes()
     saved = list((c.data / "backup").iterdir())
     assert (saved[0] / "mods/claudex/main.js").read_text() == "// older"
-    run = json.loads((c.app / "programs.json").read_text())["programs"]["claudex"]["run"]
-    assert run == [launcher, "--menu", "--home", str(c.app)]
+    program = json.loads((c.app / "programs.json").read_text())["programs"]["claudex"]
+    assert program["name"] == "Director"
+    assert program["icon"] == "mods/claudex/brand/Director-icon.svg"
+    assert (c.app / program["icon"]).is_file()
+    assert program["run"] == [launcher, "--menu", "--home", str(c.app)]
 
 
 @pytest.mark.parametrize("upgrade", [False, True])
@@ -715,7 +719,7 @@ def test_install_and_uninstall_write_through_symlinked_json_files(clone):
         path.symlink_to(target)
     c.install()
     assert manifest(c)["created"] == {"programs.json": False, "keys.json": False}
-    assert json.loads((c.home / "programs.json").read_text())["programs"]["claudex"]["name"] == "Claudex"
+    assert json.loads((c.home / "programs.json").read_text())["programs"]["claudex"]["name"] == "Director"
     assert json.loads((c.home / "keys.json").read_text())["mod:claudex"]["ctrl-s"] == "claudex.save"
     for path in paths:
         assert path.readlink() == c.home / path.name

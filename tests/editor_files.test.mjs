@@ -1,5 +1,6 @@
 // Run with node --test tests/editor_files.test.mjs. Filesystem and Git checks use temporary folders.
 import test from "node:test";
+import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -48,7 +49,7 @@ function ui() {
       return element().id(id);
     },
     settings() { settingsCalls++; return { font_family: "Test", zoom: 1.5 }; },
-    theme: () => ({}), shared: () => false, home: () => "/home", props: () => ({}),
+    ...directorHost(element), shared: () => false, home: () => "/home", props: () => ({}),
   };
   return { imports, labels, clicks, keys, lists, heights, tooltips, loops, colors, settingsCalls: () => settingsCalls };
 }
@@ -78,8 +79,9 @@ function fixture(t) {
       if (read(path) !== expected) throw Error("stale snapshot");
       writeFileSync(path, text);
     },
-    EditorState: { new: ({ value }) => ({
-      value: () => value, on(_, fn) { this.change = fn; }, release() {},
+    EditorState: { new: ({ value, syntax }) => ({
+      syntax, selected_range() { return this.selection; }, set_selected_range(sel) { this.selection = sel; },
+      value: () => value, on(name, fn) { this[name] = fn; }, release() {},
       type(text) { value = text; this.change(null, cx); },
     }) },
   });
@@ -101,6 +103,25 @@ function fixture(t) {
   }
   return { file, drafts, controls, cx, open, flush, click, view, read, names: () => readdirSync(drafts) };
 }
+
+test("changing appearance recolors syntax without reopening the file or losing a selection or draft", async t => {
+  const { open, flush, read, file, view } = fixture(t);
+  const editor = await open();
+  editor.code.type("unsaved changes");
+  editor.code.set_selected_range({ start: 2, end: 5 });
+  const old = editor.code;
+  const light = view.imports.directorTheme({ theme: () => ({ appearance: "light" }) });
+  editor.applyPalette(light);
+  assert.notEqual(old.syntax.keyword, editor.code.syntax.keyword);
+  assert.equal(editor.code.syntax.keyword, light.review);
+  assert.deepEqual(editor.code.selected_range(), { start: 2, end: 5 });
+  assert.equal(editor.code.value(), "unsaved changes");
+  assert.ok(editor.dirty);
+  editor.code.type("edited again");
+  assert.equal(editor.text, "edited again");
+  assert.equal(read(file), "disk");
+  await flush();
+});
 
 test("portable size check separates missing, command, permission, oversize and binary errors", async t => {
   const { open, file, controls } = fixture(t);

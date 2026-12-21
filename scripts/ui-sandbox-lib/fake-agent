@@ -87,7 +87,7 @@ write_codex_rollout() { # a rollout in the sandbox CODEX_HOME, matched by cwd
 [[ $engine == claude ]] && write_claude_snapshot
 [[ $engine == codex ]] && write_codex_rollout
 
-B=$'\033[1m' D=$'\033[2m' R=$'\033[0m' G=$'\033[32m' C=$'\033[36m' Y=$'\033[33m' M=$'\033[35m' U=$'\033[48;5;236m'
+B=$'\033[1m' D=$'\033[2m' R=$'\033[0m' G=$'\033[32m' C=$'\033[36m' Y=$'\033[33m' M=$'\033[35m' U=$'\033[38;5;255;48;5;236m'
 
 lead_demo() { # a lead dispatching tickets to devs, in Claude Code's layout (lines fit a 66-column pane)
   local tool='●' ; tool="$G$tool$R"
