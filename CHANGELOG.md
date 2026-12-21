@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.37] - 2026-12-21
+
+- Read the live checkout version for linked Claudex installs (9756639)
+
 ## [0.1.36] - 2026-12-21
 
 - Make playbook re-read reminders silent for the user (8b2a06c)
