@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.42] - 2026-12-21
+
+- Redesign Director navigation, controls and project settings (5cd027d)
+
 ## [0.1.41] - 2026-12-21
 
 - T-94 Redesign the Director tech lead and dev team panes (5f9812d)
