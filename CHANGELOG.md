@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.40] - 2026-12-21
+
+- T-96 Redesign the Inspector and file editor with Director controls (4776a70)
+
 ## [0.1.39] - 2026-12-21
 
 - Build the Director design system and migrate Herdr surfaces (9bcf4a2)
