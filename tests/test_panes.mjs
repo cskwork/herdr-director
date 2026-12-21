@@ -152,6 +152,7 @@ function host() {
     return vm.runInNewContext(code + "\n(" + exports + ")", { ...imports, ...extra });
   };
   const tickets = load("tickets", "{ TicketsPart, ticketCommand }", { TextareaState: imports.InputState });
+  Object.assign(imports, load("layout", "{ layoutAction, registerBar }"));
   const renderBrief = load("brief", "renderBrief", tickets);
   const FilesPart = load("files", "FilesPart", { ...tickets, ...git });
   // The update state lives on globalThis so that it outlives a module reload. Tests can reach it here.
@@ -3957,4 +3958,35 @@ test("Brief composer clears drafts and drops pending messages when the lead chan
   assert.equal(head.composer.value(), "");
   assert.equal(view.live.message, null);
   assert.deepEqual(h.keys, []);
+});
+
+test("Director layout asks before cloning, cancels cleanly and offers refresh or disable", async () => {
+  const h = host(), actions = [];
+  h.exec = async (_, args) => {
+    if (args[0] === "/app/mods/director/layout.py") {
+      actions.push(args[2]);
+      return { code: 0, stdout: JSON.stringify({ enabled: args[2] === "enable" }) };
+    }
+    return { code: 0, stdout: "{}" };
+  };
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  const render = () => { h.labels.length = 0; popup.renderSettings(ui); return h.labels.join("\n"); };
+  const click = id => h.clicks[id]({}, h.cx);
+  assert.match(render(), /personal copy/);
+  click("s-layout");
+  assert.match(render(), /Confirm switch/);
+  click("s-layout-off");
+  assert.deepEqual(actions, ["status"]);
+  render();
+  click("s-layout");
+  render();
+  click("s-layout");
+  await h.drain();
+  assert.deepEqual(actions, ["status", "enable"]);
+  popup.chrome = { enabled: true, stale: true, selected: true };
+  assert.match(render(), /Refresh/);
+  click("s-layout-off");
+  await h.drain();
+  assert.equal(actions.at(-1), "disable");
 });

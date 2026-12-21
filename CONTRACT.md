@@ -777,6 +777,24 @@ restarts. Writers flock the project inbox directory across read, change and atom
 
 ## Director tabs and panes
 
+### Optional Director layout
+
+The window-wide option is off without `data/director/layout.json`. Settings invokes `mods/director/layout.py`
+with the window’s app home. After confirmation it checks the host version and shipped file hashes,
+clones `sheet-tabs`, `sheet-pane` and `main` under fresh names and changes only the picture lookups and
+two mod references. Herdr copies the clicks and options and selects the layout during cloning. The private
+record stores the prior layout, settings snapshot and copy fingerprints. Turn off and uninstall restore the
+prior choice if the copy is still selected, preserve unrelated settings changes and leave edited copies alone.
+Herdr owns the click history under `layouts/.state/`. Refresh requires a recognized host and keeps the
+previous copy until its replacement passes verification.
+
+`layout.js` registers local bar and Board owners in memory using exact space, tab, pane and mod props
+from the core’s `herdr-app` document. Closing the owner unregisters it. The renderer rechecks live panes,
+terminal addresses, creation times and pinned markers. It never uses displayed titles or changes program
+definitions. A missing owner falls back to the original engine picture for terminals and tabs.
+
+### Local ownership
+
 Director runs in local spaces only. The launcher and restored copies reject remote spaces before opening
 project files or starting processes. Only local terminals can join a project. The launcher captures its
 space, tab and sole unnamed Director pane on creation. Only initial focus can break a tie between

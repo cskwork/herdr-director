@@ -411,6 +411,10 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
   1.5 s, resuming its conversation (`claude --resume` / `codex resume`) when the engine and account folder are
   unchanged, else starting a new one. Devs take new settings at their next start.
+- **Director layout** in Settings starts off. **Turn on** and **Confirm switch** copy Herdr’s main layout
+  for the whole window and put the D on Director and Board tabs, including overflow, and Director pane
+  strips. This change is independent of **Save** and **⋯ → Layout**. Use **Turn off** to switch back.
+  For an outdated copy, **Refresh** also needs confirmation. Personal edits stop automatic replacement.
 - **Side panel** toggles the right column (remembered per project). Closing its pane by hand also hides it.
   **⋯ → Layout** recreates missing panes and resets the sizes. A large change in window width or height resets
   the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
@@ -472,7 +476,7 @@ Python scripts called by absolute path (`python3 <appHome>/mods/director/bin/<to
 first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `claude-lead-prompt.md`,
 `codex-lead-prompt.md`). A full install also needs `./install.sh` from the repository (see Watch out).
 
-- **No layout file**: the mod builds its own tab with `pane.split` / `pane.swap` / `pane.resize` / `pane.rename`
+- **Tab structure**: the mod builds its own tab with `pane.split` / `pane.swap` / `pane.resize` / `pane.rename`
   from the bar pane, and recognises its panes by name (`Tech lead`, `Dev team`, `Inspector`, including legacy titles)
   or, for the two terminals, by a unique marker passed as `bash -c`'s `$0`.
 - **Mod copies**, told apart by `props`: `{}` launcher (palette / New tab, opens or selects the real tab then

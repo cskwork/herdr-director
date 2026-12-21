@@ -364,8 +364,18 @@ to resume it with the same engine and account. A failed resume starts a new conv
 
 ### Settings
 
-Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Settings apply to the current
-project except for [Auto issue](#auto-issue).
+Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Agent settings apply to the current
+project. **Director layout** and [Auto issue](#auto-issue) apply to all projects.
+
+**Director layout** is off by default. To show the D on Director tabs, the overflow list and pane headers,
+choose **Turn on** then **Confirm switch**. Herdr switches all spaces to a personal copy of its **Herdr**
+(`main`) layout. This takes effect immediately. Agent icons and status indicators stay in place.
+Only the original Herdr 0.1.21 layout is supported. If you already use a personal layout, Director leaves it alone.
+
+The choice survives a restart. Exiting a project releases its pane associations. After a Herdr update,
+use **Refresh** when the new version is supported or **Turn off** to return to the original layout.
+Turning it off or uninstalling Director removes only unchanged copies. If you edited the copy, Director
+stops and keeps it. Switch back in Herdr’s layout picker and review your edits.
 
 ![Director Settings in light mode with lead and dev engines, permissions and integration controls](docs/screenshots/settings.png)
 

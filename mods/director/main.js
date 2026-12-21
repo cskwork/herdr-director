@@ -41,6 +41,7 @@ import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, chec
 import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, emptyState, engineIcon, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius, validDevSlug } from "./director.js";
 import { directorTheme } from "./theme.js";
+import { layoutAction, registerBar } from "./layout.js";
 import { renderBrief } from "./brief.js";
 import { FilesPart } from "./files.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
@@ -598,7 +599,7 @@ export default class Director extends View {
           ...INTEGRATIONS.map(i => "integration-" + i.value)].map(key => "director-" + key)],
         head: P.slot === "lead" ? ["lead-brief", "lead-terminal", "lead-open", "lead-send", "lead-restore"] : null,
         board: tabs,
-        settings: ["s-settings", "s-changelog", "s-close", "s-cancel", "s-save", "s-apply", "director-check", "director-update"],
+        settings: ["s-settings", "s-changelog", "s-layout", "s-layout-off", "s-close", "s-cancel", "s-save", "s-apply", "director-check", "director-update"],
         away: ["close", "start", "stop", "resume", "new", "1h", "4h", "tomorrow", "custom"].map(key => "away-" + key),
         exit: ["exit-cancel", "exit-confirm"],
       };
@@ -744,7 +745,7 @@ export default class Director extends View {
       });
       return;
     }
-    if (this.part === "settings") { this.draft = null; this.loadAccounts(cx); return; }
+    if (this.part === "settings") { layoutAction(this, cx, "status"); this.draft = null; this.loadAccounts(cx); return; }
     if (this.part === "head") {
       if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollDevCards(cx));
       else {
@@ -815,6 +816,7 @@ export default class Director extends View {
     cx.timer.every(500, (cx) => { if (this.ready) this.checkRestart(cx); });
     cx.timer.every(500, (cx) => {
       if (!this.ready) return;
+      if (!this.releasePicture && /^director-[a-f0-9]{12}$/.test(shared("layout"))) registerBar(this);
       this.pollAway(cx);
       this.deliverMessage(cx);
       this.deliverTickets(cx);
@@ -878,6 +880,7 @@ export default class Director extends View {
   // Herdr calls close() when this copy goes (reload, pane or overlay closed): bounded cleanup per part.
   async close(cx) {
     this.closed = true;
+    this.releasePicture?.();
     if (this.directorFocus) releaseControls(this);
     if (this.composer) {
       const current = live.get(this.spaceId);
@@ -5015,11 +5018,30 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         } catch (e) { this.error = String(e?.message ?? e); cx.notify(); }
       });
     };
+    const layout = this.chrome || { busy: true };
+    const layoutLabel = layout.confirm ? "Confirm switch" : layout.stale ? "Refresh" : "Turn on";
+    const layoutRow = h_flex().flex_wrap().gap(8).items_center()
+      .child(div().child("Director layout"))
+      .child(div().flex_1().min_w(210).child(note(layout.message || (layout.busy ? "Checking…" : layout.stale
+        ? "Herdr changed. Refresh switches to a new personal copy, or turn this off."
+        : layout.enabled ? "Turn off to remove the unmodified copy and return to your previous layout."
+        : "Herdr switches to a personal copy for all spaces, with the D on Director tabs and panes."))))
+      .when(!layout.message && !layout.busy && (!layout.enabled || (layout.stale && layout.selected)), el =>
+        el.child(this.actionButton(t, "s-layout", layoutLabel, layoutLabel, cx => {
+          if (layout.confirm) layoutAction(this, cx, layout.enabled ? "refresh" : "enable");
+          else { layout.confirm = true; cx.notify(); }
+        })))
+      .when(layout.enabled || layout.confirm, el => el.child(this.actionButton(t, "s-layout-off",
+        layout.confirm ? "Cancel" : "Turn off", "Director layout", cx => {
+          if (layout.confirm) { layout.confirm = false; cx.notify(); }
+          else layoutAction(this, cx, "disable");
+        })));
     const restartNote = "Restart tries to resume with the same engine and account. A change or a failed resume starts a new conversation.";
     return root
       .child(div().id("s-body").flex_1().min_h(0).overflow_y_scrollbar()
         .child(v_flex().p(16).gap(12)
           .child(this.autoIssue(t))
+          .child(layoutRow)
           .child(wide ? h_flex().items_start().gap(12).child(leadPanel).child(devPanel)
             : v_flex().gap(12).child(devPanel).child(leadPanel))))
       .child(h_flex().id("s-foot").flex_none().px(16).py(10).gap(8).items_center().flex_wrap().border_t_1().border_color(t.border)

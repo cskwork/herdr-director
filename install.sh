@@ -704,6 +704,11 @@ def retire_previous(folder):
 
 try:
     prepare()
+    if action == "uninstall" and (data / "layout.json").exists():
+        layout = runpy.run_path(str(here / "mods/director/layout.py"))
+        result = layout["main"](herdr, "uninstall")
+        if result.get("message"):
+            print(result["message"])
     publish()
     for dest in sorted(account_links):
         target = skills / dest.name
