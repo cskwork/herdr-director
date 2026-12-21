@@ -35,11 +35,11 @@ function tree(el) {
   return [el, ...el.kids.filter(child => typeof child !== "string").flatMap(tree)];
 }
 
-function render(slot, width, stacked, { opened = false, status = lead, multi = false, session = dev, state = "working", progress,
+function render(slot, width, stacked, { zoom = 1, opened = false, status = lead, multi = false, session = dev, state = "working", progress,
   engines = ["codex"], agents = null, profiles = { codex: { profile: dev, account: "default" } }, devRole = {}, devLabels = {} } = {}) {
-  const h = { ...directorHost(element), ...terms, View: class {}, TicketsPart: { devNumber: (n) => /^[1-9]\d*$/.test(String(n ?? "")) ? Number(n) : null }, div: element, h_flex: element, v_flex: element, svg: element,
+  const h = { ...directorHost(element), ...terms, View: class {}, TicketsPart: { devNumber: (n) => /^[1-9]\d*$/.test(String(n ?? "")) ? Number(n) : null }, div: element, h_flex: element, v_flex: element, svg: element, image: element,
     props: () => ({ slot, space: "s", folder: "/repo" }), spaces: () => [{ id: "s" }], panes: () => [],
-    shared: () => stacked ? 64 : 32, setShared() {},
+    settings: () => ({ zoom }),
     terminals: () => [{ address: "t2", state: "live", cwd: "/repo", name: "cx-task", status: state,
       labels: { "claudex.role": "dev", "claudex.task": "A long task title ".repeat(10), ...devLabels } }] };
   const { Claudex, live, setPrograms } = vm.runInNewContext(source + "\n({ Claudex, live, setPrograms: (m) => { programs = m; } })", h);
@@ -49,7 +49,7 @@ function render(slot, width, stacked, { opened = false, status = lead, multi = f
     roles: () => ({ lead, dev: { engine: "codex", account: "default", mode: "yolo", multi_account: { enabled: multi }, engines,
       agents: { claude: { account: "/claude-b", mode: "safe" }, codex: { account: "default", mode: "yolo" } }, ...devRole } }) });
   const header = tree(view.renderHead(theme)).find(el => el.attrs.id === "claudex-head-" + slot);
-  header.attrs.on_size_change({ width, height: stacked ? 64 : 32 }, { notify() {} });
+  header.attrs.on_size_change({ width: width * zoom, height: (stacked ? 52 : 32) * zoom }, { notify() {} });
   const nodes = tree(view.renderHead(theme));
   return Object.assign(id => tree(nodes.find(el => el.attrs.id === id)), { view });
 }
@@ -101,6 +101,9 @@ test("the lead header stays compact and gives the place priority below 700px", (
   const status = { ...lead, place: { cwd: "/acme-shop", repo_name: "acme-shop", branch: "main" } };
   const header = width => render("lead", width, true, { status })("claudex-head-lead");
   const narrow = header(620);
+  assert.ok(labels(narrow).includes("Tech lead"));
+  assert.ok(labels(narrow).includes("· Claude Code"));
+  assert.ok(!labels(narrow).includes("Brief"));
   assert.equal(narrow[0].attrs.max_h, 52);
   assert.equal(narrow[0].attrs.justify_center, undefined);
   assert.ok(labels(narrow).includes("acme-shop · main"));
@@ -127,19 +130,14 @@ test("dev title, state, slug, mode and progress have distinct space at 320px and
   for (const width of [320, 1000]) {
     const session = { engine: "gemini", engine_name: "Gemini" };
     const card = render("feed", width, true, { state: "blocked", session, progress: { pct: 30 } })("claudex-dev-t2");
-    const body = card[0].kids[0];
-    assert.equal(body.attrs.max_w, 640);
-    assert.equal(body.kids.length, 2);
-    assert.deepEqual(labels(tree(body.kids[0])), ["A long task title ".repeat(10)]);
-    const info = tree(body.kids[1]);
-    assert.deepEqual(labels(info), ["Needs lead", "task", "Gemini · yolo", "30%"]);
-    assert.equal(info[1].attrs.flex_none, true);
-    assert.equal(info[1].attrs.whitespace_nowrap, true);
-    assert.ok(info.some(el => el.attrs.tooltip?.includes("Configured mode")));
+    for (const text of ["A long task title ".repeat(10), "Needs lead", "task", "Gemini · yolo", "30%"])
+      assert.ok(labels(card).includes(text), text);
+    assert.ok(card.some(el => el.attrs.tooltip?.includes("Configured mode")));
+    assert.ok(card.some(el => el.attrs.w === "30%" && el.attrs.bg === theme.attention));
+    assert.equal(card.find(el => el.kids.includes("30%")).attrs.text_color, theme.attention);
     const full = render("feed", width, true, { state: "working" })("claudex-dev-t2");
-    const working = full.find(el => el.kids.includes("working"));
-    assert.equal(working.attrs.text_color, theme.ansi2);
-    assert.equal(working.attrs.truncate, undefined);
+    assert.ok(labels(full).includes("Working"));
+    assert.equal(full.filter(el => el.attrs.loop).length, 6);
   }
 });
 
@@ -184,13 +182,13 @@ test("the team header keeps plan usage in badge tooltips at every width", () => 
   for (const stacked of [true, false]) for (const width of [200, 380, 700, 1200]) {
     const header = team(width, stacked);
     const shown = labels(header);
-    assert.ok(shown.includes("Devs") && shown.includes("1 · 1 working") && shown.includes("⚙"));
+    assert.ok(shown.includes("Dev team") && shown.includes("1 · 1 working") && shown.includes("⚙"));
     assert.ok(!shown.some(l => /%|^(5h|day|wk|week|n\/a)$/.test(l)));
     assert.match(badge(header, "Claude").attrs.tooltip, /\nPlan usage\n5h ▓░{9} 13% used · resets .+\nWeek ▓{5}░{5} 54% used · resets .+\nWeek: On track$/);
     assert.match(badge(header, "Codex").attrs.tooltip, /\nWeek ▓▓▓░{7} 30% used/);
     assert.match(badge(header, "Pi").attrs.tooltip, /\nPlan usage\nBasic agent: no usage data$/);
   }
-  assert.equal(team(120, false).find(el => el.kids.includes("Devs")).attrs.flex_none, true);
+  assert.equal(team(120, false).find(el => el.kids.includes("Dev team")).attrs.flex_none, true);
 });
 
 test("team account pills appear from 320px when all badges and accounts fit", () => {
@@ -198,8 +196,8 @@ test("team account pills appear from 320px when all badges and accounts fit", ()
     const single = width => labels(team(width, stacked, { engines: ["codex"] }));
     assert.ok(!single(319).includes("c@example.org"));
     assert.equal(single(320).includes("c@example.org"), stacked, "only the second line has enough room");
-    assert.ok(single(380).includes("c@example.org"));
-    const narrow = labels(team(440, stacked)), wide = labels(team(700, stacked));
+    assert.ok(single(440).includes("c@example.org"));
+    const narrow = labels(team(440, stacked)), wide = labels(team(800, stacked));
     for (const account of ["b@example.org", "c@example.org"]) {
       assert.ok(!narrow.includes(account));
       assert.ok(wide.includes(account));
@@ -367,11 +365,64 @@ test("an Antigravity dev and its team badge tooltip show its weekly limit, effor
 test("a live dev without agent status has a dim unknown state and no engine background", () => {
   for (const opened of [false, true]) {
     const card = render("feed", 640, true, { state: null, opened, session: { ...dev, state: "live" } })("claudex-dev-t2");
-    assert.equal(card[0].attrs.bg, theme.background);
-    assert.equal(card.find(el => el.kids.includes("unknown")).attrs.text_color, theme.dim);
-    assert.ok(!labels(card).includes("idle"));
+    assert.equal(card[0].attrs.bg, theme.tile);
+    assert.ok(card.some(el => el.attrs.text_color === theme.muted && labels(tree(el)).includes("Unknown")));
+    assert.ok(!labels(card).includes("Idle"));
     const idle = render("feed", 640, true, { state: "idle", opened })("claudex-dev-t2");
-    assert.ok(labels(idle).includes("idle"));
-    assert.notEqual(idle[0].attrs.bg, theme.background);
+    assert.ok(labels(idle).includes("Idle"));
+    assert.equal(idle[0].attrs.bg, theme.tile);
+  }
+});
+
+test("only active work animates, including on the lead, and a quota warning alone never stops work", () => {
+  for (const [state, percent, text, color] of [
+    ["working", 95, "Working", theme.working], ["working", 100, "Working", theme.working],
+    ["blocked", 99, "Needs lead", theme.attention], ["idle", 100, "Quota reached", theme.danger],
+    ["disconnected", 100, "Disconnected", theme.danger], ["exited", 12, "Stopped", theme.muted],
+    ["starting", 0, "Starting", theme.doing], ["queued", 0, "Queued", theme.muted],
+  ]) {
+    const limits = [{ ...week, percent }];
+    const session = { ...dev, state, limits };
+    const nodes = render("feed", 430, true, { session, state, progress: { pct: 42 } })("claudex-dev-t2");
+    assert.ok(labels(nodes).includes(text), text);
+    assert.ok(nodes.some(el => el.attrs.w === "42%" && el.attrs.bg === color));
+    for (const panel of [nodes, render("lead", 850, true, { status: { ...lead, state, limits } })("claudex-head-lead")])
+      assert.equal(panel.filter(el => el.attrs.loop).length, state === "working" ? 6 : 0);
+  }
+});
+
+test("engine filters toggle without changing the configured default or terminal selection", () => {
+  const feed = render("feed", 600, true, { engines: ["claude", "codex"] });
+  const click = key => feed("claudex-head-feed").find(el => el.attrs.id === "claudex-filter-" + key).attrs.on_click({}, { notify() {} });
+  click("claude");
+  assert.equal(feed.view.teamFilter, "claude");
+  const filtered = labels(tree(feed.view.renderHead(theme)));
+  assert.ok(filtered.includes("Show all") && !filtered.includes("Working"));
+  assert.equal(feed.view.roles().dev.engine, "codex");
+  assert.equal(feed.view.shownDev(), null);
+  click("codex");
+  assert.ok(labels(tree(feed.view.renderHead(theme))).includes("Working"));
+  const active = tree(feed.view.renderHead(theme)).find(el => el.attrs.id === "claudex-filter-codex");
+  active.attrs.on_click({}, { notify() {} });
+  assert.equal(feed.view.teamFilter, null);
+});
+
+test("zoomed headers use logical pixels for account, effort, skill and usage", () => {
+  for (const zoom of [0.56, 1, 1.5]) {
+    const wide = render("lead", 840, true, { zoom })("claudex-head-lead");
+    for (const label of [lead.account.label, "effort: high", "skill: claudex", "week"])
+      assert.ok(labels(wide).includes(label), label);
+    assert.ok(labels(render("lead", 380, true, { zoom })("claudex-head-lead")).includes("wk 54%"));
+  }
+});
+
+test("selected detail keeps the dev symbol, notes and Back with an accent border", () => {
+  const devLabels = { "claudex.number": "5", "claudex.slug": "task", "claudex.project": "/repo" };
+  for (const opened of [true, false]) {
+    const panel = render("feed", 430, true, { devLabels, opened })("claudex-dev-t2");
+    assert.equal(panel[0].attrs.border_color, opened ? theme.action : theme.stroke);
+    assert.ok(labels(panel).includes("Dev 05") && labels(panel).includes("+ Note"));
+    assert.ok(labels(panel).includes(opened ? "← Devs" : "Dev 05 terminal ↗"));
+    assert.ok(panel.some(el => el.attrs.bg === theme.action + "22"));
   }
 });

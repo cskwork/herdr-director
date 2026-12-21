@@ -39,8 +39,8 @@ function host() {
     async built() {
       const lead = h.add("lead", engine, ["bash", "-c", "launch", "claudex-lead-1"]);
       const feed = h.add("feed", shell, ["bash", "-c", "idle", "claudex-feed-1"]);
-      h.panes.push({ pane: "hl", tab: "tab", mod: "claudex", name: "🧑‍💼 Tech Lead Dev" },
-        { pane: "hf", tab: "tab", mod: "claudex", name: "🧑‍💻 Dev Team" },
+      h.panes.push({ pane: "hl", tab: "tab", mod: "claudex", name: "Tech lead" },
+        { pane: "hf", tab: "tab", mod: "claudex", name: "Dev team" },
         { pane: "files", tab: "tab", mod: "claudex", name: "Director files" });
       storage["claudex.layout"] = "claudex-7";
       storage["claudex.panes"] = JSON.stringify({

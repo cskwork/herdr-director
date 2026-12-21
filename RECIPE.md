@@ -95,14 +95,18 @@ return card(t).child(heading).child(data(t, ticket.id)).child(statusPill(t, "rev
   `countPill(t, n)` for counts, `data(t, value, size)` for metrics, and `sectionLabel(t, text)`
   for short headings. Attach interaction to the parent of a passive chip.
 - Use `card(t, selected)` for a group and `panelHeader(t, title, { icon, subtitle, actions })`
-  for its heading. Use `emptyState(t, title, hint, action)` to offer a next step and
+  for its heading. Set `compact: true` for a single row in a terminal header.
+  Use `emptyState(t, title, hint, action)` to offer a next step and
   `toast(t, message, failed)` for transient feedback. The caller owns placement and dismissal.
-- `agentTile(t, devNumber, size)` displays the number and symbol together. Resolve the live
+- `agentTile(t, devNumber, size)` displays the number and symbol together. Pass a fourth argument
+  `{ caption, history }` for an engine or branch caption and a historical number. Resolve the live
   number before the saved ticket number. Dev 01–04 use asterisk, slashes, sparkle and grid,
   colored from `t.devAccents` (action, doing, attention, review). Dev 05 repeats the asterisk.
   Use the same mapping in every view regardless of engine. An unknown number gets a neutral tile.
 - `statusPill(t, state, label)` accepts working, doing, waiting, blocked (Needs lead), review,
-  error, decision, idle, done or success. Unknown states use a neutral style. Use `progressBar(t, percent, color)`
+  error, decision, idle, done, success, queued, starting, stopped, external, quota and disconnected.
+  Unknown states use a neutral style. Get the matching color from `statusPillColor(t, state)`.
+  Use `progressBar(t, percent, color)`
   for measured 0–100 progress and pair it with the numeric value. Use `activitySignal(t, state)`
   for live work only. Its six bars share a 1.65 s native loop while working.
 
@@ -159,19 +163,20 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    accent. Below 140px high it switches to a row with a 16px icon, "Director" 13px, the same phase and a
    120×5px progress bar. The phase reads "Starting…", "Creating panes…", "Sizing panes…" or "Balancing columns…".
    While the window is hidden it reads "Waiting for this window to be on screen to set up Director…".
-2. **Lead column** (left half). On top, the header pane named `🧑‍💼 Tech Lead Dev` (minimum + 62px), then the
-   lead's terminal. The header uses up to 52px, with one or two lines aligned to the top.
-   - line 1: engine badge (`Claude` on action or `Codex` on doing, ink from backdrop, 18px high, 11px
-     semibold), account pill from 700px wide (always in the badge tooltip), **Lead**, `repo · branch` dim
-     (a `worktree` tag in a linked worktree; hover: the path), and a ⚙ gear on the right that opens Settings;
-   - line 2: a 7px state dot, the model name, `effort: high` (Claude) or `reasoning: high` (Codex) pill, the
+2. **Tech lead** (left half). The header pane named `Tech lead` sits above the native terminal.
+   The header uses up to 52px and fits two lines when space permits.
+   - The first line shows the Director mark, **Tech lead**, engine, session status, account pill from 700px
+     wide, repository and branch with a worktree tag when applicable, and the Settings gear.
+     Hover over the heading for the account and over the repository for its path.
+   - The second line shows the model, `effort: high` (Claude) or `reasoning: high` (Codex) pill, the
      access pill (`Bypass permissions`, `Full access`… with an `ansi1` border when nothing is asked), a 46×6px
      context meter (`ansi2` up to 60%, `ansi3` to 85%, `ansi1` above) with its percent, the session cost
      (`$1.60`, Claude only), usage bars `5h` and `week` (Claude) or `week` (Codex; Antigravity, which can add `day`): 38×7px tracks showing what is
      left, then the token total (Codex) or a `skill: <name>` pill (Claude). Narrow banners prioritize usage
      and show percentages used instead of bars. Limits stay dim below 70% usage and turn amber at 70% and red at 90%.
-3. **Devs column** (right half, balanced with the lead in terminal columns). The `🧑‍💻 Dev Team` header
-   shows **Devs** and a live count, which never shrink, then one badge per agent allowed for new devs
+3. **Dev team** (right half, balanced with the lead in terminal columns). The `Dev team` header
+   shows the live count and engine filters. Click an engine to see its live devs and click it again
+   to clear the filter. There is one badge per agent allowed for new devs
    (Settings → Devs), the default first with a ring, then Settings order. A badge counts the devs running
    on it (`Codex 2`); an agent that is not installed is dimmed; a dev still running on an agent removed
    from the list keeps its badge. The count highlights waiting devs first, then working devs. Hover for
@@ -189,17 +194,17 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    session`, `Basic agent: no usage data`, or multiple account devs. On two
    lines the badges sit on the second line. Multiple accounts add a red `⚠ MULTI` badge and a `multi user`
    pill after the count and hide account usage.
-   - **list** — Live devs appear newest first, with an engine tint and content up to 640px wide. The title
-     starts with **Dev #N ·** when a number is known. The terminal number takes precedence over the
-     open ticket's number. The next line shows the state, worktree slug and any progress report. **Needs lead**
-     marks a blocked dev. Hover over the state for the engine and account. Basic agents show the engine
-     and mode, using the configured mode when the agent reports none. Full agents show session figures
-     below. Click a live card to watch its terminal unless it already has its own pane.
-     Below the live cards, each ticket in review whose dev has exited keeps a compact card while a linked
-     worktree has `claudex/<slug>` checked out. It shows a dim **Last Dev #N ·** when saved on the ticket, followed
-     by the ticket ID, title, `in review` and branch.
-     Click it to open the side panel's **Files** tab on that branch. With no cards, the list shows "No dev running." and a hint
-     to ask the lead.
+   - **List** — Live devs appear newest first. Each card pairs the dev symbol and number with its engine.
+     A terminal number takes precedence over a saved ticket number. The status shows an animated signal
+     only during work. **Needs lead** marks a blocked session and **Waiting external** a dependency.
+     The ticket ID and title, worktree slug, reported progress and session figures follow.
+     Hover over the identity for the account. Basic agents show their reported or configured mode.
+     Select a branch in Files to highlight its card. Click a live card to watch its terminal unless it
+     already has its own pane. **+ Note** opens the inbox without switching terminals.
+     Below the live cards, a review keeps its branch link while a worktree has `claudex/<slug>` checked out.
+     The saved number appears as **Last Dev 01**, for example. Click to open Files on that branch.
+     Queued requests, starting devs and stopped assignments stay separate from the live count.
+     An empty list invites the user to enter a first goal in the lead terminal.
    - **one dev** — The card has a **← Devs** button. The bottom pane shows the dev's live terminal under
      `Director · Dev #N · <task>` or `Director · <task>` when unnumbered. With the list shown, that pane
      shrinks to its minimum, 12px above the window's bottom edge, and holds a blank, silent shell.
@@ -500,7 +505,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - The bar, both headers, the lead terminal, the Devs list and the side panel appear; the lead pane starts the
   chosen engine and its header fills (model, access, context) within a few seconds.
 - `claudex-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
-  pulsing dot; clicking it shows the dev's terminal; **← Devs** returns to the list.
+  working signal; clicking it shows the dev's terminal; **← Devs** returns to the list.
 - **Integration** changes the level in the bar, Settings and **I'm away** without restarting the lead.
 - **Decisions** saves individual choices and both presets for this project and updates the bar without restarting the lead.
 - **⋯ → ⇄ Swap** clicked twice within 4 s swaps the roles in the headers and restarts the lead.

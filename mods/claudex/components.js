@@ -93,26 +93,43 @@ const statuses = {
   idle: ["muted", "○", "Idle"], done: ["working", "✓", "Done"],
   working: ["working", "", "Working"], doing: ["doing", "▶", "Doing"],
   waiting: ["attention", "Ⅱ", "Waiting"], blocked: ["attention", "Ⅱ", "Needs lead"],
-  review: ["review", "◎", "In review"], error: ["danger", "!", "Error"],
+  queued: ["muted", "…", "Queued"], starting: ["doing", "▷", "Starting"],
+  stopped: ["muted", "■", "Stopped"], disconnected: ["danger", "×", "Disconnected"],
+  quota: ["danger", "!", "Quota reached"], external: ["attention", "Ⅱ", "Waiting external"],
+  review: ["review", "eye", "In review"], error: ["danger", "!", "Error"],
   decision: ["action", "◇", "Decision"], success: ["working", "✓", "Done"],
 };
+const statusStyle = state => Object.hasOwn(statuses, state) ? statuses[state] : ["muted", "?", "Unknown"];
+export const statusPillColor = (t, state) => t[statusStyle(state)[0]];
 export function statusPill(t, state, text) {
-  const [role, icon, title] = Object.hasOwn(statuses, state) ? statuses[state] : ["muted", "○", "Unknown"];
+  const [role, icon, title] = statusStyle(state);
   return row().flex_none().px(8).py(4).rounded_full().bg(t.tile).text_color(t[role])
-    .child(icon ? label(t, icon) : activitySignal(t, state)).child(label(t, text || title, 13).font_semibold());
+    .child(icon === "eye" ? svg("mods/claudex/brand/eye.svg").size(16).text_color(t[role])
+      : icon ? label(t, icon) : activitySignal(t, state)).child(label(t, text || title, 13).font_semibold());
 }
 
-export function agentTile(t, number, size = 36) {
+export function agentTile(t, number, size = 36, { caption, history } = {}) {
   const agent = agentIdentity(t, number);
   const tile = row().flex_none().size(size).justify_center().rounded(Math.round(size * 0.3));
-  if (!agent) return tile.bg(t.tile).text_color(t.muted).child(data(t, "?"));
-  tile.bg(agent.color + "22").child(svg("mods/claudex/brand/" + agent.symbol + ".svg").size(size).text_color(agent.color));
-  return row().flex_none().child(tile).child(data(t, "Dev " + String(agent.number).padStart(2, "0")).text_color(t.text));
+  if (agent) tile.bg(agent.color + "22").child(svg("mods/claudex/brand/" + agent.symbol + ".svg").size(size).text_color(agent.color));
+  else tile.bg(t.selected).text_color(t.muted).child(data(t, "?"));
+  if (!agent && !caption) return tile;
+  const name = (history ? "Last " : "") + "Dev " + String(agent?.number).padStart(2, "0");
+  if (!caption) return row().flex_none().child(tile).child(data(t, name).text_color(t.text));
+  return row().child(tile).child(v_flex().min_w(0)
+    .when(agent, el => el.child(label(t, name).truncate().font_semibold().text_color(history ? t.muted : t.text)))
+    .child(label(t, caption, 12).truncate().text_color(t.secondary)));
 }
 
 export const card = (t, selected = false) => v_flex().min_w(0).gap(12).p(16).rounded(radius.card)
   .border_1().border_color(selected ? t.action : t.stroke).bg(t.tile).text_color(t.text).font_family(t.type.ui);
-export function panelHeader(t, title, { icon, subtitle, actions = [] } = {}) {
+export function panelHeader(t, title, { icon, subtitle, actions = [], compact = false } = {}) {
+  // A single row for native pane headers with a separate line of metrics.
+  if (compact) return row().text_color(t.text).font_family(t.type.ui)
+    .when(icon, el => el.child(icon))
+    .child(label(t, title, type.body).flex_none().font_semibold())
+    .when(subtitle, el => el.child(label(t, subtitle, type.code).min_w(0).truncate().text_color(t.secondary)))
+    .children(actions);
   return row().flex_none().px(16).py(12).border_b_1().border_color(t.divider).text_color(t.text)
     .when(icon, el => el.child(icon))
     .child(v_flex().flex_1().min_w(0).gap(4).child(label(t, title, type.section).font_semibold().truncate())

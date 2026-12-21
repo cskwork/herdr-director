@@ -132,7 +132,7 @@ test("height alone triggers sizing with Files hidden and keeps the selected dev 
   h.sample(600);
   await h.finish();
   assert.ok(h.calls.every(([cmd, pane]) => cmd === "pane.resize" && pane !== "files"));
-  assert.deepEqual(h.calls.filter(([, pane]) => pane === "feed").map((a) => a.slice(2)), [["up", 3000], ["down", 140]]);
+  assert.deepEqual(h.calls.filter(([, pane]) => pane === "feed").map((a) => a.slice(2)), [["up", 3000], ["down", 214]]);
   assert.ok(h.measured.some(([cmd, op, address]) => cmd === "hc" && op === "get" && address === "d"));
 });
 

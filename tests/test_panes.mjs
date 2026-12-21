@@ -336,8 +336,8 @@ test("restored tabs retry both pinned and legacy panes when terminal data arrive
     h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
     const lead = h.add("lead", engine, pinned ? ["bash", "-c", "launch", "marker"] : oldLead());
     const feed = h.add("feed", shell, h.feedArgv);
-    h.panes.push({ tab: "tab", pane: "hl", mod: "claudex", name: "🧑‍💼 Tech Lead Dev" },
-      { tab: "tab", pane: "hf", mod: "claudex", name: "🧑‍💻 Dev Team" },
+    h.panes.push({ tab: "tab", pane: "hl", mod: "claudex", name: "Tech lead" },
+      { tab: "tab", pane: "hf", mod: "claudex", name: "Dev team" },
       { tab: "tab", pane: "files", mod: "claudex", name: "Claudex files" });
     h.storage["claudex.layout"] = "claudex-7";
     if (pinned) h.storage["claudex.panes"] = JSON.stringify({
@@ -440,7 +440,10 @@ test("Director adopts both generations of Files and named feeds and migrates onl
     assert.equal(view.mine().pane, "bar");
     assert.equal(view.filesOf(view.inTab()), files);
     assert.equal(view.feedOf(view.inTab()), feed.pane);
-    for (let i = 0; i < 4; i++) h.tick(1500);
+    // A single pane rename runs per turn, including both legacy headers.
+    for (let i = 0; i < 6; i++) h.tick(1500);
+    assert.equal(view.headOf(view.inTab(), "lead").name, "Tech lead");
+    assert.equal(view.headOf(view.inTab(), "feed").name, "Dev team");
     assert.equal(view.leadOf(view.inTab()), lead.pane);
     assert.equal(view.feedOf(view.inTab()), feed.pane);
     assert.equal(tab.name, detail ? "My project" : "Director");
@@ -982,7 +985,7 @@ test("only the owned lead switches the bar, headers, devs, Files, board and sett
     assert.ok(h.labels.includes(dev(root).address));
     main.live.batch = { lead: pane.terminal, status: { [pane.terminal]: { place: { cwd: home } } } };
     h.labels.length = 0;
-    head.renderHead({});
+    head.renderHead(palette("dark"));
     assert.ok(h.labels.includes(dev(root).address));
   }
   assert.deepEqual(boards, [home, one, two, one]);
@@ -1109,7 +1112,7 @@ test("restoring and closing Board leaves the cockpit verified and the launcher s
     h.add("feed", shell);
     h.storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" }, feed: { marker: "feed", tab: "tab" } });
     h.storage["claudex.layout"] = "claudex-7";
-    for (const name of ["🧑‍💼 Tech Lead Dev", "🧑‍💻 Dev Team", "Director files"])
+    for (const name of ["Tech lead", "Dev team", "Director files"])
       h.panes.push({ tab: "tab", pane: name, name, mod: "claudex" });
     const main = h.init(space);
     await h.drain();
@@ -2058,7 +2061,7 @@ test("lead summary and headers share cached defaults until live model and effort
   const render = copy => {
     h.labels.length = 0;
     if (copy === view) copy.render(h.cx);
-    else copy.renderHead({ ansi1: "#ff0000" }, h.cx);
+    else copy.renderHead(palette("dark"), h.cx);
     return h.labels;
   };
   assert.ok(render(header).includes("Default"));
@@ -2630,7 +2633,7 @@ test("the first save records the CLI's inherited default and effective legacy pe
     { dev: { lead_as_dev: true, engine: "gemini", engines: ["claude", "gemini"],
       agents: { gemini: { mode: "yolo", command: "" } } }, extra: 7 });
   h.labels.length = 0;
-  popup.devBanner({}, { address: "t5", status: "working" }, { engine: "other", engine_name: "Other CLI", mode: "yolo" });
+  popup.devBanner(palette("dark"), { address: "t5", status: "working" }, { engine: "other", engine_name: "Other CLI", mode: "yolo" });
   assert.ok(h.labels.includes("Other CLI · yolo"));
   assert.ok(!h.labels.includes("Bypass permissions") && !h.labels.includes("default model"));
 });

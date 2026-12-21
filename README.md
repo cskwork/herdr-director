@@ -106,16 +106,16 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
   Next come **I'm away**, **Board** with the open ticket count, **To decide** when needed, and **Side panel**.
   Open **⋯** for **Settings**, **⇄ Swap** (click twice within four seconds to exchange roles and restart the lead),
   **Layout** (rebuild the panes) and **Exit**.
-- **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
-  above the lead's own terminal. This is where you type.
-- **Devs**, in the middle: a header listing every agent allowed for new devs (the default ringed, missing ones
-  dimmed) with live counts and account pills when space allows. Hover over a badge to see the devs running
+- **Tech lead** keeps the lead’s terminal ready for your first goal. Its header shows the engine, state,
+  account, model, effort, permissions, context and usage.
+- **Dev team** lists the allowed engines, with the default outlined and missing ones dimmed. Click an
+  engine to filter live devs, then click it again to clear the filter. Hover over a badge to see the devs running
   on that agent, its account, model and effort, plan usage per window (5h, day, week) with reset times, and a
   plain verdict judged by your pace in the window (**Plenty left**, **On track**, **Getting high**,
-  **Burning fast**, **Nearly out**). Then one live card per dev,
-  newest first, with its number, task, state and usage.
-  **Needs lead** means the dev is waiting for an answer. Finished devs stay as **in review** cards until
-  their branch is merged.
+  **Burning fast**, **Nearly out**). Each live card shows the dev’s symbol, engine, state, task and usage.
+  Ticket IDs and progress appear when available. Click a live card to show its terminal and **← Devs**
+  to return. **Needs lead** means the dev is waiting for an answer. **Waiting external** marks a dependency.
+  Click a finished dev’s **In review** card to inspect its branch in Files.
 - **Side panel**, on the right (toggle it with **Side panel**): a **Files** tab with one chip per worktree and
   the files each branch changed with `+`/`−` counts, and a compact **Tickets** tab. Click a file to open it in
   the built-in editor (**Ctrl+S** saves, **Ctrl+F** finds, **Ctrl+G** goes to a line). A small **Plan usage**
