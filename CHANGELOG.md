@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.48] - 2026-12-21
+
+- Add a 1280x640 Director social preview image for GitHub (f45aed8)
+
 ## [0.1.47] - 2026-12-21
 
 - Point the README clone URL at the renamed herdr-director repository (f1225d1)
