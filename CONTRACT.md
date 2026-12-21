@@ -1,6 +1,6 @@
-# Claudex contracts (v2)
+# Director contracts (v2)
 
-Every part of Claudex (the Herdr mod, `claudex-dev`, `claudex-status`, `claudex-statusline`, the lead
+Every part of Director (the Herdr mod, `claudex-dev`, `claudex-status`, `claudex-statusline`, the lead
 instructions) agrees on what is below. Change a contract here first, then every reader and writer.
 
 ## Roles and engines
@@ -10,7 +10,7 @@ instructions) agrees on what is below. Change a contract here first, then every 
 - **Devs** run in individual worktrees. The lead can choose any installed engine allowed for this project.
   Claude Code (`claude`), OpenAI Codex CLI (`codex`) and Google's Antigravity CLI (`agy`, devs only) have `full`
   support. Other engines have `basic` support for launch, brief, wait, reply, stop, status and labels. Gemini CLI
-  (Herdr key `gemini`) is superseded by Antigravity: Claudex hides it (no engine row, no Settings entry, a saved
+  (Herdr key `gemini`) is superseded by Antigravity: Director hides it (no engine row, no Settings entry, a saved
   `dev.engine` / `dev.engines` naming it is ignored) unless `config.json`'s `engines` has a `gemini` entry, even `{}`.
 
 ## Settings: `$HERDR_APP_HOME/data/claudex/` (default `~/.config/herdr-app/data/claudex/`)
@@ -47,7 +47,7 @@ launch Claude or Codex. It gets basic support and only the flags listed for its 
 
 ```json
 {
-  "claude": "claude",                 // base command of each engine (before Claudex's own flags)
+  "claude": "claude",                 // base command of each engine (before Director's own flags)
   "codex": "codex",
   "engines": { "opencode": { "name": "OpenCode", "command": "opencode" } },  // "gemini": {} keeps Gemini CLI
   "rules": [{ "prefix": "~/work", "claude": "…", "codex": "…" }],
@@ -226,10 +226,10 @@ so Swap is disabled while the default dev uses it. The lead handles remaining pr
 
 | Dev | Native options | Scope |
 |---|---|---|
-| Claude Code | `--permission-mode auto` | Claude reviews tool requests. External paths may require approval. Claudex adds no sandbox. |
+| Claude Code | `--permission-mode auto` | Claude reviews tool requests. External paths may require approval. Director adds no sandbox. |
 | Codex | `--approve-for-me` | Codex reviews approval requests for the initial conversation with workspace-write. External writes can require approval. |
 
-Folder trust, account, model, effort, status line and Herdr TUI rules still apply. Claudex grants no
+Folder trust, account, model, effort, status line and Herdr TUI rules still apply. Director grants no
 extra directories, including for a brief or report outside the worktree. Only direct engine commands
 with simple environment prefixes and verifiable options qualify. Wrappers, conflicting options,
 unverified CLI versions, Antigravity and basic engines cannot launch with `auto`.
@@ -260,11 +260,11 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 - **Ownership** is the manifest: a path is replaced only if the manifest lists it unchanged (or it already holds
   exactly what would be installed). A listed path changed since is moved to `data/claudex/backup/<stamp>/` first.
   An unlisted path is refused (exit 1, nothing changed) unless `--backup` moves it there. An `install.json` without
-  `files` (installers before the manifest) makes the standard destinations Claudex's: links are replaced, copies
+  `files` (installers before the manifest) makes the standard destinations Director's: links are replaced, copies
   backed up. Replacements are staged beside the destination and renamed in; JSON files are written through a
   temp file + rename (a symlinked file keeps its link, its target is replaced, its mode kept), and only if
   their content changes.
-- **JSON entries**: in `programs.claudex` only Claudex's keys are set, and only those still holding what Claudex
+- **JSON entries**: in `programs.claudex` only Director's keys are set, and only those still holding what Director
   wrote last (other fields and your edits stay); `mod:claudex` keys are set only while absent or unchanged.
 - **Pruning**: listed paths no longer installed (a tool gone from the source, the bin copies after `--no-bin`) are
   removed if unchanged, otherwise left in place and dropped from the manifest.
@@ -286,7 +286,7 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   "created": { "programs.json": true, "keys.json": false },
   "files": [{ "path": "/abs/dest", "label": "bin/claudex-dev",
               "fp": { "kind": "file", "digest": "<sha256>+x" } }],  // or {kind: link, target} / {kind: dir, files}
-  "json": { "programs.json": { "name": "Claudex", "…": "…" }, "keys.json": { "ctrl-s": "claudex.save" } }
+  "json": { "programs.json": { "name": "Director", "…": "…" }, "keys.json": { "ctrl-s": "claudex.save" } }
 }
 ```
 
@@ -328,7 +328,7 @@ need one reinstall to record the path. Commands print one JSON object on success
   fetch of origin main and tags adds missing sections from `origin/main:CHANGELOG.md` if possible.
   Without a known latest tag, `latest` defaults to `current`. Only the current release has `installed: true`.
   Each later version has `new: true`.
-- `apply` requires a branch with no tracked edits. It runs `git pull --ff-only` with Claudex auto-update
+- `apply` requires a branch with no tracked edits. It runs `git pull --ff-only` with Director auto-update
   suppressed for that pull, then `./install.sh` with `--link` for link mode and `--no-bin` when `options.bin`
   is false, preserving the hook choice. The Update click authorizes installer and hook changes.
   On success it refreshes the cache and returns
@@ -564,7 +564,7 @@ identify only the program and failed hc commands report only the operation and a
 - Interactive Claude Code has no equivalent flag. At startup only, answer its folder-trust dialog once
   when the terminal and displayed folder match `--cwd`. If it includes a repository, that path must
   match the main checkout. Never accept a home folder or a list of worktrees. Claude Code may remember
-  the decision. Claudex doesn't edit either engine's config.
+  the decision. Director doesn't edit either engine's config.
 
 A dev runs in a herdr-core terminal **without a pane** named `cx-<slug>` (≤ 32 characters).
 Use the exact slug for tickets and devs. It must contain 1–29 lowercase ASCII letters, digits,
@@ -665,14 +665,14 @@ restarts. Writers flock the project inbox directory across read, change and atom
   Retry definite failures up to three attempts. A timeout or crash after reservation can lose
   the reminder. Keep the notes pending for milestone pickup without risking a duplicate send.
 
-## Claudex tabs and panes
+## Director tabs and panes
 
-Claudex runs in local spaces only. The launcher and restored copies reject remote spaces before opening
+Director runs in local spaces only. The launcher and restored copies reject remote spaces before opening
 project files or starting processes. Only local terminals can join a project. The launcher captures its
-space, tab and sole unnamed Claudex pane on creation. Only initial focus can break a tie between
+space, tab and sole unnamed Director pane on creation. Only initial focus can break a tie between
 candidates. The launcher leaves the tab open if the choice remains ambiguous, the identity changes
 or the tab gains another pane. While it is open, its pane is never a main copy's bar: Herdr can run the
-new main copy's init before it lists the new tab, when the launcher's pane is the space's only Claudex pane.
+new main copy's init before it lists the new tab, when the launcher's pane is the space's only Director pane.
 A main copy also forgets a bar whose pane has gone and looks for its own again.
 
 The launcher passes the space folder as `props.folder` to the main copy. In a Git project,
@@ -687,19 +687,19 @@ A queued restart cannot transfer to another project.
 
 Each lead and feed split gets a unique marker as Bash's `$0`. The main copy saves the marker and the
 tab, pane, terminal and creation time in its own `localStorage`. It checks them against the live terminal
-before acting. Once that identity is pinned and argv still shows the marker, Claudex also writes the
+before acting. Once that identity is pinned and argv still shows the marker, Director also writes the
 marker as the terminal's `claudex.marker` core label (`hc label`). A core restart (reboot, `hc server stop`,
 crash) relaunches a kept terminal as a plain shell with the same address, creation time and labels, but
 its argv loses the marker. The label then stands in for the argv marker, but only for that saved pane,
 terminal and creation time. It never claims a new split. A pinned pane with neither marker stays
 unverified. When a restarted lead pane holds a bare shell and the folder permits automatic launch,
-Claudex starts the lead there once per
+Director starts the lead there once per
 relaunched shell PID, recorded as `recovered`, with the same checks as Start lead. A failed start is not
 retried. The shell the lead's own launcher leaves when the agent quits still carries the marker and
 waits for Start lead. For a slot without a saved identity, it adopts a single matching local terminal in its
 own tab. The feed must have the feed command or name. The lead must match the guarded Bash script or
 the older launcher for Claude, Codex or the exact configured wrapper. Adopted panes keep the same
-identity checks except for the marker. If several panes match a slot, Claudex lists them and pauses
+identity checks except for the marker. If several panes match a slot, Director lists them and pauses
 repair and **Layout** until the ambiguity clears. A missing owned pane is rebuilt even if the user
 has opened other terminals.
 
@@ -708,7 +708,7 @@ Before Start lead or restart sends the private script invocation, the pane must 
 PID must match the terminal PID. Since a `bash -c` launcher can have that same PID, `foreground.argv`
 must contain only Bash or the configured shell, alone (as a core restart relaunches it) or with its
 `-i` flag. If the script directory remains
-five seconds after sending, Claudex removes the unused script and shows a notice. It never retries
+five seconds after sending, Director removes the unused script and shows a notice. It never retries
 the send automatically.
 
 **⋯ → Exit** confirms in a dialog bound to the local bar, tab, project and verified lead.
@@ -720,7 +720,7 @@ exact `claudex.project` label goes through `claudex-dev stop` from that root. Th
 gets the same Ctrl+C pair as restart, with up to ten seconds to return to its shell. The mod also
 calls `_lead end` for that terminal. Closing the tab ends its watchers and CI polling. Pending
 notifications and private events remain for the next lead to recheck. If there are unrelated
-panes in the tab, close only Claudex's panes. A failure at one step does not skip later steps.
+panes in the tab, close only Director's panes. A failure at one step does not skip later steps.
 
 Only an explicit Exit marks the verified session in `data/claudex/lead-sessions/<space>.json`
 with `reopen: true`. For the same folder the replacement pane waits at a shell for **Start lead**.
@@ -912,7 +912,7 @@ a decision. Its revision starts at 1 and increases on every change.
   A new investigation round in doing uses its own run. Legacy investigations use the slug until
   the path can be saved. Converted changes read the saved Markdown even after report.json is replaced.
 - `claudex-ticket report ID` validates the files on demand and returns `{root, report, token}`.
-  The token binds confirmation to that ticket and report snapshot. Open report uses the Claudex editor.
+  The token binds confirmation to that ticket and report snapshot. Open report uses the Director editor.
   Review actions remain visible even with a live dev or no remaining worktree.
 - Only after the user's go, `implement ID --confirm TOKEN --queue FILE` rechecks the snapshot under
   the writer lock. Require an unpaused investigation in review with no unmet dependencies. Convert it
@@ -1092,7 +1092,7 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
   replaces that key with a fresh project-wide integer `revision` from `next`. Unchanged observations
   do nothing. Producers may add fields. Only recognised kinds can enter a lead batch.
 - The main copy runs `claudex-watch scan --root ROOT --data DIR --devs JSON` even with the tab
-  hidden or the lead busy. DIR is the private Claudex data folder. The dev snapshot contains
+  hidden or the lead busy. DIR is the private Director data folder. The dev snapshot contains
   `{slug, instance, state, turn}` for local live devs labelled for ROOT. `observe` takes a partial
   snapshot from `claudex-dev` at turn boundaries so quick runs survive between scans.
   The optional dev field `started` is the terminal creation time in ms. A dev event may
@@ -1246,7 +1246,7 @@ Status cache and snapshot writes use private, unique files in the destination di
 Predict the model and effort of a new session without model or effort flags. Prints JSON with or
 without `--json`, exits 0 and writes no cache. `account` has the same shape as in Status. Without
 `--account`, use `CLAUDE_CONFIG_DIR` or `CODEX_HOME` if set. Pass `--account default` for the
-Claudex default account (`~/.claude` or `~/.codex`), even when the caller uses a different account.
+Director default account (`~/.claude` or `~/.codex`), even when the caller uses a different account.
 
 ```json
 {
@@ -1302,7 +1302,7 @@ calls it in the background for Antigravity's Model choices (ids passed as `--mod
 
 ## `claudex-open [--menu] [--home DIR]`
 
-Open or show the Claudex tab. `--home DIR` sets `HERDR_APP_HOME` for every `herdr-app` call, including
+Open or show the Director tab. `--home DIR` sets `HERDR_APP_HOME` for every `herdr-app` call, including
 launcher checks and closure. Without it, inherit the environment.
 Only the New tab launcher should pass `--menu`. Close its disposable tab
 only after successful opening and only if the same tab contains just `$HC_TERMINAL_ID` before and after.
@@ -1310,7 +1310,7 @@ Without this flag leave the calling tab open. An unreachable Herdr returns 1.
 
 ## `claudex-restart-lead [TERMINAL]`
 
-Asks the Claudex mod to restart a lead on its session with the saved settings, like Settings > "Save and restart
+Asks the Director mod to restart a lead on its session with the saved settings, like Settings > "Save and restart
 lead". TERMINAL defaults to `$HC_TERMINAL_ID`, so a lead can restart itself. Writes
 `$HERDR_APP_HOME/data/claudex/restart.json` `{"terminal", "at"}` (epoch ms) via atomic replacement
 of a unique, private JSON file. The mod showing that lead ignores requests at least 10 minutes old
@@ -1331,7 +1331,7 @@ a notice and sends no launch command.
 
 ## `claudex-statusline`
 
-Claude Code's `statusLine` command for sessions Claudex starts (passed with `--settings`): reads the statusline
+Claude Code's `statusLine` command for sessions Director starts (passed with `--settings`): reads the statusline
 JSON on stdin, saves it as the snapshot above (key = `$HC_TERMINAL_ID`, atomic write), then runs the user's own
 statusline command with the same stdin and prints its output. Use `CLAUDEX_USER_STATUSLINE` when present
 (empty disables delegation), otherwise `statusLine.command` in the account's absolute

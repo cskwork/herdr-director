@@ -427,8 +427,8 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 ## Built from
 
 Director is the display name. Keep the mod ID, data paths, command names, skill, lead instructions
-and `Claudex: …` terminal messages unchanged. Restored tabs accept the earlier Claudex feed,
-Files, header and Board names. Migrate only the default titles and preserve custom tab names.
+and `Claudex: …` terminal messages unchanged. Restored tabs accept the legacy `Claudex` names for the feed,
+Files, header and Board. Migrate only the default titles and preserve custom tab names.
 
 
 The mod folder is `mods/claudex/` and is self-contained for the mod itself: its tools in `mods/claudex/bin/` are

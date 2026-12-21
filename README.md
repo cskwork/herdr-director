@@ -1,31 +1,46 @@
-# Claudex — your AI dev team in one [Herdr](https://herdr.dev) tab
+![Director — an open coral D with a forward arrow and parallel lines on graphite](assets/brand/Director-banner.png)
 
-**Talk to one lead. Put several agents to work in parallel.**
+# You direct. Your AI team delivers.
 
-Your lead hands out tasks and reviews the changes so you can stop juggling terminals, switching branches
-and copying messages between agent sessions.
+**Director** is a [Herdr](https://herdr.dev) mod for leading an AI team from idea to merge.
+Tell one lead what you want. It breaks the work into tickets, briefs dev agents and reviews their changes.
+When a product question comes up, see the trade-offs behind each option and the lead’s recommendation.
+Make the call yourself or delegate it to the lead.
 
-- **Watch your team work live.** Click a dev card to see its terminal alongside changed files, line counts
-  and plan usage.
-- **Queue work without prompting each dev.** On the [Board](#tickets-and-the-board), set estimates and
-  dependencies, move tickets from `backlog` to `todo` for the lead and flag priorities with **Force now**.
-- **Pick the right agent for each job.** Mix in Antigravity or other Herdr agents as devs, or open **⋯** and
-  click **⇄ Swap** twice to reverse the default roles of Claude Code (lead) and Codex (dev).
-- **Keep parallel edits separate.** The lead briefs each dev in its own Git worktree, reviews each diff
-  and reruns the relevant checks.
-- **Choose how much to automate.** Set when the lead can merge and push, then pick the
-  [decisions](#decisions) it can make on its own.
+[Quick start](#quick-start) · [See how decisions work](#to-decide) · [Update](#update) · [MIT license](LICENSE)
 
-Claudex is free and [open source](LICENSE). Agents use your existing plans. [Quick start](#quick-start)
+![Director Overview in the acme-shop demo with a Claude Code lead, four devs and the Inspector showing changed files and plan usage](docs/screenshots/overview.png)
 
-![The Claude Code lead on the left, four live dev cards in the middle, and changed files and plan usage on the right.](preview.png)
+*In this demo, one request sends three devs to work on sign-in, search and documentation.
+The invoice export is ready for review.*
 
-*In the acme-shop demo, two devs are coding, one needs the lead's help, and the invoice export is in review.*
+## What you get
+
+- **One conversation, parallel work.** Claude Code or Codex acts as tech lead. Mix Claude Code,
+  Codex, Antigravity and other Herdr agents as devs, each in its own Git worktree.
+- **A [Board](#tickets-and-the-board) you can steer.** Set priorities and dependencies, pause a ticket
+  or send a [note](#leave-a-note-for-a-busy-dev) to a running dev. Ask for an [investigation](#investigations)
+  when you want evidence before committing to a change.
+- **Product decisions in context.** Should an empty invoice export still include column headers?
+  Answer on the ticket’s [decision card](#to-decide) or delegate **Product choices** in [Decisions](#decisions).
+  Merge approval is separate.
+- **Review in the same workspace.** Watch a dev’s terminal, inspect changed files and line counts in the
+  Inspector, and open a file in the editor. The lead reviews diffs, reruns checks and can [follow GitHub CI](#follow-github-ci).
+- **Control over merges and pushes.** Go from **Ask** before each merge to [Full auto](#full-auto) for reviewed
+  merges and pushes. With [I’m away](#im-away), choose the tickets, deadline and maximum number of devs.
+- **Continuity across engines.** Switch leads with a [shared handoff](#what-carries-over-when-you-switch-leads)
+  and project memory. Director checks that the lead has read the current playbook and shows
+  [plan usage](#usage-limits) per account.
+
+Director is free and [open source](LICENSE). Agents use your existing plans.
+
+*Formerly Claudex.*
 
 ## Who it's for
 
-Already use Claude Code or Codex? Either can fill both roles. By default, you make the product decisions.
-The lead answers the devs' technical questions.
+You can start with a customer problem, a feature request or a bug. By default, you make the product
+decisions and the lead answers the devs’ technical questions. If you already use Claude Code or Codex,
+either can fill both roles.
 
 ### What you need
 
@@ -34,36 +49,38 @@ The lead answers the devs' technical questions.
 - Git, Bash and Python 3.9 or later (`python3`).
 - [Claude Code](https://claude.com/claude-code) (`claude`) or the [Codex CLI](https://github.com/openai/codex)
   (`codex`), installed and signed in.
-- Optional: Google's Antigravity CLI (`agy`), signed in, to run devs on it (it cannot lead).
-- A Git project to work on. Claudex can run outside Git, but only after you confirm it.
+- Optional: Antigravity CLI (`agy`), signed in, to run devs on it (it cannot lead).
+- A Git project to work on. Director can run outside Git, but only after you confirm it.
 
 ### What it costs
 
 The lead and each dev run separate sessions. Running more sessions in parallel can use up your plan limits
-faster. Hover over an agent badge in the Dev Team header to check [usage](#usage-limits).
+faster. Hover over an agent badge in the Dev team header to check [usage](#usage-limits).
 
 > [!IMPORTANT]
-> **By default, agents run commands without approval prompts or a sandbox.** Use Claudex on projects you trust.
-> Agents can edit files and access the network. Claudex reads local account and session files to show usage.
+> **By default, agents run commands without approval prompts or a sandbox.** Use Director on projects you trust.
+> Agents can edit files and access the network. Director reads local account and session files to show usage.
 > You can switch each role to **Ask first** in [Settings](#settings) before your first request.
 
 ## Quick start
 
 ### 1. Install
 
+Clone the repository into `herdr-director`. The current Git URL still uses the former name.
+
 ```bash
-git clone https://github.com/leo-kling/herdr-claudex.git
-cd herdr-claudex
+git clone https://github.com/leo-kling/herdr-claudex.git herdr-director
+cd herdr-director
 ./install.sh
 ```
 
-The installer checks Herdr, `hc`, Git and Python before it changes anything. It adds the Claudex tab to
-Herdr's **New tab** menu, installs the Claude Code skill and copies the command-line tools to `~/.local/bin`.
+The installer checks Herdr, `hc`, Git and Python before it changes anything. It adds the Director tab to
+Herdr's **New tab** menu, installs the `claudex` skill for Claude Code and copies the command-line tools to `~/.local/bin`.
 Run `./install.sh --help` for the options.
 
 ### 2. Open the tab
 
-In your project's Herdr space, choose **New tab → Claudex**. Keep the tab on screen while it sets up.
+In your project's Herdr space, choose **New tab → Director**. Keep the tab on screen while it sets up.
 
 - Claude Code leads and Codex runs the devs by default. **Only have one?** Open **Settings**, choose it for
   both roles and click **Save**.
@@ -79,17 +96,17 @@ its first message. Both leads must read it in full, run `claudex-dev lead-sync -
 
 ### 3. Ask for something
 
-Type a request in the lead terminal on the left, for example:
+Try a small change in the lead terminal on the left.
 
 > Have a dev add a short overview to README.md. Check it against the code and show me the changes before merging.
 
-The lead opens a ticket, creates a worktree and starts a dev. A **Dev #1** card appears in the middle column.
+The lead opens a ticket, creates a worktree and starts a dev. A **Dev 01** card appears in the middle column.
 Click it to watch the dev work and **← Devs** to return to the list. When the dev finishes, its card shows
-**in review**. Click it to see the branch's changes in the side panel's **Files** tab.
+**in review**. Click it to see the branch's changes in **Inspector → Files**.
 
 ### 4. Approve the merge
 
-The lead reviews the work, reruns the checks and reports back. Ask for changes or give your go:
+The lead reviews the work, reruns the checks and reports back. Ask for changes or approve the merge.
 
 > Merge the README change locally. Don't push.
 
@@ -97,15 +114,18 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 
 [RECIPE.md](RECIPE.md) describes every screen in detail.
 
-### The Claudex tab
+### The Director tab
 
-- **Bar**, across the top: the Claudex logo and version, with a quiet **Check for updates** beside it that
-  becomes **Update to v…** when a new version is out, then the project name and notices, and **Start lead** when the lead is not running.
-  On the right, **Integration** shows the project's current level and highlights **Full auto** when active.
-  Open the menu and hover over a level for its meaning. Click to apply it immediately.
-  Next come **I'm away**, **Board** with the open ticket count, **To decide** when needed, and **Side panel**.
+- **Bar** shows the Director logo, version and project. **Overview** returns to the lead and team.
+  **Board** counts open tickets. **Decisions** opens questions and unreviewed lead choices.
+  Click **Check for updates** (↻ in narrow windows) to check now. It becomes **Update to v…** when a release is available.
+  Use **Side panel** to toggle the Inspector or **Settings** to configure the project.
   Open **⋯** for **Settings**, **⇄ Swap** (click twice within four seconds to exchange roles and restart the lead),
   **Layout** (rebuild the panes) and **Exit**.
+- **Second row** shows the branch, notices, dev count and **Start lead** when needed. Hover over an
+  **Integration** level for details and click to apply it immediately. **Full auto** is highlighted when active.
+  The **Decisions** menu beside it sets what the lead may decide. Use **I'm away** to plan a work session
+  or **New ticket** to open the Board’s ticket form.
 - **Tech lead** keeps the lead’s terminal ready for your first goal. Its header shows the engine, state,
   account, model, effort, permissions, context and usage.
 - **Dev team** lists the allowed engines, with the default outlined and missing ones dimmed. Click an
@@ -116,20 +136,20 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
   Ticket IDs and progress appear when available. Click a live card to show its terminal and **← Devs**
   to return. **Needs lead** means the dev is waiting for an answer. **Waiting external** marks a dependency.
   Click a finished dev’s **In review** card to inspect its branch in Files.
-- **Side panel**, on the right (toggle it with **Side panel**): a **Files** tab with one chip per worktree and
-  the files each branch changed with `+`/`−` counts, and a compact **Tickets** tab. Click a file to open it in
+- **Inspector** on the right has **Files** and **Tickets** tabs. Pick a worktree to see the files
+  it changed with `+`/`−` counts. Compare the whole branch or just **Uncommitted** changes. Click a file to open it in
   the built-in editor (**Ctrl+S** saves, **Ctrl+F** finds, **Ctrl+G** goes to a line). A small **Plan usage**
-  card at the bottom shows each account's 5h, day and weekly usage (hide it with **▾**, bring it back with **Usage**).
+  card at the bottom shows each account's 5h, day and weekly usage (click **Plan usage** to hide or show it).
   In **Files**, click **+** and enter a path to create and open a file in the selected worktree.
   **Files → All** dims files and folders that Git ignores in the selected worktree.
 
-Claudex follows the project the lead works on. When the lead creates a ticket or starts a dev in another
+Director follows the project the lead works on. When the lead creates a ticket or starts a dev in another
 Git repository, the bar, devs, the side panel and Settings switch to that repository.
 
 ### Leave a note for a busy dev
 
 On a dev card, click **+ Note** or the note count. Type an instruction and click **Add note**.
-The dev keeps working and checks its inbox at each milestone. With the Claudex tab open,
+The dev keeps working and checks its inbox at each milestone. With the Director tab open,
 an idle dev gets one reminder for a batch of new notes, even with **Wake on events** off.
 The reminder contains no note text. A stopped dev can pick up notes when it resumes the same task.
 
@@ -146,7 +166,7 @@ and `claudex-dev inbox --mine --done N` after handling each one.
 
 ### Tickets and the Board
 
-The lead opens a ticket for each change. Add your own with **+ New** in the side panel's **Tickets** tab
+The lead opens a ticket for each change. Add your own with **+ New** in **Inspector → Tickets**
 or **+ New ticket** on the Board. Both default to **Dev** and `backlog`. The **+** in **To do** starts a
 ticket in `todo`. Creating a backlog ticket sends no notification to the lead.
 You can choose a different status or assign the ticket to the **Lead** or to **You** before saving.
@@ -156,11 +176,9 @@ and **List** (compact rows under collapsible status headings). Each project reme
 share the filters, **Show done** and the editor. The **Default | Auto** switch in the header
 starts on **Auto**, which fits the columns and the list to the window. Choose **Default** for 300 px columns.
 
-![Claudex Board in Board view: one column per status (backlog, todo, doing, blocked, review) with ticket cards showing the estimate, time spent, progress bar, a NOW tag, a PAUSED tag, dependency chips and comment counts](docs/board.png)
+![Director Board with tickets grouped by status, including work in progress, dependencies and tickets in review](docs/screenshots/board.png)
 
-![Claudex Board in List view: tickets grouped under collapsible status headings with owner, estimate, time spent and progress, and the editor open on the right for a blocked ticket with its title, status, owner and a thread of three comments](docs/list.png)
-
-The statuses are:
+Follow each ticket from the backlog through review.
 
 | Status | Meaning |
 | --- | --- |
@@ -168,7 +186,7 @@ The statuses are:
 | `todo` | Ready to start. |
 | `doing` | A dev or the lead is working on it. |
 | `blocked` | Waiting for you or an external dependency. Needs a comment that says why. |
-| `review` | Work is done and waits for review and your go. |
+| `review` | Ready for review and any required approval. |
 | `done` / `canceled` | Closed. Shown with **Show done**. |
 
 In **Board** or **List**, click **▶** on a backlog ticket to move it to `todo` and notify the lead without opening the editor.
@@ -177,15 +195,17 @@ Expand **History** to read earlier changes. Press **Esc** to close the editor wi
 Cards show the estimate, the time spent in `doing`, the progress the dev reports and the comment count.
 **Filters** narrows the Board by status or owner, or to `NOW`, paused or waiting tickets.
 
-In the editor you can also steer the work:
+![List view with tickets grouped by status and the invoice export open in the ticket editor](docs/screenshots/list.png)
+
+Use the editor to change priorities or stop work.
 
 | Action | What happens |
 | --- | --- |
-| **Pause** / **Resume** | Claudex interrupts the working dev. On resume, the lead continues with the same dev. |
+| **Pause** / **Resume** | Director interrupts the working dev. On resume, the lead continues with the same dev. |
 | **Force now** | Moves the ticket to the front of the queue and resumes it if paused. |
 | Status `done` or `canceled` | Stops the work. The lead asks what to do with unmerged work or keeps it if you delegated that decision. |
 
-Claudex types your ticket actions into the lead terminal once the lead is idle, so keep the tab open.
+Director types your ticket actions into the lead terminal once the lead is idle, so keep the tab open.
 **queued** means the lead has not picked up your action yet. **dev starting** means a dev is being launched for the ticket.
 
 With a dev limit set, the bar and Board show how many slots are in use, for example **3/4 devs**.
@@ -195,23 +215,23 @@ a dev exits. **Force now** gives a ready ticket priority within the limit.
 
 With **Wake on events** on, the lead also checks back when a dev finishes, writes a report, needs an
 answer or disappears, when the last dependency or decision clears, or when a ready ticket sits
-untouched for two minutes. Keep the Claudex tab open. You can switch tabs or hide the window. The Board header shows
-the number of pending events and when Claudex last woke the lead.
+untouched for two minutes. Keep the Director tab open. You can switch tabs or hide the window. The Board header shows
+the number of pending events and when Director last woke the lead.
 
-Claudex waits for the lead to be idle and groups updates into one `Claudex: event` message.
+Director waits for the lead to be idle and groups updates into one `Claudex: event` message.
 These reminders grant no permissions. Your own ticket actions still arrive separately as
-`Claudex: the user` messages when the Claudex tab is visible.
+`Claudex: the user` messages when the Director tab is visible.
 
 #### Follow GitHub CI
 
-Open **⋯ → Settings → Lead**, leave **Wake on events** on and select **Follow GitHub CI**.
+Open **Settings → Tech lead**, leave **Wake on events** on and select **Follow GitHub CI**.
 Click **Save**. This option starts off for each project. It needs GitHub CLI (`gh`) signed in
-to github.com and a GitHub remote. Without a PR, Claudex uses GitHub `origin` or the only
+to github.com and a GitHub remote. Without a PR, Director uses GitHub `origin` or the only
 GitHub repository in the remotes.
 
 The lead records the full commit SHA after a push. To follow an existing push yourself, open
 the ticket on the Board or in **Tickets**, expand **GitHub CI**, paste the full SHA and optionally
-the PR URL, then save. Keep the ticket in **review** and the Claudex tab open. Claudex checks
+the PR URL, then save. Keep the ticket in **review** and the Director tab open. Director checks
 about every two minutes and waits longer after errors. It stops when all checks finish, the
 PR moves to another SHA, the ticket closes or 24 hours pass. Save the new SHA after another push.
 
@@ -228,8 +248,8 @@ Untick any you want to leave alone. Choose **1h**, **4h**, **Tomorrow 09:00** or
 at the project cap in Settings. Without a cap, it follows the number of selected **Dev** tickets
 (minimum 1) until you edit it. The project cap always applies when set.
 
-Click **Start** and keep the Claudex tab open. You can hide it. The bar shows the deadline
-and ticket count. Click it to review the mandate or **Stop** early. Claudex keeps the mandate
+Click **Start** and keep the Director tab open. You can hide it. The bar shows the deadline
+and ticket count. Click it to review the mandate or **Stop** early. Director keeps the mandate
 in Herdr's private data for this project. New tickets stay outside it. Pauses and waits still apply.
 
 The lead follows your current **Integration** setting. **Ask** puts merge requests on the Board.
@@ -241,19 +261,22 @@ The lead follows these rules through its playbook. Away mode keeps the agents' u
 
 At Stop or expiry, current turns can finish and new dispatches go on hold. The lead gets a
 return reminder even if **Wake on events** is off. Check **Return summary** in the bar or the
-card in **Dev Team** for verified results, merges and pushes, failures, open decisions and
+card in **Dev team** for verified results, merges and pushes, failures, open decisions and
 changes flagged during the mandate.
 Click an ID to open it on the Board. If the lead is busy or offline, the card waits for its report.
 Choose **Resume normal dispatch** to lift the hold or **New mandate** to select another set of tickets.
 
 #### To decide
 
-Click **To decide** in the Director bar or on the Board. The first count shows open questions across the project,
-including those on closed tickets. **By lead** counts unreviewed choices separately.
-Choose **Make decision** to review the options and their costs. You can change the recommended
-selection, add a note or choose **Text only** for your own answer. **Send decision** saves your answer
-and tells the lead when idle. Merge and push approvals stay separate.
+Click **Decisions** in the top row or **To decide** on the Board. The first count shows open questions
+across the project, including those on closed tickets. **By lead** counts unreviewed choices separately.
+Each question lists the affected tickets. Choose **Make decision** to review the options and their
+trade-offs. You can change the recommended selection, add a note or choose **Text only** for your own answer.
+**Send decision** saves your answer and tells the lead when idle. Merge and push approvals stay separate.
 
+![The lead asks what an empty invoice export should contain and recommends keeping the column headers](docs/screenshots/decision.png)
+
+Use **Open ticket** to see the first linked ticket in the drawer. **Add text** opens the dialog in **Text only** mode.
 **Later** hides a question until the date you enter (YYYY-MM-DD, local time). **Show all** includes
 deferred questions and past answers. **Drop** removes the question without granting approval.
 Comments and ticket closure leave questions unresolved.
@@ -265,7 +288,7 @@ dropped. Other waits, pauses and manual blocks stay in place.
 
 #### Decisions
 
-Use **Decisions** to choose what the lead handles on its own for this project at any integration level.
+Open **Decisions** beside **Integration** to choose what the lead handles on its own for this project at any integration level.
 Run `claudex-dev decisions` from any project folder to see which of the 13 categories are on.
 
 - **The lead decides alone** covers product choices, merge conflicts, checks that can't run locally,
@@ -299,11 +322,11 @@ always stops integration.
 
 #### Investigations
 
-Choose **Kind → Investigation** in **+ New** on the Board or in **Tickets** for a diagnosis, audit or plan.
+Choose **Kind → Investigation** in **+ New ticket** on the Board or **+ New** in **Tickets** for a diagnosis, audit or plan.
 **Change** is the default. The lead asks for a Markdown report with evidence and recommendations.
 An investigation can finish without any commits.
 
-In review, click **Open report** on the Board card, in the ticket editor or in **Dev Team**.
+In review, click **Open report** on the Board card, in the ticket editor or in **Dev team**.
 The report opens in the built-in editor even after the dev has stopped. Close the ticket if the
 report answers your question. To request code, click **Implement** and **Confirm** or answer the
 lead's question in **To decide** if the ticket is waiting. Approval returns the
@@ -312,43 +335,43 @@ and reuses the idle dev if its worktree is clean and the base unchanged. Otherwi
 from the report. Turn on **Implement investigations** in [Decisions](#decisions) to let the lead
 act on its recommendation within your request.
 
-### Exit Claudex
+### Exit Director
 
 Choose **⋯ → Exit** in the bar. Check the lead and devs still running and the worktrees with
-uncommitted or unmerged changes. Choose **Cancel** to keep working or **Exit Claudex** to stop
-this project's agents and CI polling and close the Claudex tab. Other projects stay open.
+uncommitted or unmerged changes. Choose **Cancel** to keep working or **Exit Director** to stop
+this project's agents and CI polling and close the Director tab. Other projects stay open.
 A warning lists anything that could not be closed.
 
 Worktrees, branches, tickets, decisions, runs, `learned.md` and settings stay in place.
 Active dev tickets normally move to **review** with a **Dev stopped** comment.
 Pending notifications wait for the next lead so requests are not lost.
-Reopen Claudex in the same space and folder. When a session was saved, click **Start lead**
+Reopen Director in the same space and folder. When a session was saved, click **Start lead**
 to resume it with the same engine and account. A failed resume starts a new conversation.
 
 ### Settings
 
-Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Settings apply to the current project.
+Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Settings apply to the current project.
 
-![Settings: on the left the lead block (engine Claude Code, model, effort, permissions, account, and Integration set to Ask, with Merge and Merge + push beside it); on the right the Devs block with Codex, Claude Code and Antigravity allowed, Codex as the default, and Antigravity's detail with its models from agy, effort, permissions, account and Google sign-in](docs/settings.png)
+![Director Settings in light mode with lead and dev engines, permissions and integration controls](docs/screenshots/settings.png)
 
-- **Lead**: Claude Code or Codex, with its account, model, effort and permissions.
-- **Lead → Wake on events** is on by default for each project. Each wake can use your agent plan.
+- Under **Tech lead**, choose Claude Code or Codex and set the account, model, effort and permissions.
+- **Tech lead → Wake on events** is on by default for each project. Each wake can use your agent plan.
   Untick it and click **Save** to suspend automatic reminders without restarting the lead.
-- **Lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
+- **Tech lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
   each merge. **Merge** lets the lead merge locally when checks pass, without pushing. **Merge + push** also
   pushes the branch after merging. [**Full auto**](#full-auto) delegates product choices by default.
   Click **Save** to apply the choice. The **Integration** menu in the bar changes the same setting immediately.
   The lead reads it before each integration without restarting.
-- **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
+- Under **Dev team**, tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
   Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
   account and shows its weekly limit). Other agents Herdr knows have **basic support** (mode and an optional
   command). Gemini CLI is hidden: Antigravity replaces it (add `"engines": {"gemini": {}}` to `config.json` to keep it).
-- **Devs → Max concurrent devs** sets one limit across all agents and worktrees of this project.
+- **Dev team → Max concurrent devs** sets one limit across all agents and worktrees of this project.
   Enter a positive whole number or leave it empty for no limit (default). Each live dev holds a slot
   until it exits, even while idle or paused. Lowering the limit keeps current devs running.
 - **Auto-approve** lets an agent act without asking. **Ask first** keeps the tool's own approval prompts.
   The lead answers the devs' prompts within the scope of their task.
-- **Engine review** is a third choice under **Devs**. Select Claude Code or Codex, choose **Engine review**
+- **Engine review** is a third choice under **Dev team**. Select Claude Code or Codex, choose **Engine review**
   and click **Save**. Claude Code reviews tool requests in auto mode. Codex reviews approval requests
   for the initial conversation in its workspace-write sandbox. Paths outside the project, including
   a report in another folder, may still need approval. The lead handles remaining prompts.
@@ -357,7 +380,7 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
   when the engine and account are unchanged. Devs pick up new settings at their next start.
 - **Changelog** lists the releases and has the same **Update** button as the bar.
 
-After a reboot or a Herdr core restart, reopen the Claudex tab. Claudex reuses the lead and feed panes and
+After a reboot or a Herdr core restart, reopen the Director tab. Director reuses the lead and feed panes and
 tries to resume the lead's last conversation with the same engine and account. If the engine or account changed,
 the session ID is unavailable, or the resume command fails, the lead starts a new conversation in the same pane.
 Outside Git, click **Start anyway** to allow recovery.
@@ -388,10 +411,10 @@ This list replaces the defaults. Use `[]` to omit instructions. See the [limits 
 ### Usage limits
 
 The bars in the lead header and on each dev card show how much of each plan limit is **used**: five
-hours and one week for Claude Code and Codex, the weekly limit (and a daily one when Google reports it) for
+hours and one week for Claude Code and Codex, the weekly limit (and a daily one when available) for
 Antigravity. In narrow panes they shrink to `5h 41%` and `wk 63%`. Hover for exact figures, reset times and a
-verdict on your pace. In the Dev Team header, usage appears only when you hover over an agent badge.
-The **Plan usage** card at the bottom of the side panel lists every account in use.
+verdict on your pace. In the Dev team header, usage appears only when you hover over an agent badge.
+The **Plan usage** card at the bottom of the Inspector lists every account in use.
 
 ## Safety and control
 
@@ -409,28 +432,28 @@ The **Plan usage** card at the bottom of the side panel lists every account in u
   Codex's sandbox checks a symlink's real target and may ask again when a command retries outside the sandbox,
   so a dev that works through symlinked shared folders can get more prompts than you expect.
 - **One account per engine.** **Multiple account devs** is off by default. Running devs on several accounts can breach
-  Anthropic's and OpenAI's terms. Read the warning in **Settings → Devs** before you turn it on.
-- **Privacy.** With **Follow GitHub CI** enabled, Claudex uses `gh` to read check runs for the saved
-  commit and verify the optional PR head on GitHub. Other network calls are update checks against your Claudex
-  clone's Git remote and, for Antigravity, `agy usage` and `agy models`, which ask Google's servers. It reads
+  your providers’ terms. Read the warning in **Settings → Dev team** before you turn it on.
+- **Privacy.** With **Follow GitHub CI** enabled, Director uses `gh` to read check runs for the saved
+  commit and verify the optional PR head on GitHub. Other network calls are update checks against your Director
+  clone's Git remote and, for Antigravity, `agy usage` and `agy models`, which ask the provider’s servers. It reads
   account emails and usage from your local Claude Code and Codex folders and Antigravity's logs, and never reads
   out tokens.
 
 ## Update
 
-Claudex checks for new releases after startup and about once an hour. When **Update to v…** appears in the bar,
-hover over it to see what's new, then click it. Commit or stash any tracked changes in your Claudex clone first.
+Director checks for new releases after startup and about once an hour. When **Update to v…** appears in the bar,
+hover over it to see what's new, then click it. Commit or stash any tracked changes in your Director clone first.
 The button pulls the latest version and reruns the installer with your saved options.
 Then click **Restart lead** in the bar.
 
 **Lead outdated** means the running lead has an older or unknown playbook. **Lead hasn't read
-the playbook** means Claudex has no acknowledgement of the current playbook after the first
-turn ends or runs for two minutes. In either case Claudex sends one reminder when the lead is
+the playbook** means Director has no acknowledgement of the current playbook after the first
+turn ends or runs for two minutes. In either case Director sends one reminder when the lead is
 idle, even with **Wake on events** off. The lead re-reads silently and replies only if the change affects
 pending work. The reminder grants no new permissions. Click the badge
 for **Tell it to re-read** or **Restart lead**. Acknowledging the current playbook clears the badge.
 
-Versions older than 0.1.3 have no Update button. Update them once by hand from your Claudex clone,
+Versions older than 0.1.3 have no Update button. Update them once by hand from your Director clone,
 repeating any `--link` or `--no-bin` option you installed with:
 
 ```bash
@@ -441,19 +464,19 @@ git pull && ./install.sh
 <summary>Install locations, backups and automatic updates</summary>
 
 The installer adds the Herdr extension, the **New tab** entry, editor shortcuts and the lead's instructions.
-It installs the Claude Code skill and copies the command-line tools to `~/.local/bin`.
-Use `--no-bin` to skip those copies. Claudex runs its own copies from the extension folder.
+It installs the `claudex` skill for Claude Code and copies the command-line tools to `~/.local/bin`.
+Use `--no-bin` to skip those copies. Director runs its own copies from the extension folder.
 
 The installer links the skill into extra Claude folders listed in `config.json` under `accounts.claude`.
-When you launch a Claude lead or dev on another account, Claudex also creates or corrects the
+When you launch a Claude lead or dev on another account, Director also creates or corrects the
 `skills/claudex` link there. Existing files and directories stay in place.
 
-Claudex keeps its data in `~/.config/herdr-app/data/claudex/` (Herdr's default). The installer records
+Director keeps its data in `~/.config/herdr-app/data/claudex/` (Herdr's default). The installer records
 its files in `install.json` there and backs up files you edited under `backup/` before replacing them.
 If it reports a conflict with files it didn't install, inspect the paths first. Then run
 `./install.sh --backup` to move those files into the backup folder and continue.
 
-To reinstall automatically whenever a Git pull changes Claudex, run `./install.sh --hooks` in your clone.
+To reinstall automatically whenever a Git pull changes Director, run `./install.sh --hooks` in your clone.
 If the installer or hooks themselves change, the hook shows the diff and you reinstall by hand.
 `./install.sh --no-hooks` turns automatic updates off.
 
@@ -461,7 +484,7 @@ If the installer or hooks themselves change, the hook shows the diff and you rei
 
 ## Uninstall
 
-Run this in your Claudex clone:
+Run this in your Director clone:
 
 ```bash
 ./install.sh --uninstall
@@ -472,8 +495,8 @@ Your settings, tickets, backups and edited files stay.
 
 ## Troubleshooting
 
-**Claudex is missing from New tab.**
-Search for **Claudex** in Herdr's command palette. If you installed Claudex from the Herdr gallery, also run
+**Director is missing from New tab.**
+Search for **Director** in Herdr's command palette. If you installed Director from the Herdr gallery, also run
 `./install.sh` from a clone of this repository. It adds the menu entry, the editor shortcuts and the Claude Code skill.
 
 **The installer says Claude Code or Codex is missing.**
@@ -481,26 +504,26 @@ One tool is enough. Select it for both roles in **Settings** and click **Save**.
 Claude launch may leave a shell prompt in the lead pane: click **Start lead** after saving.
 
 **Engine review is missing or unavailable.**
-Claudex checks the local CLI's help when you open Settings and again before launch. Claude Code must
+Director checks the local CLI's help when you open Settings and again before launch. Claude Code must
 list `auto` under `--permission-mode` and Codex must offer `--approve-for-me`. Check that the configured
 command runs the CLI directly, without a wrapper or custom permission flags. If support disappears,
-Claudex keeps the saved choice and refuses to launch. Update the CLI or choose another mode in Settings.
+Director keeps the saved choice and refuses to launch. Update the CLI or choose another mode in Settings.
 
 **A dev card says Needs lead.**
 The dev is waiting for an answer or an approval. Click its card to see the prompt. The lead answers technical
 questions and brings decisions to you. If a ticket shows **dev stopped**, ask the lead to check the run.
 
 **The lead header shows `limits: n/a`.**
-The Claude lead was started outside Claudex. Restart it from Claudex with **Start lead** or **Save and restart lead**.
+The Claude lead was started outside Director. Restart it from Director with **Start lead** or **Save and restart lead**.
 
 **Panes are missing or sized oddly.**
 Choose **⋯ → Layout** in the bar to recreate missing panes and reset their sizes.
 
 ## Develop and test
 
-Run `./install.sh --link` to run Claudex straight from your checkout. Repeat it after edits to reload the tab.
+Run `./install.sh --link` to run Director straight from your checkout. Repeat it after edits to reload the tab.
 The bar, `claudex-dev lead-sync` and update checks follow the checkout's `VERSION` without a reinstall.
-If Claudex can't read a valid version there, it uses the one recorded at install time.
+If Director can't read a valid version there, it uses the one recorded at install time.
 
 `--link` also installs a Git `commit-msg` hook for all worktrees unless you set `core.hooksPath`. When you
 change `mods/claudex/`, `install.sh` or `skill/`, stage `README.md` too or explain why it needs no update in a
@@ -520,7 +543,7 @@ Without a global pytest, `uv run --no-project --with pytest --with pytest-xdist 
 works too (about 25 s instead of 105 s on 8 cores). Offline without pytest-xdist in uv's cache, drop
 `--with pytest-xdist` and `-n auto`.
 See [RECIPE.md](RECIPE.md) for the tab's layout and behavior and [CONTRACT.md](CONTRACT.md) for the
-command-line tools and file formats.
+command-line tools and file formats. See [the brand guide](docs/BRAND.md) for assets, colors and voice.
 
 ### UI sandbox
 
@@ -547,10 +570,14 @@ Run `scripts/ui-sandbox env` to see the paths and session it uses.
 
 The window must be on screen, so keep your desktop unlocked. Run `scripts/ui-sandbox --help` for every option.
 
-To regenerate `preview.png` and `docs/*.png`, run `CLAUDEX_UI_SANDBOX=/tmp/acme scripts/ui-sandbox start --demo
---up-to-date` and `shot` the tab, then the dialogs `open board --board`, `open board --list --form T-14` and
-`open settings --agent agy`, cropped and scaled to 1600 px wide (`sips -Z 1600`). Check every picture for
-personal data before you commit it.
+To refresh the images in `docs/screenshots/`, set `export CLAUDEX_UI_SANDBOX=/tmp/acme` before
+starting the sandbox with `scripts/ui-sandbox start --demo --up-to-date`. Capture Overview, then
+`scripts/ui-sandbox open board --board` and `scripts/ui-sandbox open board --list --form T-11`.
+Add a sample question to a sandbox ticket, run `scripts/ui-sandbox open board --set '{"boardView":"decisions"}'`
+and click **Make decision**. Switch the sandbox appearance to light for
+`scripts/ui-sandbox open settings --agent codex`. Use `scripts/ui-sandbox shot` with a PNG path for each view.
+Crop to the relevant panel and scale large captures to 1600 px wide (`sips -Z 1600`).
+Check every picture for account details, paths and names before you commit it.
 
 ## Versioning
 
@@ -562,7 +589,7 @@ When the workflow finishes, run `git pull` on `main` to get the release commit.
 For a minor or major release, set `VERSION` to the new version (for example, `0.2.0`) in your commit or
 pull request. The workflow keeps it.
 
-If you installed the old Claudex pre-push hook, check that `.git/hooks/pre-push` still starts with the
+If you installed the old pre-push hook, check that `.git/hooks/pre-push` still starts with the
 `# Installed by scripts/push --install-hook` comment after the shebang. Only then run
 `rm .git/hooks/pre-push` from the main checkout.
 
