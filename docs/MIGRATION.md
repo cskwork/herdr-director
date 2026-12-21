@@ -209,3 +209,59 @@ locked trees, preserved user excludes and no-op retry. Run both complete suites 
 Later commits use `dr-<slug>` with the entire raw slug, Director-only commands and no runtime aliases.
 Preserve the D in the launcher and Director-owned views. The optional personal Herdr layout is a
 separate ticket. The interface names above do not authorize any live migration.
+
+## Runtime contract
+
+These names bind the Python tools and the Herdr UI after cutover. Historical spellings are
+migration inputs only. Keep the existing CLI arguments, JSON shapes, exit codes, event IDs and
+revision checks.
+
+### Paths and state
+
+- Use `director` for the mod, program and tab id, `mod:director` for the keys section and
+  `director.{save,find,goto,find-next,find-prev}` for editor actions. Keep the Inspector title.
+- H is `HERDR_APP_HOME` (default `~/.config/herdr-app`), D is `H/data/director`. Run tools
+  from `H/mods/director/bin/director-*`. Read the playbook and prompts from
+  `H/mods/director/lead/`, with the mirror in `D/lead/`. Use the `director` skill only.
+- P is the canonical main checkout. Resolve worktree registrations before using P as the
+  project key. Use `P/.director/{tickets.json,learned.md,lead-state.md,memory.md,dev-number.lock}`,
+  `P/.director/{runs,worktrees}/<slug>` and the local branch `director/<slug>`.
+- Python and JS share D's `config.json`, `state.json`, `agents.json`, `install.json`,
+  `update.json`, `restart.json`, `leads.json`, `lead-sessions/<encoded-space>.json`,
+  `ticket-queue.json`, `events/<root-hash>.json`, `inboxes/<root-hash>/<slug>.json` and
+  `drafts/`. Keep the SHA-256 of UTF-8 P for root hashes, with no trailing slash added.
+  The UI passes D to private commands and D's queue path to ticket operations. Keep private
+  authority out of the checkout. The status cache root is `${XDG_CACHE_HOME:-~/.cache}/director`.
+- Only the UI writes Herdr localStorage during normal operation. Under D keep `store-*.json`
+  and use `director.panes`, `director.layout` (stamp `director-8`), `director.brief.<root>`,
+  `director.files`, `director.files.view`, `director.files.tab.<space-or-folder>` and
+  `director.tickets.view.<root>`. Shared keys are `director.rev`, `director.settings.rev`
+  and `director.editor.wrap`. Preserve serialized props, revisions and unknown fields.
+
+### Launch and delivery
+
+- A dev slug is 1–29 characters from `[a-z0-9_-]`, without outer hyphens. Accept raw slugs,
+  including `dr-x`. The terminal name is exactly `dr-` plus that slug, so `dr-x` becomes
+  `dr-dr-x`. Read the complete slug from `director.slug`. Never strip a prefix from a slug.
+- Dev labels are `director.role=dev`, `director.engine`, `director.task`, `director.slug`,
+  `director.number`, `director.launch`, `director.instance`, `director.project` and
+  `director.lead` when the parent terminal is known. The project is P. The lead is the
+  parent's hc address. The launch fingerprint covers the effective launch and the instance
+  distinguishes successive devs. Check ownership, address, project and instance before acting.
+  A matching terminal name alone grants no authority.
+- Lead and feed markers use `director-lead-<time>-<random>` and `director-feed-<time>-<random>`
+  in argv and `director.marker`. Keep hc addresses, `herdr.*` labels and engine session IDs
+  intact. Match space, project, shell, engine and account before resuming.
+- Keep `_lead start|resume|observe|notified|end` and `_feed`. Preserve the real read stamp in
+  `resumed_from` until explicit acknowledgement. Read the full book, run
+  `director-dev lead-sync --ack`, then `director-dev context` before dispatch. Send at most
+  one automatic idle reminder per playbook hash and launch. Claude receives the core and
+  full book. Codex receives the core and path. Expand `{{CORE}}`, `{{PROJECT}}` and `{{LEAD_MD}}`.
+- Use only `DIRECTOR_{CLAUDE,CODEX,AGY,BIN,DEBUG,USER_STATUSLINE,NO_AUTO_UPDATE,UI_SANDBOX}`
+  for product overrides. Empty `DIRECTOR_USER_STATUSLINE` suppresses the user's hook. Keep
+  `CLAUDE_CONFIG_DIR`, `CLAUDE_SKILLS`, `CODEX_HOME`, Herdr, hc and XDG variables unchanged.
+- Prefix all generated messages with `Director: `. A wake-up starts with `Director: event`
+  and grants no authorization. Explicit UI actions start with `Director: the user`. An inbox
+  wake-up starts with `Director: run director-dev inbox --mine`. Reminders use the same
+  product prefix. Brief excludes generated messages and lead prompts from user turns.
+  Preserve claims, turn guards, idempotency and pending work across restarts.
