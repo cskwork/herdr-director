@@ -1748,8 +1748,12 @@ def warn_lead(entry: dict) -> None:
     installed = installed_playbook(SETTINGS_DIR, entry.get("installed"))
     status = lead_status("", entry, installed)
     if not status["current"] and installed["playbook"]:
-        versions = f'{version_label(status["version"])} → {version_label(installed["version"])}'
-        message = (f'Claudex: this lead read an older playbook ({versions}). Re-read {installed["path"]} '
+        version = version_label(installed["version"])
+        if installed["version"] and status["version"] == installed["version"]:
+            reason = f"this lead read an older copy of the playbook ({version}, changed since)"
+        else:
+            reason = f'this lead read an older playbook ({version_label(status["version"])} → {version})'
+        message = (f'Claudex: {reason}. Re-read {installed["path"]} '
                    'in full now, then run `claudex-dev lead-sync --ack`.')
         print(" ".join(message.splitlines()), file=sys.stderr)
 

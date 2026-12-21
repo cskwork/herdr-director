@@ -146,6 +146,8 @@ const validKey = (key) => validText(key) && key !== "claudex";
 const engineKey = (key) => (typeof key === "string" && Object.hasOwn(ENGINE_ALIASES, key) ? ENGINE_ALIASES[key] : key);
 const fullEngine = (key) => FULL_ENGINES.includes(key);
 const leadEngine = (key) => LEAD_ENGINES.includes(key);
+const changedPlaybookCopy = s => !s.current && s.version === s.current_version && /^\d+\.\d+\.\d+$/.test(s.version)
+  ? `this lead read an older copy of the playbook (v${s.version}, changed since)` : "";
 // Usage windows each engine reports, in display order: Codex and Antigravity are weekly (Antigravity may add a day).
 const limitLabels = (engine) => engine === "claude" ? ["5h", "week"] : engine === "agy" ? ["day", "week"] : ["week"];
 let programs = new Map(), refreshingAgents, nextAgentCheck = 0;
@@ -1246,7 +1248,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   async loadPrompts() {
     const dir = `${modDir()}/lead`, legacy = `${settingsDir()}/lead`;
     const fallback = "You are the Claudex tech lead of {{PROJECT}}. Delegate implementation to devs with `claudex-dev`, "
-      + "review and integrate. Read {{LEAD_MD}} in full before acting, then run `claudex-dev lead-sync --ack`.";
+      + "review and integrate. Read {{LEAD_MD}} in full before acting, then run `claudex-dev lead-sync --ack`. "
+      + "Run `claudex-dev context` and read the handoff before acting.";
     try {
       const current = await readTextFile(`${dir}/LEAD.md`);
       const book = current ?? await readTextFile(`${legacy}/LEAD.md`);
@@ -2069,7 +2072,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         const needsReminder = s => !s.current || (!s.acked_at && (due || s.notified === s.current_playbook));
         if (needsReminder(state) && hash && idle && idle.target === target && (manual || state.notified !== hash)) {
           const version = /^\d+\.\d+\.\d+$/.test(state.current_version) ? " to v" + state.current_version : "";
-          const message = "Claudex: updated" + version + " since you read the playbook. Re-read "
+          const reason = changedPlaybookCopy(state) || "updated" + version + " since you read the playbook";
+          const message = "Claudex: " + reason + ". Re-read "
             + oneLine(state.path) + " in full now and follow it from here, then run `claudex-dev lead-sync --ack`. No new authorization.";
           if (await this.sendIdleLead(idle, message, true)) {
             this.remindLead = null;
@@ -3441,7 +3445,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const version = v => v ? "v" + v : "unknown";
     const last = state.notified_at ? new Date(state.notified_at).toLocaleString() : "never";
     const reason = state.current ? "No acknowledgement for the installed playbook"
-      : `Lead ${version(state.version)} → installed ${version(state.current_version)}`;
+      : changedPlaybookCopy(state) || `Lead ${version(state.version)} → installed ${version(state.current_version)}`;
     const trigger = this.buttonFrame(t, "claudex-outdated", `${reason}\nLast notified: ${last}`, true, t.ansi3)
       .child(state.current ? "Lead hasn't read the playbook" : "Lead outdated");
     return this.barPopover(t, "claudex-playbook", trigger, (panel, close) => panel

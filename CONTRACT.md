@@ -404,7 +404,8 @@ in the bar. The lead inherits this directory first on `PATH` and the app's non-d
 If the lead's tools lack execute permission, temporary launchers invoke them through their interpreters.
 The mod looks for each lead prompt and `LEAD.md` under `mods/claudex/lead` first and uses the legacy
 `data/claudex/lead` copy when missing. Both engines get the role from `claude-lead-prompt.md` and
-instructions to read the entire playbook and run `claudex-dev lead-sync --ack` before work.
+instructions to read the entire playbook, run `claudex-dev lead-sync --ack`, then run
+`claudex-dev context` and read the handoff before work.
 Claude gets that core followed by the full playbook as one `--append-system-prompt` argument,
 including on resume. This works without the skill or file access by the agent. Codex gets the core
 and playbook path in its first message on fresh starts.
@@ -433,8 +434,10 @@ the data directory and replace the file atomically with mode 0600. A typical ent
   JSON includes `terminal`, `known`, `current`, `playbook`, `version`, `current_playbook`, `current_version`,
   effective `acked_at` and absolute `path`. Exit 0 means current, 1 outdated or unreadable and 2 unknown lead. After reading
   in full, `--ack` records the current hash, version and `acked_at`. An unknown terminal cannot register itself.
-- Both CLIs warn an outdated lead once per invocation on stderr. The optional `installed` cache in each
-  entry lets them check file identities and reuse the hash and display version with one registry read.
+- Both CLIs warn an outdated lead once per invocation on stderr. When the text changes under
+  the same version, the warning and bar show the version once with “changed since”.
+  The optional `installed` cache in each entry lets them check file identities and reuse the hash
+  and display version with one registry read.
   A changed file triggers a fresh lookup. Unregistered terminals receive no warning.
 - **Lead outdated** means the effective hash is unknown or differs from the installed playbook.
   A matching launch stamp alone does not confirm reading. With no acknowledgement, the bar shows

@@ -199,6 +199,8 @@ test("the full Claude playbook survives both Bash launch paths, Codex gets just 
     .replace("{{PROJECT}}", f.folder).replace("{{LEAD_MD}}", f.mod + "/lead/LEAD.md");
   assert.match(core, /Claudex lead.*Do not implement.*claudex-dev.*review.*integrate/s);
   assert.match(core, /LEAD.md.*before your first action.*claudex-dev lead-sync --ack/is);
+  assert.match(core, /lead-sync --ack`\. Before acting, run `claudex-dev context` and read the handoff/);
+  assert.match(core, /previous lead's state, project memory and user instructions from other engines/);
   f.save({ lead: { engine: "claude", account: f.account } });
   assert.ok(await v.loadSettings());
   await v.loadPrompts();

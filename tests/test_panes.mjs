@@ -3110,10 +3110,23 @@ test("playbook badge, one reminder per hash, manual retry, restart and acknowled
   assert.equal(view.outdated, null);
 });
 
+test("the bar and idle reminder explain a changed playbook with the same version", async () => {
+  const { h, term, tick, stamp, render } = await playbookHost();
+  stamp.version = stamp.current_version = "0.1.28";
+  stamp.acked_at = h.now;
+  await tick(16);
+  assert.ok(render().includes("Lead outdated"));
+  const changed = "this lead read an older copy of the playbook (v0.1.28, changed since)";
+  assert.ok(h.tips["claudex-outdated"].startsWith(changed + "\nLast notified: "));
+  assert.deepEqual([...h.keys[0]], ["send", term.address, `Claudex: ${changed}. Re-read ${stamp.path} `
+    + "in full now and follow it from here, then run `claudex-dev lead-sync --ack`. No new authorization."]);
+});
+
 test("a current launch stamp needs an acknowledgement after a real turn, even with cached files", async () => {
   const { h, view, term, tick, stamp, render, open } = await playbookHost();
   const registry = "/app/data/claudex/leads.json", label = "Lead hasn't read the playbook";
   stamp.current = true;
+  stamp.version = stamp.current_version;
   stamp.acked_at = null;
   h.files[registry] = "started";
   await tick(250); // a terminal can already have a nonzero turn counter at launch
@@ -3126,6 +3139,7 @@ test("a current launch stamp needs an acknowledgement after a real turn, even wi
   assert.ok(render().includes(label));
   assert.ok(open().includes("Tell it to re-read") && render().includes("Restart lead"));
   assert.equal(h.keys.length, 1);
+  assert.doesNotMatch(h.keys[0][2], /older copy/);
   assert.match(h.keys[0][2], /Re-read .*LEAD.md in full.*claudex-dev lead-sync --ack.*No new authorization\.$/);
   term.turn++;
   await tick(24);

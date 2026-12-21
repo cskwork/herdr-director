@@ -93,6 +93,20 @@ def test_one_warning_without_changing_normal_output(app, tool, args, code):
     assert run("t1").stderr == shell.stderr
 
 
+def test_same_version_warning_identifies_a_changed_copy(app):
+    cli, mod, path, data = app
+    (data / "install.json").write_text('{"version":"0.1.28"}')
+    mod("start")
+    cli("lead-sync", "--ack")
+    path.write_text("changed without a release")
+    expected = ("Claudex: this lead read an older copy of the playbook (v0.1.28, changed since). "
+                f"Re-read {path} in full now, then run `claudex-dev lead-sync --ack`.\n")
+    assert cli("integration").stderr == expected
+    assert cli("list", tool="ticket").stderr == expected
+    cli("lead-sync", "--ack")
+    assert not cli("integration").stderr
+
+
 def test_unknown_legacy_leads_and_missing_files(app):
     cli, mod, path, data = app
     for terminal in ("", "t9"):

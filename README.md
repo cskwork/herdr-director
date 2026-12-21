@@ -74,7 +74,8 @@ In your project's Herdr space, choose **New tab → Claudex**. Keep the tab on s
 
 Claude Code receives its role and the full lead playbook in its system prompt, even if the
 `claudex` skill is unavailable. Codex receives the same role and a path to the playbook in
-its first message. Both leads must read it in full and run `claudex-dev lead-sync --ack` before work.
+its first message. Both leads must read it in full, run `claudex-dev lead-sync --ack`, then run
+`claudex-dev context` and read the [handoff](#what-carries-over-when-you-switch-leads) before work.
 
 ### 3. Ask for something
 
