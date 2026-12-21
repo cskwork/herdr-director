@@ -2,6 +2,14 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.53] - 2026-12-21
+
+- fix(migration): serialize project first use and preserve existing Director branches (db3d587)
+- Use the lead account for devs on the same engine (b83545b)
+- fix(director): reject delegated lead questions even without --wait (d9f1b5e)
+- feat(director): prevent lead waits for delegated decisions (9750f85)
+- Keep decision forms and actions reachable in small panes (f9a7884)
+
 ## [0.1.52] - 2026-12-21
 
 - feat(director): guide upgrades and finish the sandbox and release cutover (8590215)
