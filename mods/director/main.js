@@ -309,7 +309,7 @@ const IDLE = [
 const FEED_ARGV = ["bash", "-c", IDLE.join("\n")];
 
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
-const tilde = (p) => (p?.startsWith("~/") ? `${home()}${p.slice(1)}` : p);
+const tilde = (p) => (p === "~" || p?.startsWith("~/") ? `${home()}${p.slice(1)}` : p);
 const cut = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + "…" : s || "");
 const oneLine = (s) => String(s).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ");
 const base = (f) => norm(f).split("/").pop() || f;
@@ -354,6 +354,7 @@ function accountDefaults(cx, engine, account) {
       // Antigravity: one account and how it signed in (director-status shows only verified methods).
       entry.auth = validText(result.auth) ? result.auth : "";
       entry.accountLabel = validText(result.account?.label) ? result.account.label : "";
+      entry.accountDir = result.account?.dir;
     } catch { entry.expires = Date.now() + 30000; }
     redraw();
   }, { owner: null });
@@ -1022,8 +1023,21 @@ export default class Director extends View {
     };
     const { data: config } = await read("config.json");
     const { text: stateText, data: stateFile } = await read("state.json");
-    const key = (table) => table && Object.hasOwn(table, root) ? root
-      : Object.keys(table || {}).find((k) => norm(tilde(k)) === root) ?? root;
+    // Match director-dev's real paths for project aliases and folder rules. Resolve only paths, never commands.
+    const aliases = table => table && !Object.hasOwn(table, root) ? Object.keys(table) : [];
+    const rules = Array.isArray(config.rules) ? config.rules : [];
+    const paths = [...new Set([...aliases(stateFile.projects), ...aliases(config.projects),
+      ...rules.map(r => r?.prefix)].filter(validText))];
+    const resolved = new Map();
+    if (paths.length) {
+      const r = await exec("python3", ["-I", "-c", `import json, os, sys
+print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]))`, ...paths]);
+      if (r.code !== 0) throw new Error("Cannot resolve project folders");
+      const dirs = JSON.parse(r.stdout);
+      paths.forEach((p, i) => resolved.set(p, dirs[i]));
+      for (const rule of rules) if (resolved.has(rule?.prefix)) rule.prefix = resolved.get(rule.prefix);
+    }
+    const key = table => aliases(table).find(k => resolved.get(k) === root) ?? root;
     const stateKey = key(stateFile.projects), project = stateFile.projects?.[stateKey];
     const commands = config.projects?.[key(config.projects)];
     if (project !== undefined && !object(project)) throw new Error("Invalid project in state.json");
@@ -1066,6 +1080,7 @@ export default class Director extends View {
       Object.assign(this, snapshot);
       if (this.live) {
         this.live.engines = snapshot.config.engines;
+        this.live.leadAccount = snapshot.leadAccount;
         this.live.reducedMotion = snapshot.config.reduced_motion === true;
       }
       this.settingsError = null;
@@ -1077,16 +1092,16 @@ export default class Director extends View {
       return false;
     } finally { if (request === this.loadingSettings) this.loadingSettings = null; }
   }
-  agentSettings(key, dev, lead, resolved) {
+  agentSettings(key, dev, resolved) {
     const saved = Object.hasOwn(dev.agents || {}, key) ? dev.agents[key] : null;
     const legacy = dev.engine === key ? dev : null;
     const mode = saved?.mode ?? legacy?.mode ?? resolved?.mode ?? dev.mode ?? "yolo";
     // Resolved commands are redacted launch previews, never project overrides.
     if (!fullEngine(key)) return { mode, command: saved?.command ?? "" };
-    const inherit = !legacy && !dev.engines && dev.lead_as_dev && !dev.multi_account?.enabled && key === lead.engine;
     const values = saved ?? { ...resolved, ...legacy };
     return { model: values.model ?? "", effort: values.effort ?? "", mode,
-      account: values.account ?? (!saved && inherit ? lead.account : "") };
+      // Never seed a saved account from a resolved launch preview.
+      account: (saved ?? legacy)?.account ?? "" };
   }
   roles(snapshot = this) {
     const saved = snapshot.stateFile.projects?.[snapshot.stateKey] || {};
@@ -1120,7 +1135,7 @@ export default class Director extends View {
     // A live card may belong to another allowed engine, even when both roles use the same one.
     if (this.part === "head") for (const key of FULL_ENGINES) agents.set(key, null);
     for (const row of this.engines || []) agents.set(row.key, row.settings);
-    dev.agents = Object.fromEntries([...agents].map(([key, resolved]) => [key, this.agentSettings(key, dev, lead, resolved)]));
+    dev.agents = Object.fromEntries([...agents].map(([key, resolved]) => [key, this.agentSettings(key, dev, resolved)]));
     Object.assign(dev, { model: "", effort: "", account: "" }, dev.agents[dev.engine]);
     return { lead, dev };
   }
@@ -1219,34 +1234,29 @@ export default class Director extends View {
     const f = this.project;
     if (commands?.[engine]?.trim()) return commands[engine];
     const rule = (c.rules || [])
-      .map((r) => ({ ...r, prefix: norm(tilde(r.prefix)) }))
-      .filter((r) => r.prefix && r[engine]?.trim() && (f === r.prefix || f.startsWith(`${r.prefix}/`)))
+      .filter((r) => r.prefix && r[engine]?.trim() && (f === r.prefix || f.startsWith(`${norm(r.prefix)}/`)))
       .sort((a, b) => b.prefix.length - a.prefix.length)[0];
     return rule?.[engine] || (c[engine]?.trim() ? c[engine] : engine);
   }
   async prepareLead(snapshot) {
     const { lead } = this.roles(snapshot);
-    // Herdr's exec inherits the GUI environment. Match director-dev's shlex and assignment expansion,
-    // without evaluating the command or reading unrelated environment values into the view.
-    const result = await exec("python3", ["-I", "-c", `import json, os, re, shlex, sys
-engine, fallback, directory, *tools = sys.argv[1:]
-words = shlex.split(os.environ.get("DIRECTOR_" + engine.upper()) or fallback)
-for i, word in enumerate(words):
-    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
-        break
-    name, value = word.split("=", 1)
-    words[i] = name + "=" + os.path.expanduser(os.path.expandvars(value))
-directory = os.path.realpath(os.path.expanduser(directory)) if directory and directory != "default" else ""
+    // Use the bundled dev resolver for both launches. Only the selected command enters the view.
+    const result = await exec("python3", ["-I", "-c", `import json, os, runpy, shlex, sys
+engine, fallback, selected, root, *tools = sys.argv[1:]
 missing = [os.path.basename(t) for t in tools if not os.path.isfile(t) or not os.access(t, os.R_OK)]
-print(json.dumps([words, directory if os.path.isdir(directory) else "", missing, os.environ.get("SHELL") or "bash"]))
-`, lead.engine, this.engineBase(lead.engine, snapshot), lead.account,
+dev = runpy.run_path(tools[0])
+words = dev["_envify"](shlex.split(os.environ.get("DIRECTOR_" + engine.upper()) or fallback))
+directory, absent = dev["lead_account"](engine, selected, words, root)
+print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", absent]))
+`, lead.engine, this.engineBase(lead.engine, snapshot), lead.account, this.project,
       ...[...leadTools, "director-status", "director-accounts", "director-statusline"].map(toolPath)])
       .catch(() => { throw new Error("Cannot run python3 to prepare the lead"); });
     if (result.code !== 0) throw new Error(`Cannot parse the ${lead.engine} command. Check config.json and DIRECTOR_${lead.engine.toUpperCase()}.`);
-    const [words, dir, missing, shell] = JSON.parse(result.stdout);
+    const [words, dir, missing, shell, absent] = JSON.parse(result.stdout);
     snapshot.leadShellName = base(shell || "bash");
     snapshot.toolError = missing.length ? `Missing ${missing.join(", ")} in ${modDir()}/bin` : null;
-    if (lead.account && lead.account !== "default" && !dir) snapshot.notice = `Lead account folder not found: ${lead.account} (the default is used).`;
+    if (absent) snapshot.notice = `Lead account folder not found: ${absent} (the default is used).`;
+    snapshot.leadAccount = { engine: lead.engine, selected: lead.account, dir };
     snapshot.leadDir = dir;
     snapshot.leadLabel = dir ? base(dir).replace(/^\./, "") : "default";
     if (dir && !missing.includes("director-accounts")) {
@@ -1463,13 +1473,22 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       cx.notify();
     });
   }
-  // The Account choices of a role (Settings): its engine's accounts, the default first ("" = the engine's own folder).
+  // Keep following the lead or command ("") distinct from forcing the engine's own folder ("default").
   // A saved folder that is not listed shows as "(missing)" once the list is known (director-dev ignores it for devs).
   accountChoices(role, R) {
     const list = Array.isArray(this.accounts?.[R.engine]) ? this.accounts[R.engine] : null;
     const out = (list || []).map((a) => ({ value: a.default ? "" : a.dir, label: a.default ? `${a.label} (default)` : a.label, tip: a.dir }));
     if (!out.length) out.push({ value: "", label: "Default", tip: `${home()}/.${R.engine}` });
     const cur = R.account || "";
+    const command = this.engines?.find(e => e.key === R.engine)?.command_account;
+    const follow = role === "dev" && R.engine === this.draft.lead.engine;
+    if (follow || (role === "lead" && command)) {
+      const folder = follow ? this.leadAccountDir(this.draft.lead) : command;
+      const label = (list || []).find(a => a.dir === tilde(folder))?.label || (folder ? base(folder) : "default");
+      out[0].value = "default";
+      out.unshift({ value: "", label: follow ? `Same as lead · ${label}` : `From command · ${label}`,
+        tip: folder || out[0].tip });
+    } else if (cur === "default") out[0].value = "default";
     if (cur && !out.some((c) => c.value === cur)) {
       out.push(list?.length
         ? { value: cur, label: `${base(cur)} (missing)`, tip: `${cur}: not found, the default is used` }
@@ -2772,7 +2791,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (this.settingsError || this.restarting || this.loadingSettings) return;
     const original = this.roles();
     cx.spawn(async (cx) => {
-      try { await this.saveRoles({ lead: original.dev, dev: original.lead }, original); }
+      const { lead, dev } = original;
+      const shared = lead.engine === dev.engine && !dev.multi_account?.enabled;
+      try { await this.saveRoles({ lead: shared ? { ...dev, account: lead.account } : dev,
+        dev: shared ? { ...lead, account: dev.account } : lead }, original); }
       catch (e) { this.notice = e.message; cx.notify(); return; }
       this.restartLead(cx, "Roles swapped");
     });
@@ -4296,11 +4318,19 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return rows.map((r) => ({ ...r, count: counts.get(r.key) || 0, members: members.get(r.key) || [],
       installed: programs.get(r.key)?.installed !== false }));
   }
-  // The account a new dev on this engine uses. A disallowed saved account falls back to the default, as in director-dev.
+  leadAccountDir(lead) {
+    const prepared = this.leadAccount ?? live.get(this.spaceId)?.leadAccount;
+    if (this.part !== "settings" && prepared?.engine === lead.engine && prepared.selected === lead.account)
+      return prepared.dir;
+    const selected = validText(lead.account) ? lead.account : this.engines?.find(e => e.key === lead.engine)?.command_account;
+    if (!selected || selected === "default") return "";
+    return selected.startsWith("/") || selected.startsWith("~") ? selected : `${this.project}/${selected}`;
+  }
   teamAccount(key, roles) {
-    if (key === roles.dev.engine) return roles.dev.account ?? "";
+    const { lead, dev } = roles;
     const saved = this.stateFile?.projects?.[this.stateKey]?.dev;
-    const account = roles.dev.agents?.[key]?.account ?? (object(saved?.agents?.[key]) ? saved.agents[key].account : "") ?? "";
+    const account = dev.agents?.[key]?.account ?? (key === dev.engine ? dev.account : saved?.agents?.[key]?.account) ?? "";
+    if (key === lead.engine && (!dev.multi_account?.enabled || !validText(account))) return this.leadAccountDir(lead);
     return this.devAccountBlocked(key, account, roles) ? "" : account;
   }
   // "Model: Default (gpt-x) · Reasoning: high": the settings a new dev on this engine starts with.
@@ -4443,7 +4473,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (progress) row.child(this.devProgress(t, progress, state));
     if (fullEngine(engine)) {
       const agent = roles?.dev.agents?.[engine];
-      const settings = agent && this.devAccountBlocked(engine, agent.account, roles) ? { ...agent, account: "" } : agent;
+      const settings = agent && { ...agent, account: this.teamAccount(engine, roles) };
       this.finishBanner(t, root, row, "dev", this.sessionLabels(cx, engine, st && { ...st, state }, settings), width);
     } else root.child(row);
     return root;
@@ -4479,7 +4509,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const place = this.project && st?.place?.repo !== this.project && live.get(this.spaceId)?.folder
       ? { cwd: this.project } : st?.place;
     if (place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, place).flex_1());
-    if (fullEngine(engine)) st = this.sessionLabels(cx, engine, st, roles?.lead.engine === engine ? roles.lead : null);
+    if (fullEngine(engine)) st = this.sessionLabels(cx, engine, st, roles?.lead.engine === engine
+      ? { ...roles.lead, account: this.leadAccountDir(roles.lead) } : null);
     const header = this.finishBanner(t, root, row, slot, st);
     const data = live.get(this.spaceId), brief = data?.brief;
     if (!brief) return header;
@@ -4555,13 +4586,22 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   devAccountBlocked(engine, account, { lead, dev }) {
-    if (dev.multi_account?.enabled || !account || account === "default") return false;
-    const permitted = engine === dev.engine
-      ? ((!this.draftBase || engine === this.draftBase.dev.engine) && this.stateFile.projects?.[this.stateKey]?.dev?.account)
-      : (engine === lead.engine && lead.account);
-    return account !== permitted;
+    if (dev.multi_account?.enabled) return false;
+    if (engine === lead.engine) return true;
+    if (!account || account === "default") return false;
+    return engine !== dev.engine || (this.draftBase && engine !== this.draftBase.dev.engine)
+      || account !== this.stateFile?.projects?.[this.stateKey]?.dev?.account;
   }
-  accountSelect(t, role, R, engine) {
+  accountSelect(t, role, R, engine, defaults) {
+    const { lead, dev } = this.draft, shared = role === "dev" && engine === lead.engine;
+    if (shared && !dev.multi_account?.enabled) {
+      const folder = defaults.accountDir || this.leadAccountDir(lead);
+      const match = this.accounts?.[engine]?.find(a => !folder || folder === "default" ? a.default : a.dir === tilde(folder));
+      const label = match?.label || defaults.accountLabel || (folder && folder !== "default" ? base(folder) : "default");
+      return div().id("s-dev-account-field").min_w(0).max_w(360).truncate()
+        .tooltip(`Same as lead · ${match?.dir || folder || "default account"}. Turn on Allow multiple account devs to change it.`)
+        .child(`Same as lead · ${label}`);
+    }
     const choices = this.accountChoices(role, { engine, account: R.account }), menu = this.accountMenus[role];
     const blocked = a => role === "dev" && this.devAccountBlocked(engine, a.value, this.draft);
     const tip = "Turn on Allow multiple account devs in Settings > Devs to choose another account.";
@@ -4844,7 +4884,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     };
     const fullSettings = (panel, role, R, engine) => {
       const terms = this.termsFor(engine), efforts = this.efforts(engine);
-      const account = role === "dev" && this.devAccountBlocked(engine, R.account, D) ? "" : R.account;
+      const account = role === "dev" ? this.teamAccount(engine, D) : this.leadAccountDir(R);
       const defaults = accountDefaults(cx, engine, account), agy = engine === "agy";
       const models = this.models(engine, cx, R.model);
       panel
@@ -4861,7 +4901,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           e || defaultChoice(defaults.effort), R.effort === e, () => { R.effort = e; }))))
         .child(modeLine(role, R, engine, terms.mode));
       // Antigravity signs in through the OS keyring, not a config folder: one account, nothing to choose.
-      if (!agy) return panel.child(line("Account", [this.accountSelect(t, role, R, engine)]));
+      if (!agy) return panel.child(line("Account", [this.accountSelect(t, role, R, engine, defaults)]));
       return panel
         .child(line("Account", [h_flex().h(24).min_w(0).items_center().gap(6)
           .tooltip("Antigravity keeps its sign-in in the system keychain: devs use the account agy is signed in with.")

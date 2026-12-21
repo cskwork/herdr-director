@@ -820,7 +820,12 @@ def test_profile_claude_uses_a_snapshot_of_that_account_only(env):
         "rate_limits": {"five_hour": {"used_percentage": 12, "resets_at": int(time.time() + 600)}}}))
     (snap_dir / "t2.json").write_text(json.dumps({"transcript_path": str(env["home"] / ".claude/projects/b.jsonl"),
         "rate_limits": {"five_hour": {"used_percentage": 99}}}))
-    out = cs.profile_of("claude", str(personal), None)
+    (env["home"] / "alias").symlink_to(personal)
+    out = cs.profile_of("claude", "~/alias", None)
+    for account in ("default", "~/gone"):
+        profile = cs.profile_of("claude", account, None)
+        assert profile["account"]["default"] and profile["limits"][0]["percent"] == 99
+        assert cs.defaults_of("claude", account)["account"] == profile["account"]
     assert out["account"]["dir"] == str(personal) and [l["percent"] for l in out["limits"]] == [12.0]
     assert cs.profile_of("nope", "", None) == {"engine": None, "account": None, "limits": None}
 

@@ -1,10 +1,12 @@
 // node --test tests/lead_launch.test.mjs. Only fake engines, tools and hc in temporary projects.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 
+const devTool = fileURLToPath(new URL("../mods/director/bin/director-dev", import.meta.url));
 const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
   .replace(/^import {.*$/gm, "").replace("export default class", "class") + "\nreturn { Director, live };";
 
@@ -56,7 +58,14 @@ sys.exit(int("resume" in sys.argv or "--resume" in sys.argv))
 `, { mode: 0o700 });
   }
   writeFileSync(mod + "/lead/LEAD.md", "playbook");
-  for (const name of ["dev", "ticket", "statusline", "restart-lead"])
+  // Use the real account resolver during preparation, with a stub CLI in the fake terminal.
+  writeFileSync(bin + "/director-dev", `import runpy
+if __name__ == "__main__":
+    print("dev")
+else:
+    globals().update(runpy.run_path(${JSON.stringify(devTool)}))
+`);
+  for (const name of ["ticket", "statusline", "restart-lead"])
     writeFileSync(bin + "/director-" + name, 'print("' + name + '")');
   writeFileSync(bin + "/director-accounts", `import json
 print(json.dumps({"codex": [{"dir": ${JSON.stringify(account)}, "label": "work"}]}))
@@ -127,6 +136,46 @@ print(json.dumps({"args":sys.argv[1:], "t":{"engine":"codex","session_id":"test-
   const records = () => read(log)?.trim().split("\n").map((line) => JSON.parse(line)) || [];
   return { root, folder, mod, app, data, config, state, account, env, pane, term, pub, sent, view, cx, ok, save, records, restart, probe };
 }
+
+for (const engine of ["claude", "codex"]) test(`${engine} lead and dev dry run use one folder in a linked worktree`, async t => {
+  const f = fixture(t), view = f.view(), home = f.env.HOME;
+  const variable = engine === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+  symlinkSync(f.account, home + "/alias");
+  const lead = { engine }, dev = { engine, agents: { [engine]: { account: home } } };
+  const config = { [engine]: engine };
+  const check = async expected => {
+    f.save({ lead, dev });
+    writeFileSync(f.config, JSON.stringify(config));
+    assert.ok(await view.loadSettings(), view.settingsError);
+    assert.equal(view.teamAccount(engine, view.roles()), expected);
+    const assignment = view.leadBase.prefix.find(word => word.startsWith(variable + "="));
+    assert.equal(assignment, expected ? variable + "=" + expected : undefined);
+  };
+  await check("");
+  config[engine] = `${variable}=~/alias ${engine}`;
+  await check(f.account);
+  config.rules = [{ prefix: "~", [engine]: `env -u ${variable} ${variable}="$HOME/.work dir" ${engine}` }];
+  config[engine] = engine;
+  await check(f.account);
+  symlinkSync(f.root, home + "/project");
+  config.projects = { "~/project": { [engine]: `${variable}=~/alias env --unset=${variable} ${engine}` } };
+  await check("");
+  config.projects["~/project"][engine] = `env ${variable}=~/alias ${engine}`;
+  await check(f.account);
+  f.ok(...view.leadArgv());
+  const actual = f.records().at(-1).env[variable];
+  assert.equal(actual, f.account);
+  const dry = (...args) => f.ok("env", "HERDR_APP_HOME=" + f.app, "python3", devTool,
+    "start", "probe", "--cwd", f.folder, "--dry-run", ...args);
+  const preview = dry();
+  assert.ok(preview.includes(variable + "=<redacted>"));
+  // The preview includes a hash of the unredacted launch. Only the real lead folder is permitted.
+  assert.equal(dry("--account", actual), preview);
+  assert.throws(() => dry("--account", home), /differs from the lead account/);
+  lead.account = "~/gone";
+  await check("");
+  assert.match(view.notice, /Lead account folder not found/);
+});
 
 test("Start lead before the reboot timer resumes once and falls back when Codex exits with an error", async (t) => {
   const f = fixture(t), original = f.view();

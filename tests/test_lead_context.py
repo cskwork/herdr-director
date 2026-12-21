@@ -100,6 +100,8 @@ def test_account_env_and_registered_engine(project):
     assert "custom Claude" in p.cli("context")
     p.env["HC_TERMINAL_ID"] = "t1"
     put(p.data / "leads.json", '{"t1":{"engine":"claude"}}')
+    assert "custom Codex" not in p.cli("context")  # the configured lead unsets inherited values
+    put(p.data / "config.json", '{"roles":{"lead":"codex"},"codex":"env CODEX_HOME=~/CODEX_HOME codex"}')
     assert "custom Codex" in p.cli("context")
     assert "custom Claude" in p.cli("context", "--engine", "codex")
     p.cli("state", "--file", put(p.home / "file", "Ready"))

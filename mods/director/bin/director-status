@@ -1635,14 +1635,23 @@ def _defaults(engine: str, directory: Path, *, env_model: str | None = None, pro
     }
 
 
+def _profile_directory(engine: str, account: str | None) -> Path:
+    default = Path.home() / f".{engine}"
+    directory = Path(os.path.expanduser(account)) if account and account != "default" else default
+    return (directory if directory.is_dir() else default).resolve()
+
+
 def defaults_of(engine: str, account: str | None) -> dict:
     if engine == "agy":  # one account: --account is ignored
         auth = agy_auth()
         return {"engine": engine, "account": agy_account(), **agy_defaults(), "auth": auth["label"],
                 "auth_method": auth["method"]}
     if account is None:
-        account = os.environ.get("CLAUDE_CONFIG_DIR" if engine == "claude" else "CODEX_HOME")
-    directory = Path(os.path.expanduser(account)) if account and account != "default" else Path.home() / f".{engine}"
+        # Without a launch selection, report the caller's own directory even if it is missing.
+        inherited = os.environ.get("CLAUDE_CONFIG_DIR" if engine == "claude" else "CODEX_HOME")
+        directory = Path(os.path.expanduser(inherited)) if inherited else Path.home() / f".{engine}"
+    else:
+        directory = _profile_directory(engine, account)
     defaults = _defaults(engine, directory, env_model=os.environ.get("ANTHROPIC_MODEL"))
     return {"engine": engine, "account": account_of(engine, directory, None), **defaults}
 
@@ -1754,14 +1763,14 @@ def profile_of(engine: str, account: str, cache: Cache | None) -> dict:
         if engine in basic_names():
             return {"engine": engine, "engine_name": basic_names()[engine], "account": None, "limits": None}
         return {"engine": None, "account": None, "limits": None}
-    directory = Path(os.path.expanduser(account)) if account else Path.home() / (".claude" if engine == "claude" else ".codex")
+    directory = _profile_directory(engine, account)
     limits = _newest_claude_limits(directory) if engine == "claude" else _newest_codex_limits(directory, cache)
     return {"engine": engine, "account": account_of(engine, directory, cache),
             "limits": _fresh(limits, _now()) if limits else None}
 
 
 def main(argv: list[str]) -> int:
-    usage = ("usage: director-status TERMINAL... | --profile ENGINE [--account DIR]\n"
+    usage = ("usage: director-status TERMINAL... | --profile ENGINE [--account DIR|default]\n"
              "       director-status defaults --engine claude|codex|agy [--account DIR|default] [--json]\n"
              "       director-status models --engine agy [--refresh] [--json]")
     if argv in (["-h"], ["--help"]):

@@ -2130,6 +2130,27 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   await h.drain();
 });
 
+test("a shared engine follows the command and lead edits without saving the resolved folder", async () => {
+  const h = host();
+  h.engines = [{ key: "claude", name: "Claude", support: "full", installed: true, allowed: true, default: true,
+    command_account: "/command", settings: { account: "/command" } }];
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: { engine: "claude" } } } });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.accounts = { claude: [{ dir: "/default", default: true, label: "Main" },
+    { dir: "/command", label: "Work" }, { dir: "/other", label: "Other" }] };
+  popup.renderSettings(ui);
+  assert.ok(h.labels.includes("Same as lead · Work"));
+  assert.equal(h.clicks["s-dev-account-trigger"], undefined);
+  assert.equal(popup.teamAccount("claude", popup.draft), "/command");
+  popup.draft.lead.account = "/other";
+  popup.renderSettings(ui);
+  assert.ok(h.labels.includes("Same as lead · Other"));
+  assert.equal(popup.teamAccount("claude", popup.draft), "/other");
+  await popup.saveRoles(popup.draft);
+  assert.equal(JSON.parse(h.files[state]).projects[space.folder].dev.agents.claude.account, "");
+});
+
 test("Settings resolves defaults asynchronously per engine and effective account, without changing selections", async () => {
   const h = host(), calls = [];
   h.files[state] = JSON.stringify({ projects: { "/project": {
@@ -2151,9 +2172,10 @@ test("Settings resolves defaults asynchronously per engine and effective account
   assert.ok(h.labels.includes("Default") && !h.labels.includes("default"));
   render();
   await h.drain();
-  assert.deepEqual(calls.sort(), ["/lead", "default"].map(dir =>
-    ["/app/mods/director/bin/director-status", "defaults", "--engine", "codex", "--account", dir, "--json"]));
-  assert.deepEqual(render(), ["Default (GPT Lead)", "Default (high)", "Default (GPT Main)", "Default (medium)"]);
+  assert.ok(h.labels.includes("Same as lead · lead"));
+  assert.deepEqual(calls, [
+    ["/app/mods/director/bin/director-status", "defaults", "--engine", "codex", "--account", "/lead", "--json"]]);
+  assert.deepEqual(render(), ["Default (GPT Lead)", "Default (high)", "Default (GPT Lead)", "Default (high)"]);
   click("s-dev-multi");
   render();
   h.controls["s-dev-multi-ack"].on_change(true, h.cx);
@@ -2169,7 +2191,7 @@ test("Settings resolves defaults asynchronously per engine and effective account
   click("s-lead-e-claude");
   assert.ok(render().includes("Default (Opus 5.5)"));
   await h.drain();
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 3);
   assert.equal(popup.draft.dev.agents.codex.model, "");
   assert.equal(popup.draft.lead.effort, "");
   assert.doesNotMatch(JSON.stringify(h.published), /GPT|Opus|\/extra/);
@@ -2319,18 +2341,10 @@ test("full agents retain separate choices and enforce the account gate in both t
   click("s-dev-m-sonnet");
   click("s-dev-f-max");
   click("s-dev-o-safe");
-  click("s-dev-account-trigger");
-  render();
-  h.controls["s-dev-account-list"].on_key_down({ key: "up" }, h.cx);
-  assert.equal(popup.accountMenus.dev.index, 1, "skip the forbidden account when wrapping");
-  popup.accountMenus.dev.index = 2;
-  render();
-  assert.ok(h.controls["s-dev-account-2"].disabled);
-  assert.match(h.tips["s-dev-account-2"], /Allow multiple account devs/);
-  h.controls["s-dev-account"].on_confirm({}, h.cx);
+  assert.ok(h.labels.includes("Same as lead · lead"));
+  assert.match(h.tips["s-dev-account-field"], /Allow multiple account devs/);
   assert.equal(popup.draft.dev.agents.claude.account, "");
-  click("s-dev-account-1");
-  assert.equal(popup.draft.dev.agents.claude.account, "/lead");
+  assert.equal(popup.teamAccount("claude", popup.draft), "/lead");
   assert.equal(h.controls["s-dev-multi-allow"], undefined);
   click("s-dev-multi");
   render();
@@ -2341,7 +2355,12 @@ test("full agents retain separate choices and enforce the account gate in both t
   render();
   click("s-dev-account-trigger");
   render();
-  click("s-dev-account-2");
+  click("s-dev-account-1");
+  assert.equal(popup.draft.dev.agents.claude.account, "default");
+  assert.equal(popup.teamAccount("claude", popup.draft), "default");
+  click("s-dev-account-trigger");
+  render();
+  click("s-dev-account-3");
   click("s-dev-agent-codex");
   render();
   click("s-save");
@@ -2879,6 +2898,21 @@ test("an explicit allow list wins over multi-account, conflicts are rejected and
   assert.equal(project.dev.engine, "claude");
   assert.deepEqual(project.dev.engines, ["pi"]);
   assert.equal(project.lead.engines, undefined);
+});
+
+test("Swap on a shared engine cannot promote a stale dev account or erase it", async () => {
+  const h = host(), lead = { engine: "codex", account: "/lead" };
+  const dev = { engine: "codex", agents: { codex: { account: "/stale", model: "custom" } } };
+  h.files[state] = JSON.stringify({ projects: { "/project": { lead, dev } } });
+  const { view } = await h.main();
+  view.restartLead = () => {};
+  view.swapRoles(h.cx);
+  view.swapRoles(h.cx);
+  await h.drain();
+  const project = JSON.parse(h.files[state]).projects[space.folder];
+  assert.equal(project.lead.model, "custom");
+  assert.equal(project.lead.account, "/lead");
+  assert.equal(project.dev.agents.codex.account, "/stale");
 });
 
 test("Swap uses the active agent's settings and keeps the remaining agents and extensions", async () => {

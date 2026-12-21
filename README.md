@@ -445,8 +445,12 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
   the tool's own prompts. With **Ask first**, each prompt a dev raises goes to the lead, which answers it.
   Codex's sandbox checks a symlink's real target and may ask again when a command retries outside the sandbox,
   so a dev that works through symlinked shared folders can get more prompts than you expect.
-- **One account per engine.** **Multiple account devs** is off by default. Running devs on several accounts can breach
-  your providers’ terms. Read the warning in **Settings → Dev team** before you turn it on.
+- **One account per engine.** Devs on the lead’s engine follow the lead’s account, including a folder set by
+  the launch command. **Settings → Devs** shows **Same as lead**. Changing the lead’s account applies to the
+  next dev launch. If the lead folder is missing, Director warns and uses the engine default for both roles.
+  **Multiple account devs** is off by default. If enabled, a saved or explicit dev account
+  takes precedence. An empty choice still follows the lead. Running devs on several accounts can breach
+  your providers’ terms. Read the warning before you turn it on.
 - **Privacy.** With **Follow GitHub CI** enabled, Director uses `gh` to read check runs for the saved
   commit and verify the optional PR head on GitHub. Other network calls are update checks against your Director
   clone's Git remote and, for Antigravity, `agy usage` and `agy models`, which ask the provider’s servers. It reads

@@ -359,7 +359,10 @@ of allowed agents and copies the original default's settings to its entry in `de
 - **Full support** includes Model, Effort/Reasoning, Permissions/Approvals and Account. Account selectors
   are at most 360px wide. Model and effort choices show the selected account's defaults, for example
   **Default (Opus 5.5)** and **Default (high)**. They read **Default** while loading or when unknown.
-  When a saved account is restricted, a note names it and explains the fallback.
+  On the lead’s engine, Account reads **Same as lead · <label>** and is read-only while multiple accounts
+  are off. The label, model and effort defaults, Dev Team tooltip and Plan usage follow the lead’s effective
+  folder. With multiple accounts on, **Same as lead** and the engine default are separate choices.
+  On other engines, a note names a restricted saved account and explains the fallback.
   Expand **Multiple account devs** below Account to read the warning. Tick **I have read and understood**
   before enabling the switch.
 - **Antigravity** (`agy`, devs only) is a full agent too. Its Model choices are the labels of `agy models`

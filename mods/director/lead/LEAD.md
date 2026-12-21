@@ -364,7 +364,7 @@ any engine marked installed and allowed by `director-dev engines`. Prefer the en
 rules, hooks and tools. Choose another for a second opinion or when it has more usage left.
 
 Each engine has its own settings. In yolo mode, basic engines get their known auto-approval flags.
-On full engines, pass `--account` only when multiple account devs are enabled and the task needs that account's setup.
+Devs on your engine follow your account by default, so pass `--account` only on a full engine when multiple account devs are enabled and the task needs that account's setup.
 
 **Dispatch all ready tasks in one go**, each in the background, within the usage cap (§2). Never wait for
 one dev before starting an independent task. While devs work, prepare the next briefs, read reports as

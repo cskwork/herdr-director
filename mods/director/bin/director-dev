@@ -60,13 +60,12 @@ $HERDR_APP_HOME/data/director/ (default ~/.config/herdr-app/data/director/):
     model   --model  > agent.model  > the engine's default
     effort  --effort > agent.effort > the engine's default
     mode    --mode   > agent.mode > dev.mode > yolo
-    account --account > agent.account > default ("default" = the engine's own folder).
-            Without an agent object, use legacy dev model, effort and account for the default engine,
-            or the lead account for a distinct lead engine allowed through lead_as_dev.
-            An agent may select the engine default or the permitted role account. A missing folder or
-            disallowed saved account falls back to default with a warning. A different --account is refused.
-            With dev.multi_account enabled and ack_at set, any account is allowed on permitted
-            full engines. Without dev.engines this also permits Claude and Codex.
+    account On the lead engine, use the lead's account (Settings, then the command, then the engine
+            default). A different --account is refused unless dev.multi_account is enabled with ack_at.
+            Then --account > agent.account > lead account. "default" means the engine's own folder.
+            Other engines use the engine default or permitted dev account. Without an agent object,
+            use legacy dev model, effort and account on the default engine. Missing folders warn and
+            fall back to default. Without dev.engines multiple accounts also permit Claude and Codex.
             agy (Antigravity) has one account: its sign-in lives in the OS keyring, not a folder. A saved
             account is ignored and --account other than default exits 2.
     base    $DIRECTOR_CODEX / $DIRECTOR_CLAUDE / $DIRECTOR_AGY > agent.command (basic only)
@@ -206,7 +205,7 @@ def _load_json(path: Path) -> dict | None:
 
 
 def _read_json(path: Path) -> dict:
-    """Missing or unreadable settings never stop a dispatch."""
+    """Read optional data with an empty fallback."""
     return _load_json(path) or {}
 
 
@@ -387,7 +386,7 @@ def _multi_account_enabled(multi: object) -> bool:
     return isinstance(ack, str) and bool(ack.strip())
 
 
-def _resolve_account(engine: str, saved: str, account: str | None, multi: bool) -> str:
+def _resolve_account(engine: str, saved: str, account: str | None, multi: bool, *, lead: bool = False) -> str:
     """Check an explicit --account before a missing folder can fall back to the default."""
     saved = _norm(saved) if saved != "default" else ""
     if account is None:
@@ -397,7 +396,8 @@ def _resolve_account(engine: str, saved: str, account: str | None, multi: bool) 
         return requested
     default = _norm(f"~/.{engine}")
     if (requested or default) != (saved or default):
-        raise AccountMismatch(f"director-dev: --account {account} differs from the dev account in Settings. "
+        source = "lead account" if lead else "dev account in Settings"
+        raise AccountMismatch(f"director-dev: --account {account} differs from the {source}. "
                               "Multiple account devs are off (Settings > Devs).")
     return saved
 
@@ -495,9 +495,11 @@ class DevSettings:
 
     def __init__(self, root: str):
         self.root = root
-        self.cfg = _read_json(CONFIG)
+        cfg, state = _load_json(CONFIG), _load_json(STATE)
+        self.accounts_known = cfg is not None and state is not None
+        self.cfg = cfg or {}
         self.engines = engine_catalog(self.cfg)
-        project = _for_root(_read_json(STATE).get("projects"), root)
+        project = _for_root((state or {}).get("projects"), root)
         self.dev = _canon_dev(project["dev"]) if isinstance(project.get("dev"), dict) else {}
         self.lead = project["lead"] if isinstance(project.get("lead"), dict) else {}
         roles = self.cfg.get("roles") if isinstance(self.cfg.get("roles"), dict) else {}
@@ -588,14 +590,18 @@ class DevSettings:
                 raise AccountMismatch(f"director-dev: {key} has one signed-in account: --account is not supported")
             return spec
 
-        # The role still limits which accounts may be saved, even when its defaults no longer apply.
-        lead = key != self.default and key == self.lead_engine
-        permitted = _text((self.lead if lead else legacy).get("account"))
         saved = _text(defaults.get("account"))
-        if agent is None:
-            if lead and not self.multi and "engines" not in dev and dev.get("lead_as_dev") is not False:
-                saved = permitted
-        elif not self.multi and saved and saved != "default":
+        shared = key == self.lead_engine
+        if shared and not self.accounts_known:
+            raise AccountMismatch("director-dev: cannot verify the lead account. Check config.json and state.json.")
+        if shared and account == "":
+            account = None
+        if shared and (not self.multi or (not saved and account is None)):
+            saved, missing = lead_account(key, _text(self.lead.get("account")), base, self.root)
+            if missing and not listing:
+                log.warning("Lead account folder not found: %s. Using the default account.", missing)
+        elif agent is not None and not self.multi and saved and saved != "default":
+            permitted = _text(legacy.get("account"))
             try:
                 saved = _resolve_account(key, permitted, saved, False)
             except AccountMismatch:
@@ -603,7 +609,7 @@ class DevSettings:
                     log.warning("Ignoring dev.agents.%s.account: multiple account devs are off (Settings > Devs). "
                                 "Using the default account.", key)
                 saved = ""
-        spec.account = _resolve_account(key, saved, account, self.multi)
+        spec.account = _resolve_account(key, saved, account, self.multi, lead=shared)
         if spec.account and not os.path.isdir(spec.account):
             if not listing:
                 log.warning("account %s is not a folder: the default account is used", spec.account)
@@ -692,15 +698,21 @@ def _launches_full_engine(argv: list[str]) -> bool:
     return _engine_offset(argv, (*FULL_ENGINES, *AGY_PROGRAMS), ("@anthropic-ai/claude-code", "@openai/codex")) > 0
 
 
-def with_account(argv: list[str], engine: str, account: str) -> list[str]:
-    """argv run with the account's variable (CLAUDE_CONFIG_DIR / CODEX_HOME), winning over the base's own setting.
+def lead_account(engine: str, selected: str, argv: list[str], root: str) -> tuple[str, str]:
+    """Used by main.js and dev dispatch. Return the effective folder and any missing selection."""
+    if not _text(selected):
+        selected = _account_prefix(argv, ACCOUNT_ENV[engine])[-1]
+    if not selected or selected == "default":
+        return "", ""
+    path = _norm(os.path.join(root, os.path.expanduser(selected)))
+    if not os.path.isdir(path):
+        return "", selected
+    return ("" if path == _norm(f"~/.{engine}") else path), ""
 
-    The leading `env` options and assignments (or bare VAR=value words) are kept in order, minus those about our
-    variable. For the default, unset it before assignments. Otherwise set it just before the command.
-    """
-    var = ACCOUNT_ENV.get(engine)
-    if not var:
-        return argv
+
+def _account_prefix(argv: list[str], var: str) -> tuple[str, list[str], list[str], list[str], str]:
+    """Split env options, other assignments, command and the last account setting, as in main.js."""
+    selected = ""
     env = bool(argv) and Path(argv[0]).name == "env"
     head = argv[0] if env else "env"
     opts: list[str] = []
@@ -709,12 +721,16 @@ def with_account(argv: list[str], engine: str, account: str) -> list[str]:
     while i < len(argv):
         tok = argv[i]
         if env and tok in ("-u", "--unset"):
-            if i + 1 < len(argv) and argv[i + 1] != var:
-                opts += [tok, argv[i + 1]]
+            if i + 1 < len(argv) and argv[i + 1] == var:
+                selected = ""
+            else:
+                opts += argv[i:i + 2]
             i += 2
         elif env and (tok.startswith("--unset=") or (tok.startswith("-u") and not tok.startswith("--"))):
             unset = tok[len("--unset="):] if tok.startswith("--unset=") else tok[2:]
-            if unset != var:
+            if unset == var:
+                selected = ""
+            else:
                 opts.append(tok)
             i += 1
         elif env and tok in ("-C", "--chdir", "-S", "--split-string", "-P"):
@@ -724,19 +740,35 @@ def with_account(argv: list[str], engine: str, account: str) -> list[str]:
             env = False
             i += 1
         elif env and tok.startswith("-"):
+            if tok in ("-i", "--ignore-environment", "-"):
+                selected = ""
             opts.append(tok)
             i += 1
         elif ASSIGN.match(tok):
-            if tok.split("=", 1)[0] != var:
+            if tok.startswith(var + "="):
+                selected = os.path.expandvars(tok.partition("=")[2])
+            else:
                 sets.append(tok)
+            i += 1
+        elif Path(tok).name == "env":
+            head, env = tok, True
             i += 1
         else:
             break
+    return head, opts, sets, argv[i:], selected
+
+
+def with_account(argv: list[str], engine: str, account: str) -> list[str]:
+    """Apply the account after stripping config assignments and unsets from the base command."""
+    var = ACCOUNT_ENV.get(engine)
+    if not var:
+        return argv
+    head, opts, sets, command, _ = _account_prefix(argv, var)
     if account:
         sets.append(f"{var}={account}")
     else:
         opts.extend(["-u", var])
-    return [head, *opts, *sets, *argv[i:]]
+    return [head, *opts, *sets, *command]
 
 
 def _drop_option(argv: list[str], names: tuple[str, ...], value: str | None = None) -> list[str]:
@@ -1445,6 +1477,11 @@ def list_engines(root: str, cwd: str = "") -> list[dict]:
         if key in AUTO_FLAGS:
             error = auto_error(spec, cwd or root)
             review = {"auto_flags": [] if error else AUTO_FLAGS[key], "auto_error": error}
+        if key in ACCOUNT_ENV:
+            # Settings also previews a draft lead change before it is saved.
+            command_account, _ = lead_account(key, "", spec.base, root)
+            if command_account:
+                review["command_account"] = command_account
         rows.append({"key": key, "name": entry.name, "installed": spec.installed,
                      "allowed": key in settings.allowed, "default": key == settings.default,
                      "support": "full" if key in FULL_ENGINES else "basic", "command": command,
@@ -1580,8 +1617,10 @@ def context_account(settings: DevSettings, key: str) -> Path:
     agents = settings.dev.get("agents")
     saved = agents.get(key) if isinstance(agents, dict) else None
     if settings.lead_engine == key:
-        saved = settings.lead
-    elif not isinstance(saved, dict) and settings.default == key:
+        base = base_command(key, settings.root, settings.cfg)
+        directory, _ = lead_account(key, _text(settings.lead.get("account")), base, settings.root)
+        return Path(directory) if directory else Path.home() / ("." + key)
+    if not isinstance(saved, dict) and settings.default == key:
         saved = settings.dev
     account = _text(saved.get("account")) if isinstance(saved, dict) else ""
     account = account or os.environ.get(ACCOUNT_ENV[key], "")
@@ -2734,10 +2773,11 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
             if a.json:
                 print(json.dumps(rows))
             else:
-                print("key\tname\tinstalled\tallowed\tdefault\tsupport\tcommand")
+                print("key\tname\tinstalled\tallowed\tdefault\tsupport\tcommand\taccount")
                 for row in rows:
                     flags = ["yes" if row[k] else "no" for k in ("installed", "allowed", "default")]
-                    print(row["key"], row["name"], *flags, row["support"], shlex.join(row["command"]), sep="\t")
+                    print(row["key"], row["name"], *flags, row["support"], shlex.join(row["command"]),
+                          row["settings"]["account"] or ("default" if row["key"] in ACCOUNT_ENV else "-"), sep="\t")
             return 0
         if a.cmd == "ls":
             here = project_root(os.getcwd())

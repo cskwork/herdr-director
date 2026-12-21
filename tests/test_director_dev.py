@@ -436,16 +436,18 @@ def test_agent_account_gate(settings, caplog, engine):
            "multi_account": {"enabled": True, "ack_at": " "}}
     project = {"dev": dev, "lead": {"engine": "claude", "account": allowed}}
     settings.write(state={"projects": {root: project}})
-    assert next(r for r in cd.list_engines(root) if r["key"] == engine)["settings"]["account"] == ""
+    expected = allowed if engine == "claude" else ""
+    assert next(r for r in cd.list_engines(root) if r["key"] == engine)["settings"]["account"] == expected
     assert not caplog.messages
-    assert cd.resolve_spec(root, engine).account == ""
-    assert f"dev.agents.{engine}.account" in caplog.text
+    assert cd.resolve_spec(root, engine).account == expected
+    if engine != "claude":
+        assert f"dev.agents.{engine}.account" in caplog.text
     with pytest.raises(cd.AccountMismatch):
         cd.resolve_spec(root, engine, account=other)
     for selected in ("", allowed):
         agent["account"] = selected
         settings.write(state={"projects": {root: project}})
-        assert cd.resolve_spec(root, engine).account == selected
+        assert cd.resolve_spec(root, engine).account == (expected or selected)
     dev["multi_account"]["ack_at"] = "2026-12-17T13:20:00Z"
     agent["account"] = other
     settings.write(state={"projects": {root: project}})
@@ -518,7 +520,7 @@ def test_explicit_engines_control_even_multi_account(settings, multi):
     settings.write(agents=[GEMINI], state={"projects": {root: project}}, config={"engines": KEEP_GEMINI})
     spec = cd.resolve_spec(root)
     assert spec.engine == "gemini" and not (spec.account or spec.model or spec.effort)
-    assert cd.resolve_spec(root, engine="claude").account == ""  # explicit list disables lead_as_dev fallback
+    assert cd.resolve_spec(root, engine="claude").account == acc  # explicit list controls permission only
     assert cd.resolve_spec(root, engine="codex").account == ""
     if multi:
         assert cd.resolve_spec(root, engine="codex", account=acc).account == acc
@@ -1529,7 +1531,7 @@ def test_start_claude_links_installed_skill_only_for_launch(started, settings, t
     skill.mkdir(parents=True)
     account = tmp_path / ".claude-work"
     account.mkdir()
-    settings.write(state={"projects": {settings.root: {"dev": {"engine": "claude", "account": str(account)}}}})
+    settings.write(state={"projects": {settings.root: {"lead": {"account": str(account)}, "dev": {"engine": "claude"}}}})
     dest = account / "skills/director"
     started([None, ("idle", 0)])
     cd.start("fix", str(tmp_path), dry_run=True)
@@ -1666,6 +1668,63 @@ def test_with_account(argv, engine, expected):
     assert cd.with_account(argv, engine, "/h/.claude-personal") == expected
 
 
+@pytest.mark.parametrize("engine", ["claude", "codex"])
+@pytest.mark.parametrize("primary", [True, False])
+def test_shared_engine_follows_lead_without_rewriting_settings(settings, monkeypatch, engine, primary):
+    root, home = settings.root, settings.tmp
+    monkeypatch.setenv("HOME", str(home))
+    other = "codex" if engine == "claude" else "claude"
+    var = cd.ACCOUNT_ENV[engine]
+    monkeypatch.setenv(var, str(home / "stale"))
+    folder = home / "work account"
+    folder.mkdir()
+    (home / "alias").symlink_to(folder)
+    agent = {"account": "default"}
+    dev = {"engine": engine if primary else other, "agents": {engine: agent}, "engines": [engine],
+           "account": str(home), "multi_account": {"enabled": True, "ack_at": " "}}
+    lead = {"engine": engine}
+    state = {"projects": {root: {"lead": lead, "dev": dev}}}
+    config = {"rules": [{"prefix": "~", engine: f'env -u {var} {var}="~/alias" {engine}'}]}
+    settings.write(config=config, state=state)
+    before = cd.STATE.read_bytes()
+    spec = cd.resolve_spec(root, engine, account="~/alias")
+    assert spec.account == str(folder)
+    assert cd.build_argv(spec)[:3] == ["env", f"{var}={folder}", engine]
+    assert cd.context_account(cd.DevSettings(root), engine) == folder
+    assert next(r for r in cd.list_engines(root) if r["key"] == engine)["settings"]["account"] == str(folder)
+    with pytest.raises(cd.AccountMismatch, match="lead"):
+        cd.resolve_spec(root, engine, account="default")
+    assert cd.STATE.read_bytes() == before
+    for selected in ("default", str(home)):
+        lead["account"] = selected
+        settings.write(state=state)
+        assert cd.resolve_spec(root, engine).account == ("" if selected == "default" else selected)
+    dev["multi_account"]["ack_at"] = "yes"
+    for saved, expected in [("default", ""), ("", str(home)), ("~/alias", str(folder))]:
+        agent["account"] = saved
+        settings.write(state=state)
+        assert cd.resolve_spec(root, engine).account == expected
+        assert cd.resolve_spec(root, engine, account="").account == expected
+        assert cd.resolve_spec(root, engine, account="default").account == ""
+        assert cd.resolve_spec(root, engine, account=str(folder)).account == str(folder)
+
+
+def test_unreadable_lead_account_refuses_dispatch(settings):
+    cd.STATE.write_text("{")
+    with pytest.raises(cd.AccountMismatch, match="cannot verify the lead account"):
+        cd.resolve_spec(settings.root, engine="claude")
+
+
+def test_missing_lead_folder_warns_and_never_uses_saved_dev_or_command(settings, caplog):
+    root, home = settings.root, settings.tmp
+    project = {"lead": {"account": str(home / "gone")}, "dev": {"engine": "claude", "account": str(home)}}
+    settings.write(config={"claude": f"CLAUDE_CONFIG_DIR={home} claude"}, state={"projects": {root: project}})
+    assert cd.build_argv(cd.resolve_spec(root, account="default"))[:3] == ["env", "-u", "CLAUDE_CONFIG_DIR"]
+    assert "gone" in caplog.text and "default" in caplog.text
+    with pytest.raises(cd.AccountMismatch):
+        cd.resolve_spec(root, account=str(home))
+
+
 @pytest.mark.parametrize("engine, var", [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")])
 @pytest.mark.parametrize("prefix", [
     "", '{var}="$HOME/a b"', "env -u {var}", "env --unset {var}", "env -u{var}", "env --unset={var}",
@@ -1735,7 +1794,7 @@ def test_engine_override_refused(started, settings, caplog, cmd, lead_engine, pe
     lead = {"engine": lead_engine, "account": str(settings.tmp)}
     settings.write(state={"projects": {settings.root: {"lead": lead, "dev": dev}}})
     for engine in ("", "codex"):
-        assert cd.resolve_spec(settings.root, engine=engine).account == ""
+        assert cd.resolve_spec(settings.root, engine=engine).account == (lead["account"] if lead_engine == "codex" else "")
     flags = ["--dry-run"] if cmd == "start" else ["--file", _brief(settings.tmp)]
     assert cd.main([cmd, "fix", "--cwd", settings.root, "--engine", requested, *flags]) == 2
     assert caplog.messages == [f"director-dev: --engine {requested} is not allowed: devs run on codex{extra}. "
@@ -1766,9 +1825,10 @@ def test_resolve_spec_account(settings, caplog, lead_as_dev):
     assert cd.resolve_spec(root).account == str(acc)
     assert cd.resolve_spec(root, account=str(other)).account == str(other)
     assert cd.resolve_spec(root, account="default").account == ""
-    assert cd.resolve_spec(root, engine="codex").account == ""   # the account belonged to Claude
+    assert cd.resolve_spec(root, engine="codex").account == lead["account"]
     assert cd.resolve_spec(root, engine="codex", account=str(other)).account == str(other)
-    settings.write(state={"projects": {root: {"dev": {"engine": "claude", "account": str(settings.tmp / "gone")}}}})
+    dev = {"engine": "claude", "account": str(settings.tmp / "gone")}
+    settings.write(state={"projects": {root: {"lead": lead, "dev": dev}}})
     assert cd.resolve_spec(root).account == ""
     assert "not a folder" in caplog.text
 
@@ -1816,7 +1876,7 @@ def test_start_dry_run_with_account(settings, monkeypatch, capsys, override):
     dev = {"engine": "claude", "account": str(acc)}
     if override:
         dev = {"engine": "codex", "multi_account": {"enabled": True, "ack_at": "2026-12-17T13:20:00Z"}}
-    settings.write(state={"projects": {settings.root: {"dev": dev}}})
+    settings.write(state={"projects": {settings.root: {"lead": {"account": str(acc)}, "dev": dev}}})
     monkeypatch.setattr(cd, "project_root", lambda cwd: settings.root)
     monkeypatch.setattr(cd.subprocess, "run", lambda *a, **k: pytest.fail("no subprocess in a dry run"))
     assert cd.main(["start", "fix", "--cwd", str(settings.tmp), "--engine", "claude", "--account", str(alias),

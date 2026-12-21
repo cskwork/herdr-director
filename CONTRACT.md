@@ -154,8 +154,8 @@ fields into the current project and reports conflicting edits. A final expected-
 - `mode` for devs resolves in order from `--mode`, the agent's mode, `dev.mode`, then `yolo`.
   Full engines use `yolo` for unattended operation or `safe` for the engine's default approvals.
   The lead answers approval prompts (exit 3 of `ask`). See the flags below for basic engines.
-- `account`: `""` = the engine's default folder (unset the account variable), otherwise the absolute path of
-  a Claude config folder (`CLAUDE_CONFIG_DIR`) or a Codex home (`CODEX_HOME`). Antigravity has **one account**:
+- `account`: `""` means unset (see **Dev engines and accounts**), `"default"` forces the engine's own folder.
+  Otherwise use the path of a Claude config folder (`CLAUDE_CONFIG_DIR`) or a Codex home (`CODEX_HOME`). Antigravity has **one account**:
   the CLI keeps its sign-in in the OS keyring and has no config-folder variable or flag (checked on agy 1.6.1: its
   help, subcommands and binary strings), so its `account` is always `""`: a saved one is ignored and
   `director-dev --account` other than `default` exits 2. Settings shows the signed-in account, "one account". Changing the lead engine resets
@@ -163,16 +163,13 @@ fields into the current project and reports conflicting edits. A final expected-
   A path that is not a folder is ignored (default used, `director-dev` warns).
 - `dev.lead_as_dev` is the **Lead can also be dev** checkbox in the Lead block of Settings (stored with the dev
   role, which `director-dev` reads). This boolean defaults to `true` when absent. Without `dev.engines`,
-  it lets the lead start a dev on its own engine. Without a saved agent or multiple accounts,
-  a distinct lead engine then uses the lead account.
-  With the same engine, devs use the dev account by default.
+  it lets the lead start a dev on its own engine. This permission never changes account selection.
 - `dev.multi_account` is off by default. It requires both `enabled: true` and a nonempty `ack_at` timestamp.
   Settings > Devs records `ack_at` when the user ticks “I have read and understood”. Unticking it clears
   `ack_at` and turns the option off. Swap keeps both permissions on the dev role.
 - For model, effort and account, permitted flags override the selected agent's fields. Even an empty
-  agent object disables legacy fallback for these three fields. Missing values use engine defaults.
-  Without an agent object, use matching legacy dev settings on the default engine. Only without
-  `dev.engines` can a distinct lead engine inherit the lead account through `lead_as_dev`.
+  agent object disables legacy fallback for these three fields. Without an agent object, use matching
+  legacy dev settings on the default engine. The shared engine account rule below applies in both cases.
 
 ### Lead decisions per project
 
@@ -422,6 +419,8 @@ of objects like this one.
 ```
 
 `settings` gives the resolved defaults for each engine, with empty strings for unsupported fields.
+The text account column and `settings.account` show the launch folder (engine default is `default` in text,
+`""` in JSON). An optional `command_account` gives the folder a lead would inherit from that command.
 `command` is the resolved base argv, shell-quoted as a string in `settings.command`. Both redact
 environment values and sensitive options as in a dry run. `yolo_flags` lists the engine's known
 auto-approval flags independently of the selected mode. `allowed` describes project
@@ -539,7 +538,8 @@ Text headings and JSON fields follow this order. Each file has an absolute `path
    `projects/<encoded-root>/memory/MEMORY.md` under the selected Claude folder and `~/.claude`,
    once each. Replace each character outside `[A-Za-z0-9]` in the absolute root with `-`.
 3. `instructions` — the other engines' global files. Use the project's account for that engine
-   (lead, or the saved dev after Swap), then `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, then the default.
+   (the effective lead folder for the lead's engine, otherwise the saved dev after Swap, then
+   `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, then the default).
    Look for Claude's `CLAUDE.md`, Codex's `AGENTS.md` and
    [Antigravity's standalone global files](https://antigravity.google/docs/rules/)
    (`AGENTS.md` and `GEMINI.md` under `~/.gemini` and `~/.gemini/config`).
@@ -592,9 +592,14 @@ keeps the pick (`account`), the mod and `director-dev` apply it.
 - **Output** (always exit 0, default first, the others sorted by dir):
   `{"claude": [{"dir": "/home/me/.claude", "label": "a@b.com", "email": "a@b.com", "default": true}, …], "codex": […]}`
 - **Applying it**. For leads and devs the selected account overrides both the inherited environment and the
-  base command, including project rules. Use `CLAUDE_CONFIG_DIR` for Claude and `CODEX_HOME` for Codex.
+  base command, including project rules. When `lead.account` is unset, use the leading `CLAUDE_CONFIG_DIR`
+  or `CODEX_HOME` assignment from the winning command (environment override, project, longest folder rule,
+  global command), otherwise the engine default. Expand `~`, resolve symlinks and anchor relative folders
+  at the main checkout. A missing selected folder falls back directly to the engine default with a notice
+  on the lead and a warning on dev launch. Unreadable state or config prevents folder verification,
+  so dispatch on the lead engine exits 2.
   Remove `-u VAR`, `--unset VAR`, `-uVAR`, `--unset=VAR` and `VAR=…` for that variable from the leading `env`,
-  retaining other options and assignments. For `""` use `env -u VAR` before assignments. Setting
+  retaining other options and assignments. For the engine default use `env -u VAR` before assignments. Setting
   `CLAUDE_CONFIG_DIR=~/.claude` would change which `.claude.json` Claude reads. For a selected folder use `VAR=<dir>`
   (`env -u CLAUDE_CONFIG_DIR mise claude` → `env CLAUDE_CONFIG_DIR='<dir>' mise claude`). Without `env`, leading
   `VAR=value` words are treated the same way. `director-dev` also turns leading `VAR=value` words of any base
@@ -607,19 +612,19 @@ keeps the pick (`account`), the mod and `director-dev` apply it.
   when the running engine and resolved `account.dir` match the selected engine and effective config folder.
   If either is unknown or changed, or the resume command fails, start a new session with the lead prompt.
 - **Dev engines and accounts**. `director-dev start` and `run` apply the same rules on `--dry-run`.
-  Without `--engine` or with the dev engine (`dev.engine` > `config.roles.dev` > `codex`), use the dev settings,
-  even if both roles use the same engine.
-  With multiple accounts off, an agent can use the engine default or the permitted role account
-  (`dev.account` on the default dev engine, `lead.account` on a distinct lead engine).
-  Ignore other saved agent accounts, warn on launch and use the engine default. Settings disables
-  disallowed choices with a tooltip pointing to the multiple account switch.
+  On the lead engine (default or additional), devs use the effective lead folder. With multiple accounts
+  off, Settings shows a read-only **Same as lead · <label>** and ignores saved dev accounts without
+  overwriting them. A different `--account` exits 2. Compare real paths against the effective folder,
+  including the fallback if the lead folder is missing. With multiple accounts on, the order is
+  `--account`, saved dev account, then the effective lead folder. Explicit `default` selects the engine's
+  own folder. Other engines keep their settings. With multiple accounts off, they permit the engine
+  default or `dev.account` on the default dev engine. Warn and ignore other saved accounts.
   Without `dev.engines` and with multiple accounts off, `--engine` can select a different engine only when
   `dev.lead_as_dev` is on and the engine matches the lead (`lead.engine` > `config.roles.lead` > `claude`).
   In this case a disallowed engine exits 2 with
   `director-dev: --engine <X> is not allowed: devs run on <dev engine>[ or <lead engine> (Lead can also be dev)]. See Settings (Lead: Lead can also be dev; Devs).`
-  Include the bracketed part only when the lead engine is distinct and allowed. A different
-  `--account X` exits 2 with `director-dev: --account <X> differs from the dev account in Settings. Multiple account devs are off (Settings > Devs).`
-  Compare real paths before checking for missing folders. Both `""` and `default` mean the engine's default folder.
+  Include the bracketed part only when the lead engine is distinct and allowed. A refused `--account`
+  identifies the lead or dev account and points to **Settings > Devs**.
   With multiple account devs on, a saved agent account or `--account DIR|default` can select any
   account of a permitted full engine regardless of `lead_as_dev`.
 
@@ -1362,6 +1367,7 @@ Predict the model and effort of a new session without model or effort flags. Pri
 without `--json`, exits 0 and writes no cache. `account` has the same shape as in Status. Without
 `--account`, use `CLAUDE_CONFIG_DIR` or `CODEX_HOME` if set. Pass `--account default` for the
 Director default account (`~/.claude` or `~/.codex`), even when the caller uses a different account.
+An explicit `--account DIR` with a missing folder also uses this default.
 
 ```json
 {
@@ -1390,11 +1396,11 @@ Director default account (`~/.claude` or `~/.codex`), even when the caller uses 
   Codex uses rollout turn contexts across date folders. These observations are estimates.
   Unavailable values and labels are null, with source `unknown` for each missing field.
 
-### `director-status --profile <engine> [--account DIR]`
+### `director-status --profile <engine> [--account DIR|default]`
 
 What a role would run on before any of its sessions exists (the Devs banner with no dev opened): prints
 `{"engine": "codex", "account": {dir, label, default}, "limits": [{label, percent, resets_at}] | null}`, exit 0.
-`account` = DIR (default: `~/.claude` / `~/.codex`), labelled as in Status. `limits` = the account's last known usage:
+`account` = resolved DIR (omitted, missing or `default` uses `~/.claude` / `~/.codex`), labelled as in Status. `limits` = the account's last known usage:
 Codex uses the most recently modified rollout with usable limits across all date folders in `<home>/sessions`,
 caching results by file identity, size and modification time. Claude uses the newest `director-statusline`
 snapshot whose `transcript_path` lies in DIR (5h and week). A window whose `resets_at` has passed reads 0 % with
