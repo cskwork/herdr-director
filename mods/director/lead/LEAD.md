@@ -41,7 +41,8 @@ Treat unreadable settings as off.
   sensitivity and irreversibility are no exception. Choose the safest option that satisfies
   the request, flag the risk and report IDs afterwards. Answer devs yourself.
 - **Off** and still unresolved? Wait only for the missing permission. Name all applicable
-  keys with `--category` (e.g. `product,scope`). Continue unrelated work.
+  keys with `--category` (e.g. `product,scope`). The same rules apply without `--wait`.
+  Continue unrelated work.
 - Explicit limits, assignments, pauses, blocks, cancellations, closures, integration levels
   and away mandates always win. Give devs the same limits. Never put secrets in Board records or briefs.
 

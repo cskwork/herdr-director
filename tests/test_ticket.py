@@ -1472,7 +1472,7 @@ def decision_settings(tmp_path, monkeypatch):
     return save
 
 
-def test_delegated_wait_refuses_atomically_and_fails_safe(tmp_path, decision_settings):
+def test_delegated_question_refuses_atomically_and_fails_safe(tmp_path, decision_settings):
     decision_settings("auto", public=True)
     before = (tmp_path / FILE).read_bytes()
     ask(tmp_path, "--wait", exit_code=4)
@@ -1481,12 +1481,14 @@ def test_delegated_wait_refuses_atomically_and_fails_safe(tmp_path, decision_set
     ask(tmp_path, "--wait", "--category", "product,", exit_code=1)
     groups = runpy.run_path(str(CLI.with_name("director-dev")))["DECISION_GROUPS"]
     state = decision_settings("auto", **{k: True for group in groups.values() for k in group})
-    for extra in [(), ("--category", "git_history,public"), ("--category", "investigations"),
-                  ("--category", "integration"), ("--category", "product,scope")]:
+    for extra in [(), ("--category", "public"), ("--wait",), ("--wait", "--category", "git_history,public"),
+                  ("--wait", "--category", "investigations"), ("--wait", "--category", "integration"),
+                  ("--wait", "--category", "product,scope")]:
         r = subprocess.run([CLI, "decide", "add", "T-1", "Format?", "--option", "CSV", "Free",
-                            "--recommend", "CSV", "--why", "Ready", "--wait", *extra],
+                            "--recommend", "CSV", "--why", "Ready", *extra],
                            cwd=tmp_path, capture_output=True, text=True)
         assert r.returncode == 4 and "--decided-by-lead" in r.stderr and "proceed" in r.stderr
+        assert "without --wait" in r.stderr
         assert "external_wait" in r.stderr and "--user-limit" in r.stderr
     assert (tmp_path / FILE).read_bytes() == before
     assert ask(tmp_path, "--category", "product", "--decided-by-lead", "CSV") == "D-1"
@@ -1494,6 +1496,16 @@ def test_delegated_wait_refuses_atomically_and_fails_safe(tmp_path, decision_set
     assert ask(tmp_path, "--wait") == "D-2"
     assert ask(tmp_path, "--wait", "--category", "product") == "D-3"
     ticket(tmp_path, "decide", "take", "D-3", "--revision", "1", exit_code=4)
+
+
+def test_partial_delegation_without_wait_requires_an_off_category(tmp_path, decision_settings):
+    decision_settings(public=True)
+    before = (tmp_path / FILE).read_bytes()
+    ask(tmp_path, exit_code=4)
+    ask(tmp_path, "--category", "public", exit_code=4)
+    assert (tmp_path / FILE).read_bytes() == before
+    d = json.loads(ask(tmp_path, "--category", "product", "--json"))
+    assert d["status"] == "open" and not d["wait"] and d["categories"] == ["product"]
 
 
 def test_take_preserves_other_waits_and_review(tmp_path, decision_settings):
@@ -1526,10 +1538,12 @@ def test_take_legacy_and_protected_questions(tmp_path, decision_settings):
     ask(tmp_path, "--wait", "--by", "user")
     ask(tmp_path, "--wait", "--kind", "external_wait")
     ask(tmp_path, "--wait", "--user-limit", "Ask before release", "--category", "product")
+    ask(tmp_path, "--user-limit", "Ask before export", "--category", "product")
+    ask(tmp_path, "--user-limit", "Ask before export", "--decided-by-lead", "CSV", exit_code=1)
     ask(tmp_path, "--wait", "--user-limit", "   ", exit_code=1)
     assert "User limit: Ask before release" in ticket(tmp_path, "decide", "list")
     ticket(tmp_path, "decide", "take", "D-1", "--revision", "1", exit_code=4)
-    for n in (2, 3, 4):
+    for n in (2, 3, 4, 5):
         ticket(tmp_path, "decide", "take", f"D-{n}", "--revision", "1", "--category", "product", exit_code=4)
     d = json.loads(ticket(tmp_path, "decide", "take", "D-1", "--revision", "1", "--category", "product", "--json"))
     assert d["why"] == "Ready" and d["categories"] == ["product"]

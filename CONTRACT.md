@@ -960,10 +960,11 @@ a decision. Its revision starts at 1 and increases on every change.
 - Store the applicable keys in `categories`. Use the keys from `director-dev decisions`
   plus `integration` with `--integration merge|push|auto` (default `merge`, stored in
   `integration`). This key is on when the current level reaches the required level.
-  For a lead's waiting `user_choice`, refuse without writing (exit 4) if all named keys
-  are on. With no keys named, refuse if all decision switches are on and require
-  `--category` if only some are on. Missing or unreadable settings allow waits.
-- Reserve `external_wait` for steps only the user can perform. A waiting user choice
+  For every open `user_choice` from the lead, with or without `--wait`, refuse without
+  writing (exit 4) if all named keys are on. With no keys named, refuse if all decision
+  switches are on and require `--category` if only some are on. Missing or unreadable
+  settings allow questions.
+- Reserve `external_wait` for steps only the user can perform. An open user choice
   may quote an explicit restriction in `user_limit` with `--user-limit`. Neither exception
   covers uncertainty or sensitivity. The Board marks its own questions with `--by user`
   (`created_by: "user"`). They bypass delegation and stay with the user.

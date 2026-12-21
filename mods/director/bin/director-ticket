@@ -977,14 +977,14 @@ def add_decision(root: str, tickets: list[dict], args: argparse.Namespace) -> di
             raise ValueError("A Board question cannot be decided by the lead.")
         d["created_by"] = "user"
     if args.user_limit is not None:
-        if not valid_text(args.user_limit) or not args.wait or args.kind != "user_choice":
-            raise ValueError("--user-limit requires a nonempty quote on a waiting user choice. " + WAIT_EXCEPTIONS)
+        if not valid_text(args.user_limit) or args.kind != "user_choice" or args.decided_by_lead is not None:
+            raise ValueError("--user-limit requires a nonempty quote on an open user choice. " + WAIT_EXCEPTIONS)
         d["user_limit"] = args.user_limit.strip()
-    waiting = (args.wait and args.kind == "user_choice" and args.created_by == "lead"
-               and args.user_limit is None and args.decided_by_lead is None)
-    if waiting or args.category is not None or args.integration:
-        if delegated(root, d, args) and waiting:
-            raise Refused("Already delegated. Replace --wait with --decided-by-lead LABEL to record "
+    lead_question = (args.kind == "user_choice" and args.created_by == "lead"
+                     and args.user_limit is None and args.decided_by_lead is None)
+    if lead_question or args.category is not None or args.integration:
+        if delegated(root, d, args) and lead_question:
+            raise Refused("Already delegated. Use --decided-by-lead LABEL without --wait to record "
                           "the recommendation and proceed. " + WAIT_EXCEPTIONS)
     if args.decided_by_lead is not None:
         stamp = now()
@@ -1690,7 +1690,7 @@ def parser() -> argparse.ArgumentParser:
         elif action == "add":
             p.epilog = WAIT_EXCEPTIONS
             p.add_argument("--by", dest="created_by", choices=("lead", "user"), default="lead", help=argparse.SUPPRESS)
-            p.add_argument("--user-limit", metavar="QUOTE", help="explicit user restriction on this wait")
+            p.add_argument("--user-limit", metavar="QUOTE", help="explicit user restriction on this question")
             p.add_argument("id", metavar="TICKET")
             p.add_argument("question")
             p.add_argument("--option", nargs=2, action="append", required=True, metavar=("LABEL", "COST"))

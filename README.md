@@ -329,7 +329,8 @@ without asking first.
 Sensitive actions still need your approval unless you enabled their category.
 Look for **Flagged** in Board or List and hover for details.
 
-The CLI rejects waits for delegated choices. Tool permissions stay the same.
+The CLI rejects lead questions about delegated choices even when they leave tickets free to proceed.
+Tool permissions stay the same.
 The lead still reviews the diff and runs the checks on the combined changes. A failed check
 always stops integration.
 
