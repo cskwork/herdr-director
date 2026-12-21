@@ -1189,13 +1189,13 @@ test("the bar shows Integration and groups Settings, Swap and Layout under More"
     view.renderBar({ accent: "blue", selected: "filled", ansi3: "yellow", border: "gray", hover: "highlight" });
     return h.labels;
   };
-  const bar = ["Claudex", "v1.2.3", "Check for updates", "project", "Integration · Ask ▾", "I'm away", "Board", "12", "Side panel", "⋯"];
+  const bar = ["Claudex", "v1.2.3", "Check for updates", "project", "Integration · Ask ▾", "Decisions · None ▾", "I'm away", "Board", "12", "Side panel", "⋯"];
   assert.deepEqual(render(), bar);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
   assert.equal(h.clicks["claudex-swap"], undefined);
   assert.equal(h.tips["claudex-board"], "Open Claudex Board");
   assert.equal(h.tips["claudex-more"], "Settings, Swap and Layout");
-  for (const id of ["integration", "board", "files", "more"]) {
+  for (const id of ["integration", "lead-decisions", "board", "files", "more"]) {
     const button = h.controls["claudex-" + id];
     assert.equal(button.flex_none, true);
     assert.equal(button.h, 24);
@@ -1245,7 +1245,7 @@ test("a long bar notice can shrink to zero and keeps its full tooltip beside Sta
   pane.program = shell;
   const notice = view.notice = "Long notice ".repeat(100);
   view.renderBar({}, h.cx);
-  assert.deepEqual(h.labels.slice(-8), [notice, "Start lead", "Integration · Ask ▾", "I'm away", "Board", "…", "Side panel", "⋯"]);
+  assert.deepEqual(h.labels.slice(-9), [notice, "Start lead", "Integration · Ask ▾", "Decisions · None ▾", "I'm away", "Board", "…", "Side panel", "⋯"]);
   assert.equal(h.controls["claudex-notice"].min_w, 0);
   assert.equal(h.controls["claudex-notice"].truncate, true);
   assert.equal(h.tips["claudex-notice"], notice);
@@ -2140,6 +2140,8 @@ test("the Integration menu saves only this project's level and refreshes open di
     assert.notEqual(h.shared["claudex.settings.rev"], rev);
     assert.equal(h.shared["claudex.restart"], undefined);
     assert.ok(render().includes(`Integration · ${levels[value]} ▾`));
+    assert.ok(h.labels.includes(value === "auto" ? "Decisions · 1/13 ▾" : "Decisions · None ▾"));
+    assert.match(h.tips["claudex-integration-auto"], /Decisions menu/);
     assert.ok(!h.labels.some(s => s.startsWith("✓ ")));
     assert.equal(h.controls["claudex-integration"].border_color, value === "auto" ? "yellow" : "gray");
     h.tick(200);
@@ -2154,6 +2156,106 @@ test("the Integration menu saves only this project's level and refreshes open di
     assert.ok(h.labels.includes("Integration · " + levels[value]));
     assert.equal(away.awayFields.note.value(), "Keep this note");
   }
+});
+
+const decisionLabels = {
+  product: "Product choices", conflicts: "Merge conflicts", missing_checks: "Checks that cannot run",
+  investigations: "Implement investigations", closures: "Canceled or closed work", dependencies: "Canceled dependencies",
+  scope: "Ambiguous scope", followups: "Run its own follow-ups", secrets: "Secrets and credentials",
+  money: "Spending", external_data: "Data outside the repo", git_history: "Git history", public: "Public actions",
+};
+const decisionId = "claudex-lead-decisions";
+
+async function decisionsBar(lead) {
+  const h = host();
+  const projects = { "/project": { lead, dev: { engine: "codex", model: "legacy" } }, "/other": { lead: { decisions: { money: true } } } };
+  h.files[state] = JSON.stringify({ projects });
+  const { view } = await h.main();
+  view.restartLead = () => assert.fail("Decisions restarted the lead");
+  const render = () => {
+    h.labels.length = 0;
+    view.renderBar({ border: "gray", ansi3: "yellow" }, h.cx);
+    return h.labels;
+  };
+  render();
+  assert.ok(!h.labels.includes("Sensitive"));
+  h.controls[decisionId + "-menu"].on_open_change(true, h.cx);
+  render();
+  const toggle = (key, value) => h.controls[decisionId + "-" + key].on_change(value, h.cx);
+  const preset = name => h.clicks[decisionId + "-" + name]({}, h.cx);
+  return { h, render, projects, toggle, preset };
+}
+
+test("Decisions shows both groups, strict booleans and the inherited Full auto product choice", async () => {
+  for (const [lead, expected] of [
+    [{}, []],
+    [{ integration: "auto" }, ["product"]],
+    [{ integration: "auto", decisions: { conflicts: true, money: 1, secrets: "true", extra: true } }, ["product", "conflicts"]],
+    [{ integration: "auto", decisions: { product: false } }, []],
+    [{ integration: "auto", decisions: { product: null, public: true } }, ["public"]],
+    [{ integration: "merge", decisions: { product: true, scope: true } }, ["product", "scope"]],
+  ]) {
+    const { h } = await decisionsBar(lead);
+    const labels = Object.values(decisionLabels);
+    const group = h.labels.filter(s => labels.includes(s) || ["The lead decides alone", "Sensitive"].includes(s));
+    assert.deepEqual(group, ["The lead decides alone", ...labels.slice(0, 8), "Sensitive", ...labels.slice(8)]);
+    for (const key of Object.keys(decisionLabels)) {
+      const id = decisionId + "-" + key;
+      assert.equal(h.controls[id].checked, expected.includes(key), key);
+      assert.match(h.tips[id + "-row"], /^[^\n]+$/);
+      assert.equal(h.tips[decisionId].includes("(" + key + ")"), expected.includes(key));
+    }
+    assert.ok(h.labels.includes(`Decisions · ${expected.length ? expected.length + "/13" : "None"} ▾`));
+    assert.equal(h.controls[decisionId].border_color, expected.includes("public") ? "yellow" : "gray");
+    assert.equal(h.shared["claudex.settings.rev"], undefined);
+  }
+});
+
+test("Decisions saves quick checkbox edits and explicit presets without touching other project settings", async () => {
+  const lead = { integration: "auto", watch: false, decisions: { future: true } };
+  const { h, render, projects, toggle, preset } = await decisionsBar(lead);
+  assert.ok(h.labels.includes("Everything — 100% autonomous") && h.labels.includes("None"));
+  lead.decisions.closures = true; // An independent edit since the menu opened.
+  h.files[state] = JSON.stringify({ projects });
+  toggle("conflicts", true);
+  toggle("git_history", true);
+  await h.drain();
+  Object.assign(lead.decisions, { conflicts: true, git_history: true });
+  assert.deepEqual(JSON.parse(h.files[state]), { projects });
+  assert.ok(render().includes("Decisions · 4/13 ▾"));
+  assert.equal(h.controls[decisionId].border_color, "yellow");
+  assert.match(h.tips[decisionId], /git_history/);
+  toggle("product", false);
+  await h.drain();
+  lead.decisions.product = false;
+  assert.deepEqual(JSON.parse(h.files[state]), { projects });
+  assert.ok(render().includes("Decisions · 3/13 ▾"));
+  for (const [name, value, summary] of [["all", true, "All"], ["none", false, "None"]]) {
+    const rev = h.shared["claudex.settings.rev"];
+    preset(name);
+    await h.drain();
+    assert.ok(render().includes(`Decisions · ${summary} ▾`));
+    assert.ok(h.labels.includes("Sensitive"), "menu stays open");
+    for (const key of Object.keys(decisionLabels)) {
+      lead.decisions[key] = value;
+      assert.equal(h.controls[decisionId + "-" + key].checked, value);
+    }
+    assert.deepEqual(JSON.parse(h.files[state]), { projects });
+    assert.equal(h.controls[decisionId].border_color, value ? "yellow" : "gray");
+    assert.ok(h.shared["claudex.settings.rev"] > rev);
+    assert.equal(h.shared["claudex.restart"], undefined);
+  }
+});
+
+test("Decisions leaves the display and revision intact on failed writes", async () => {
+  const { h, render, toggle, projects } = await decisionsBar({});
+  h.conflict = true;
+  toggle("money", true);
+  await h.drain();
+  assert.deepEqual(JSON.parse(h.files[state]), { projects });
+  assert.ok(render().includes("Decisions · None ▾"));
+  assert.equal(h.tips["claudex-notice"], "changed");
+  assert.equal(h.shared["claudex.settings.rev"], undefined);
 });
 
 test("an unsaved Settings choice retains conflict protection after a bar change", async () => {
@@ -2224,7 +2326,7 @@ test("Save changes only this project's integration and keeps the lead running", 
     if (integration === "auto") {
       popup.renderSettings({ accent: "blue" });
       assert.ok(h.labels.includes("Full auto"));
-      assert.ok(h.labels.some(x => x.startsWith("Never automatic") && x.includes("credentials")));
+      assert.ok(h.labels.some(x => x.includes("sensitive actions") && x.includes("Decisions menu")));
       assert.ok(h.labels.some(x => x.startsWith("Automatic but flagged") && x.includes("lockfiles")));
     }
     h.now++;
@@ -2884,7 +2986,7 @@ test("I'm away shows Full auto and both guardrails", async () => {
   await h.drain();
   dialog.render();
   assert.ok(h.labels.includes("Integration · Full auto"));
-  assert.ok(h.labels.some(x => x.startsWith("Never automatic")));
+  assert.ok(h.labels.some(x => x.includes("sensitive actions") && x.includes("Decisions menu")));
   assert.ok(h.labels.some(x => x.startsWith("Automatic but flagged")));
 });
 

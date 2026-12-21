@@ -27,6 +27,15 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    offers **Start lead** or **Start anyway**. On the right, **Integration** shows the project's current level
    with a dropdown arrow. **Full auto** uses `ansi3` for the text and border. The menu marks the current level
    with a check, explains each choice on hover and saves a selection immediately without restarting the lead.
+   Beside it, **Decisions · None**, **Decisions · N/13** or **Decisions · All** shows how many choices the
+   lead can make without asking. Hover for the checked keys. The menu groups the checkboxes under
+   **The lead decides alone** and **Sensitive**. Hover over each row for its meaning. The Sensitive heading
+   uses `ansi3`, as does the button when any sensitive choice is on. **Everything — 100% autonomous** checks
+   all 13 boxes, including sensitive actions. **None** clears them all. Each change saves immediately to
+   `projects[<root>].lead.decisions` in `state.json` without restarting the lead. By default only
+   **Product choices** follows Integration, on at **Full auto** and off otherwise. All other boxes start
+   unchecked. A checkbox or preset overrides its defaults until changed. Choices stay within your request
+   and the lead records each one on the Board or in a `Flagged:` ticket comment.
    Next come **I'm away**, **Board** with its open ticket count, **To decide** when needed and **Side panel**
    filled while open. The **⋯** menu holds **Settings**, **⇄ Swap** (hover to see the roles) and **Layout**.
    During setup the bar shows a loader with
@@ -166,12 +175,11 @@ The lead can use Claude Code or Codex (not Antigravity). Opening Settings refres
 
 In **Lead**, **Integration** sits below Account. **Ask** (default) waits for your go before merging a dev's
 work. **Merge** lets the lead merge reviewed work locally when checks pass. **Merge + push** (dim `ansi3`)
-also pushes the branch after merging. **Full auto** adds recorded product choices. Hover for each
-description. The selected description appears below the choices. At Full auto the hint and the
-**I'm away** dialog name both lists. **Never automatic** covers credentials, spending, data outside
-the repo, Git history and outward actions. **Automatic but flagged** covers repo file deletions, CI
-workflows, dependency manifests, lockfiles and new dependencies. Other levels keep the reminder
-about sensitive changes. **Save** records `ask`, `merge`, `push` or `auto` in `state.json` under
+also pushes the branch after merging. **Full auto** enables recorded product choices by default. Hover for
+each description. The selected description appears below the choices. The hint and the **I'm away** dialog
+point to **Decisions** for sensitive actions. At Full auto, **Automatic but flagged** covers repo file
+deletions, CI workflows, dependency manifests, lockfiles and new dependencies.
+**Save** records `ask`, `merge`, `push` or `auto` in `state.json` under
 `projects[<root>].lead.integration`. Missing or invalid values mean **Ask**. The lead reads the choice before
 each integration without restarting. **⇄ Swap** keeps it with the lead.
 
@@ -348,6 +356,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - `claudex-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
   pulsing dot; clicking it shows the dev's terminal; **← Devs** returns to the list.
 - **Integration** changes the level in the bar, Settings and **I'm away** without restarting the lead.
+- **Decisions** saves individual choices and both presets for this project and updates the bar without restarting the lead.
 - **⋯ → ⇄ Swap** clicked twice within 4 s swaps the roles in the headers and restarts the lead.
 - Files lists a changed file with `+`/`−` counts; clicking it opens the editor; Ctrl+S saves it.
 - **+ New** in Tickets delivers `Claudex: the user added T-n: "…"` to the idle lead.

@@ -1,7 +1,7 @@
 // Claudex — two AIs at full speed, one in charge. A Herdr mod.
 //
 // One cockpit per space, plus an optional Board tab:
-//   [ bar: Claudex · version · updates · project · status · Start lead · Integration · I'm away · Board · To decide · Side panel · ⋯ (Settings, Swap, Layout) ]
+//   [ bar: Claudex · version · updates · project · status · Start lead · Integration · Decisions · I'm away · Board · To decide · Side panel · ⋯ (Settings, Swap, Layout) ]
 //   [ lead header  | Dev Team header               ]
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
@@ -115,10 +115,27 @@ const INTEGRATIONS = [
   { value: "ask", label: "Ask", tip: "The lead merges a dev's work only on your go." },
   { value: "merge", label: "Merge", tip: "The lead merges reviewed work whose checks pass on its own. It never pushes." },
   { value: "push", label: "Merge + push", tip: "The lead also pushes the branch after merging." },
-  { value: "auto", label: "Full auto", tip: "Merge + push, plus the lead makes product choices and records them on the Board." },
+  { value: "auto", label: "Full auto", tip: "Merge + push with product choices on by default. Change what the lead can decide in the Decisions menu." },
 ];
-const AUTO_NEVER = "Never automatic · Secrets or credentials, spending or oversized runs, data outside the repo, force pushes, rebasing pushed commits, remote branch deletion or outward actions.";
+const AUTO_NEVER = "The lead asks about sensitive actions unless you enable them in the Decisions menu.";
 const AUTO_FLAGGED = "Automatic but flagged · Repo file deletions, CI workflows, dependency manifests, lockfiles and new dependencies.";
+const LEAD_DECISIONS = [
+  { key: "product", label: "Product choices", tip: "Choose visible behavior and scope within your request and record the choice on the Board for you to revert." },
+  { key: "conflicts", label: "Merge conflicts", tip: "Ask the dev to rebase on conflict or rebase unpublished dev commits directly." },
+  { key: "missing_checks", label: "Checks that cannot run", tip: "Integrate if all runnable checks pass and record any checks that could not run locally on the ticket." },
+  { key: "investigations", label: "Implement investigations", tip: "Implement the lead’s recommendation without waiting for you to click Implement." },
+  { key: "closures", label: "Canceled or closed work", tip: "If closed or canceled before merge, stop the dev, keep the worktree and unmerged branch and record the outcome." },
+  { key: "dependencies", label: "Canceled dependencies", tip: "Drop the canceled dependency or adjust the scope of the waiting ticket." },
+  { key: "scope", label: "Ambiguous scope", tip: "Choose and record the narrowest interpretation that satisfies your request." },
+  { key: "followups", label: "Run its own follow-ups", tip: "Move tickets the lead creates to todo and complete them, leaving your backlog untouched." },
+  { key: "secrets", sensitive: true, label: "Secrets and credentials", tip: "Create, change or use tokens, keys or accounts." },
+  { key: "money", sensitive: true, label: "Spending", tip: "Use paid APIs, spend on cloud services or run jobs well beyond the requested effort." },
+  { key: "external_data", sensitive: true, label: "Data outside the repo", tip: "Delete data outside the repo or run migrations on shared databases." },
+  { key: "git_history", sensitive: true, label: "Git history", tip: "Force push, rebase pushed commits or delete remote branches." },
+  { key: "public", sensitive: true, label: "Public actions", tip: "Publish, deploy to production, post or open issues and pull requests on other repos." },
+];
+const decisionEnabled = (lead, key) => object(lead.decisions) && Object.hasOwn(lead.decisions, key)
+  ? lead.decisions[key] === true : key === "product" && lead.integration === "auto";
 const FULL_ENGINES = [...LEAD_ENGINES, "agy"];       // full dev support (agy: Antigravity CLI, one account)
 const ENGINE_ALIASES = { antigravity: "agy" };       // Herdr's catalog key → Claudex's engine key
 // Herdr catalog agents another engine replaces (Gemini CLI → Antigravity): hidden unless config.json's engines names them.
@@ -1002,8 +1019,8 @@ export default class Claudex extends View {
     }
   }
   async saveRoles(roles, original = this.draftBase || this.roles()) {
-    // The bar edits just lead.integration. Skip dev defaults and legacy agent migration.
-    const integrationOnly = !roles.dev;
+    // The bar edits only the chosen lead settings. Skip dev defaults and legacy agent migration.
+    const barEdit = !roles.dev;
     const folder = this.folder();
     const latest = await this.readSettings(), current = this.roles(latest);
     const { stateFile, stateText, stateKey } = latest;
@@ -1012,13 +1029,25 @@ export default class Claudex extends View {
     for (const name of Object.keys(roles)) {
       const before = original[name], now = current[name], edit = roles[name];
       const next = { ...project[name] };
-      const fields = integrationOnly ? ["integration"]
+      const fields = barEdit ? Object.keys(edit)
         : name === "dev" ? ["engine"] : ["engine", "model", "effort", "account", "mode"];
       // Integration stays with the project's lead when Swap exchanges the engines.
       if (name === "lead" && this.part === "settings") fields.push("integration", "watch", "follow_ci");
       const devSettings = name === "dev" && this.part === "settings";
       if (devSettings) fields.push("engines", "multi_account", "max_concurrent");
       for (const k of fields) {
+        if (k === "decisions") {
+          // A checkbox edits one key. Only presets pin every default, including inherited product.
+          const decisions = object(now.decisions) ? { ...now.decisions } : {};
+          for (const [key, value] of Object.entries(edit.decisions)) {
+            const enabled = decisionEnabled(now, key);
+            if (enabled !== decisionEnabled(before, key) && enabled !== value)
+              throw new Error(`lead.decisions.${key} changed elsewhere. Reopen Decisions.`);
+            decisions[key] = value;
+          }
+          next.decisions = decisions;
+          continue;
+        }
         // The default grants permission too. Save it with the first list, even when inherited from config.
         const saveDefault = devSettings && k === "engine" && edit.engines && !same(edit.engines, before.engines);
         const changed = saveDefault || !same(edit[k], before[k]);
@@ -1040,7 +1069,7 @@ export default class Claudex extends View {
     await writeTextFile(`${dir}/state.json`, text, stateText);
     const rev = Math.max(Date.now(), (shared("claudex.settings.rev") || 0) + 1);
     if (folder === this.folder()) {
-      if (integrationOnly) Object.assign(this, { stateKey, stateFile: next, stateText: text });
+      if (barEdit) Object.assign(this, { stateKey, stateFile: next, stateText: text });
       else {
         Object.assign(this, latest, { stateFile: next, stateText: text, leadBase: null });
         // Swap reloads before restarting. Avoid a second reload from our own revision during Ctrl-C.
@@ -2643,8 +2672,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const { lead, dev } = this.roles(), integration = INTEGRATIONS.find(i => i.value === lead.integration) || INTEGRATIONS[0];
     const policy = v_flex().gap(5).p(12).rounded(8).bg(t.chrome)
       .child(div().font_semibold().child(`Integration · ${integration.label}`))
-      .child(hint(integration.tip + (integration.value === "auto" ? "" : " Sensitive changes wait on the Board under To decide.")))
-      .when(integration.value === "auto", el => el.child(hint(AUTO_NEVER)).child(hint(AUTO_FLAGGED)))
+      .child(hint(integration.tip))
+      .child(hint(AUTO_NEVER))
+      .when(integration.value === "auto", el => el.child(hint(AUTO_FLAGGED)))
       .when(lead.watch === false, el => el.child(div().text_color(t.ansi3)
         .child("Wake on events is off. Only the return reminder will wake the lead automatically.")));
     if (active) {
@@ -3295,14 +3325,23 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return menu.content(content(panel, cx => setOpen(false, cx)));
   }
 
-  pickIntegration(cx, folder, roles, value) {
-    if (roles.lead.integration === value || this.savingIntegration) return;
-    this.savingIntegration = true;
+  saveBarEdit(cx, folder, roles, lead) {
+    // Serialize quick clicks so each change merges into the previous guarded write.
+    const edits = this.barEdits ??= [];
+    edits.push({ folder, roles, lead });
+    if (edits.length > 1) return;
     cx.spawn(async cx => {
-      try {
-        if (folder === this.folder()) await this.saveRoles({ lead: { integration: value } }, roles);
-      } catch (e) { this.notice = String(e?.message ?? e); }
-      finally { this.savingIntegration = false; cx.notify(); }
+      while (edits.length) {
+        const edit = edits[0];
+        try {
+          if (edit.folder === this.folder()) {
+            await this.saveRoles({ lead: edit.lead }, edit.roles);
+            if (edits[1]?.folder === this.folder()) edits[1].roles = this.roles();
+          }
+        } catch (e) { this.notice = String(e?.message ?? e); }
+        edits.shift();
+        cx.notify();
+      }
     });
   }
 
@@ -3317,10 +3356,43 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         const selected = current.value === value;
         panel.child(this.btn(t, `claudex-integration-${value}`, selected ? `✓ ${label}` : label, tip, cx => {
           close(cx);
-          this.pickIntegration(cx, folder, roles, value);
+          if (!selected) this.saveBarEdit(cx, folder, roles, { integration: value });
         }, selected ? t.accent : null));
       }
       return panel;
+    });
+  }
+
+  decisionsMenu(t, roles) {
+    const id = "claudex-lead-decisions";
+    if (!roles) return this.btn(t, id, "Decisions", this.settingsError || "Loading settings…");
+    const checked = LEAD_DECISIONS.filter(d => decisionEnabled(roles.lead, d.key));
+    const total = LEAD_DECISIONS.length;
+    const summary = !checked.length ? "None" : checked.length === total ? "All" : `${checked.length}/${total}`;
+    const tip = checked.map(d => `${d.label} (${d.key})`).join("\n") || "No decisions delegated to the lead.";
+    const trigger = this.buttonFrame(t, id, tip, true, checked.some(d => d.sensitive) ? t.ansi3 : null)
+      .child(`Decisions · ${summary} ▾`);
+    const folder = this.folder();
+    return this.barPopover(t, id + "-menu", trigger, panel => {
+      const save = (cx, decisions) => this.saveBarEdit(cx, folder, roles, { decisions });
+      const preset = enabled => cx => save(cx, Object.fromEntries(LEAD_DECISIONS.map(d => [d.key, enabled])));
+      panel.w(288).p(10).gap(4).text_size(12).text_color(t.foreground)
+        .child(h_flex().gap(6).flex_none()
+          .child(this.btn(t, id + "-all", "Everything — 100% autonomous", "Enable all decisions, including sensitive actions.", preset(true), t.ansi3))
+          .child(this.btn(t, id + "-none", "None", "Turn off all decisions.", preset(false))));
+      const list = v_flex().id(id + "-list").gap(2).max_h(Math.max(120, (this.viewport?.height || 800) - 190)).overflow_y_scrollbar();
+      for (const sensitive of [false, true]) {
+        list.child(div().flex_none().pt(6).pb(2).font_semibold().text_color(sensitive ? t.ansi3 : t.foreground)
+          .child(sensitive ? "Sensitive" : "The lead decides alone"));
+        for (const d of LEAD_DECISIONS) {
+          if (Boolean(d.sensitive) !== sensitive) continue;
+          const row = id + "-" + d.key;
+          list.child(div().id(row + "-row").flex_none().py(2).px(4).rounded(4).hover(s => s.bg(t.hover)).tooltip(d.tip)
+            .child(this.devCheckbox(t, row, d.label, checked.includes(d), (value, cx) => save(cx, { [d.key]: value }))));
+        }
+      }
+      return panel.child(list).child(div().flex_none().pt(4).text_size(11).text_color(t.dim)
+        .child("Within your request only. Each choice is recorded."));
     });
   }
 
@@ -3406,6 +3478,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         guarded ? `Start the lead in ${folder}` : roles ? this.leadSummary(roles.lead, cx) : "Reload settings and try again",
         (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded ? t.ansi3 : null)))
       .child(this.integrationMenu(t, roles))
+      .child(this.decisionsMenu(t, roles))
       .child(this.awayButton(t))
       .child(this.boardButton(t))
       .when(Boolean(decisions), el => el.child(decisions))
@@ -3814,7 +3887,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   devCheckbox(t, id, label, checked, change, disabled = false, compact = false) {
     return Checkbox.new(id).accessibility_label(label).checked(checked).disabled(disabled)
-      .on_change((value, cx) => { if (!disabled) change(value); cx.notify(); })
+      .on_change((value, cx) => { if (!disabled) change(value, cx); cx.notify(); })
       .child(h_flex().gap(8).items_center().when(!disabled, el => el.cursor_pointer())
         .child(h_flex().flex_none().size(16).rounded(4).border_1().border_color(checked ? t.accent : t.dim)
           .items_center().justify_center().when(checked, (el) => el.bg(t.accent).text_color(t.background).child("✓")))
@@ -4071,8 +4144,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip)
           .when(value === "push" || value === "auto", el => el.text_color(t.ansi3).opacity(lead.integration === value ? 1 : 0.75)))))
       .child(note(INTEGRATIONS.find(i => i.value === lead.integration).tip))
-      .when(lead.integration === "auto", el => el.child(note(AUTO_NEVER).text_color(t.foreground)).child(note(AUTO_FLAGGED).text_color(t.foreground)))
-      .when(lead.integration !== "auto", el => el.child(note("The lead still asks for deletions, migrations, CI, dependencies, secrets and anything it doubts.")))
+      .child(note(AUTO_NEVER).text_color(t.foreground))
+      .when(lead.integration === "auto", el => el.child(note(AUTO_FLAGGED).text_color(t.foreground)))
       .child(this.devCheckbox(t, "s-lead-watch", "Wake on events", lead.watch !== false,
         value => { lead.watch = value; }))
       .child(note("When idle, the lead checks dev updates and ready tickets even if this tab is hidden. Each wake uses your plan."))
