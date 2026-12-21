@@ -7,11 +7,11 @@
  * Call poll(cx) on mount and every 500 ms while visible (reads at most every 2 s).
  * Notify on dev changes, defer project switches during edits and call close() on Board teardown.
  */
-import { div, svg } from "gpui-kit";
+import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, NumberInput, Popup, Radio, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { exec, appHome, props, settings, terminals } from "herdr";
 import { motionMs, radius, type } from "./director.js";
-import { activitySignal, agentTile, badge, button, card, chip, countPill, data, emptyState, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, statusPillColor, toast, transition } from "./components.js";
+import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, statusPillColor, toast, transition } from "./components.js";
 import { openEditor } from "./editor.js";
 
 const OWNERS = [["lead", "Lead"], ["dev", "Dev"], ["user", "You"]];
@@ -313,7 +313,7 @@ function titleLines(title, width, size) {
 
 function estimateLabel(t, estimate) {
   return h_flex().flex_none().items_center().gap(4).text_color(t.secondary)
-    .child(svg("mods/claudex/brand/clock.svg").size(16).text_color(t.secondary))
+    .child(directorIcon(t, "clock", t.secondary, 16))
     .child(div().text_size(13).child(`Est. ${estimate}`));
 }
 
@@ -1201,7 +1201,7 @@ export class TicketsPart {
       })
       .child(h_flex().items_center().flex_none()
         .child(sectionLabel(t, "Your decision / " + d.linked_tickets[0]).flex_1().text_color(t.action))
-        .child(iconButton(t, draft, "cxt-answer-close", "×", "Close (Esc)", this.saving ? null : cancel).text_size(20)))
+        .child(iconButton(t, draft, "cxt-answer-close", directorIcon(t, "close"), "Close (Esc)", this.saving ? null : cancel)))
       .child(decisionText().flex_none().font_bold().text_size(type.title).child(d.question))
       .child(v_flex().flex_none().role("radio_group").gap(12).children(d.options.map(option)))
       .child(h_flex().flex_none().items_center().flex_wrap().gap(8)
@@ -1231,7 +1231,7 @@ export class TicketsPart {
     const detail = lead ? age(d.answered_at) : d.kind === "external_wait" ? "External wait" : "User choice";
     const item = card(t, !lead && !resolved).id(`cxt-decision-${d.id}`).flex_none().bg(t.panel).p(20).text_size(type.control)
       .when(!lead && !resolved && this.width >= 680, el => el.relative()
-        .child(svg("mods/claudex/brand/decision.svg").absolute().top(8).right(12).w(172).h(45).text_color(t.action)))
+        .child(directorIcon(t, "decision", t.action, 172).absolute().top(8).right(12).h(45)))
       .child(row().gap(16)
         .child(sectionLabel(t, heading + " / " + d.linked_tickets[0]).flex_none().text_color(resolved ? t.muted : t.action))
         .child(chip(t, d.id + " · " + detail))
@@ -1757,10 +1757,10 @@ export class TicketsPart {
         .child(countPill(t, tickets.length).px(compact ? 4 : 8).py(2))
         .child(div().flex_1())
         .when(status === "backlog" || status === "todo", el => el.child(iconButton(t, this, "cxt-add-" + status,
-          "+", "New ticket in " + STATUS_LABEL[status], this.form || this.saving ? null : (_, cx) => {
+          directorIcon(t, "plus"), "New ticket in " + STATUS_LABEL[status], this.form || this.saving ? null : (_, cx) => {
             cx.stop_propagation();
             this.startForm(null, cx, status);
-          }).size(compact ? 22 : 32).text_size(20).text_color(t.secondary)))
+          }).size(compact ? 22 : 32)))
         .when(working, el => el.child(activitySignal(t, status).tooltip("Dev working")));
       const group = v_flex().id("cxt-group-" + status).bg(t.panel).rounded(radius.panel).overflow_hidden().child(header);
       if (stacked) group.flex_none().items_stretch();
@@ -1819,7 +1819,7 @@ export class TicketsPart {
       .child(button(t, this, "cxt-all-decisions", this.view.showDecisions ? "✓ Show all" : "Show all",
         (_, cx) => this.setView({ showDecisions: !this.view.showDecisions }, cx))
         .tooltip("Include deferred, answered, dropped, acknowledged and reverted decisions"))
-      .child(button(t, this, "cxt-new-decision", "+ Decision", (_, cx) => this.startDecision("add", null, cx), "primary")
+      .child(button(t, this, "cxt-new-decision", "Decision", (_, cx) => this.startDecision("add", null, cx), "primary", directorIcon(t, "plus", t.ink))
         .tooltip("Ask a question about one or more tickets")));
     return header
       .when(Boolean(this.watch), el => el.child(div().id("cxt-watch").min_w(0).truncate().text_size(12)
@@ -1841,7 +1841,7 @@ export class TicketsPart {
       }).tooltip("Show or hide board filters").when(this.filtersOpen || count > 0, el => el.border_color(t.action)))
       .child(button(t, this, "cxt-done", showDone ? "✓ Show done" : "Show done", (_, cx) => toggleDone(cx), "ghost")
         .tooltip(doneTip).text_color(showDone ? t.action : t.secondary))
-      .child(button(t, this, "cxt-new", "+ New ticket", busy ? null : (_, cx) => add(cx), "primary")
+      .child(button(t, this, "cxt-new", "New ticket", busy ? null : (_, cx) => add(cx), "primary", directorIcon(t, "plus", t.ink))
         .tooltip(busy ? "Finish editing the current ticket first" : "Add a ticket"));
   }
 

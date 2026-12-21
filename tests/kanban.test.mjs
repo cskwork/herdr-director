@@ -409,7 +409,7 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   const h = host();
   await h.open("board");
   const header = h.labels.slice(0, 11);
-  assert.deepEqual(header.slice(-6), ["Board layout", "Default", "Auto", "Filters · 0", "Show done", "+ New ticket"]);
+  assert.deepEqual(header.slice(-6), ["Board layout", "Default", "Auto", "Filters · 0", "Show done", "New ticket"]);
   assert.ok(h.styles.some(([s, color]) => s === "Board layout" && color === "dim"));
   assert.ok(h.tips.includes("Fixed-width columns") && h.tips.includes("Fit columns to the window"));
   assert.equal(h.elements.get("cxt-header").children.at(-1), h.elements.get("cxt-new"));

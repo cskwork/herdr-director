@@ -345,7 +345,10 @@ test("progress uses the open Files cache, supports zero and clears stale or inel
 
 test("the bar counts open decisions even on closed tickets and jumps to To decide", async () => {
   const h = host();
-  h.tickets = [{ ...ticket, status: "done", decisions: [{ status: "open" }, { status: "deferred" }] }];
+  h.tickets = [{ ...ticket, status: "done", decisions: [
+    { id: "D-1", status: "open", linked_tickets: [ticket.id] },
+    { id: "D-2", status: "deferred", linked_tickets: [ticket.id] },
+  ] }];
   await h.tick(2000);
   h.main.decisionButton(palette("dark"));
   assert.deepEqual(h.labels.slice(-2), ["Decisions", "1"]);
@@ -357,7 +360,8 @@ test("the bar counts open decisions even on closed tickets and jumps to To decid
   h.main.decisionButton(palette("dark"));
   assert.deepEqual(h.labels.slice(-2), ["Decisions", "0"]);
   h.tickets[0].decisions[1].status = "open";
-  await h.openFiles();
+  const files = await h.openFiles();
+  assert.equal(files.tickets.pendingDecision(ticket).id, "D-2");
   h.main.decisionButton(palette("dark"));
   assert.deepEqual(h.labels.slice(-2), ["Decisions", "1"]);
 });
