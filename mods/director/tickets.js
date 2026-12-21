@@ -108,16 +108,16 @@ export function ticketColumns(sorted, view) {
   return groups;
 }
 
-// Every change goes through claudex-ticket, which holds the project's ticket lock for the lead and the view
+// Every change goes through director-ticket, which holds the project's ticket lock for the lead and the view
 // alike. By absolute path through python3, so neither PATH nor a lost +x bit matters.
-export const ticketCli = () => `${appHome()}/mods/claudex/bin/claudex-ticket`;
+export const ticketCli = () => `${appHome()}/mods/director/bin/director-ticket`;
 // The user's own actions, outside any checkout: only these are ever sent to the lead.
 export const ticketQueue = () => `${appHome()}/data/claudex/ticket-queue.json`;
 
 export async function ticketCommand(args, run = exec) {
   const r = await run("python3", [ticketCli(), ...args], { timeout: 15000 });
   if (r?.code === 0) return r.stdout;
-  const error = new Error((r?.stderr || r?.stdout || `claudex-ticket exited ${r?.code}`).replace(/claudex-ticket: /g, "").trim());
+  const error = new Error((r?.stderr || r?.stdout || `director-ticket exited ${r?.code}`).replace(/director-ticket: /g, "").trim());
   error.code = r?.code;
   throw error;
 }
@@ -1874,7 +1874,7 @@ export class TicketsPart {
     if (this.error && !editing && !answering) return root.child(note(this.error, t.ansi1));
     if (!this.items) return root.child(note("Loading tickets…"));
 
-    const omitted = this.omitted ? ` (${this.omitted} older tickets omitted: claudex-ticket list --all)` : "";
+    const omitted = this.omitted ? ` (${this.omitted} older tickets omitted: director-ticket list --all)` : "";
     root.child(this.header(t, seg, "Include done and canceled tickets" + omitted));
     if (!board) {
       const shown = listTickets(this.items, this.view.showDone);

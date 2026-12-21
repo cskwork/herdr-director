@@ -22,7 +22,7 @@ export const PERMISSION = {
   dontAsk: ["Don't ask", "Refuses anything not pre-approved"],
 };
 
-// {label, tip, danger} of a Claude Code permission mode (raw string from claudex-status).
+// {label, tip, danger} of a Claude Code permission mode (raw string from director-status).
 export function claudePermission(mode) {
   const p = PERMISSION[mode];
   if (p) return { label: p[0], tip: p[1], danger: mode === "bypassPermissions" };

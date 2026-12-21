@@ -1,4 +1,4 @@
-"""Tests of bin/claudex-status and bin/claudex-statusline (synthetic transcripts, rollouts and snapshots)."""
+"""Tests of bin/director-status and bin/director-statusline (synthetic transcripts, rollouts and snapshots)."""
 import importlib.machinery
 import importlib.util
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-BIN = Path(__file__).resolve().parent.parent / "mods" / "claudex" / "bin"
+BIN = Path(__file__).resolve().parent.parent / "mods" / "director" / "bin"
 
 
 def _load(name, file):
@@ -21,8 +21,8 @@ def _load(name, file):
     return mod
 
 
-cs = _load("claudex_status", "claudex-status")
-sl = _load("claudex_statusline", "claudex-statusline")
+cs = _load("director_status", "director-status")
+sl = _load("director_statusline", "director-statusline")
 
 NOW_MS = int(time.time() * 1000)
 
@@ -492,13 +492,13 @@ def test_never_fails_when_engine_code_raises(env, monkeypatch):
 def test_cli_runs_as_script(tmp_path):
     """The executable itself prints JSON and exits 0, even for terminals hc does not know."""
     env = dict(os.environ, XDG_CACHE_HOME=str(tmp_path), PATH=str(tmp_path))
-    res = subprocess.run([sys.executable, str(BIN / "claudex-status"), "no-such-terminal-zz"],
+    res = subprocess.run([sys.executable, str(BIN / "director-status"), "no-such-terminal-zz"],
                          capture_output=True, text=True, env=env, timeout=10, check=False)
     assert res.returncode == 0
     assert json.loads(res.stdout)["no-such-terminal-zz"]["engine"] is None
 
 
-# ---------------------------------------------------------------- claudex-statusline
+# ---------------------------------------------------------------- director-statusline
 
 STATUS_JSON = {
     "hook_event_name": "Status", "session_id": "s-9", "transcript_path": "/tmp/x.jsonl", "cwd": "/nowhere",
@@ -515,7 +515,7 @@ def _statusline(tmp_path, stdin: bytes, **extra):
     env = {"HOME": str(home), "XDG_CACHE_HOME": str(tmp_path / "cache"), "PATH": os.environ.get("PATH", "")}
     env.update(extra)
     start = time.monotonic()
-    res = subprocess.run([sys.executable, str(BIN / "claudex-statusline")], input=stdin, capture_output=True,
+    res = subprocess.run([sys.executable, str(BIN / "director-statusline")], input=stdin, capture_output=True,
                          env=env, timeout=20, check=False)
     return res, time.monotonic() - start, home
 
@@ -547,10 +547,10 @@ def test_basic_statusline_skips_claude(tmp_path):
 
 
 def test_statusline_config_dir_and_self_reference(tmp_path):
-    """$CLAUDE_CONFIG_DIR settings are used; a statusLine that is claudex-statusline itself is ignored."""
+    """$CLAUDE_CONFIG_DIR settings are used; a statusLine that is director-statusline itself is ignored."""
     conf = tmp_path / "conf"
     conf.mkdir()
-    (conf / "settings.json").write_text(json.dumps({"statusLine": {"command": "claudex-statusline"}}))
+    (conf / "settings.json").write_text(json.dumps({"statusLine": {"command": "director-statusline"}}))
     res, _, _ = _statusline(tmp_path, json.dumps(STATUS_JSON).encode(), CLAUDE_CONFIG_DIR=str(conf))
     assert res.stdout.decode().strip() == "Opus 5.5 · ctx 9% · $1.60"
     (conf / "settings.json").write_text(json.dumps({"statusLine": {"command": "echo from-conf"}}))
@@ -1343,7 +1343,7 @@ def test_agy_dev_status_from_flags(env, monkeypatch):
     _agy_home(env, {"model": "Model A (High)"})
     env["terms"]["t5"] = {"address": "t5", "cwd": "/work/app", "created_ms": NOW_MS, "pid": 50,
                           "labels": {"claudex.engine": "agy"}, "status": {"app": "antigravity", "state": "done"}}
-    env["procs"][50] = [(50, ["python3", "claudex-dev", "_feed", "agy"]),
+    env["procs"][50] = [(50, ["python3", "director-dev", "_feed", "agy"]),
                         (51, ["/opt/agy", "--dangerously-skip-permissions", "--model", "model-a-low",
                               "--effort", "low", "--settings", "{}"])]
     st = _run_status("t5")["t5"]

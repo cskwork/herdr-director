@@ -61,7 +61,7 @@ export default class UiTest extends Claudex {
         if (!updates.releases && !this.loadingNotes) {
           this.loadingNotes = true;
           cx.spawn(async (cx) => {
-            const r = await exec("python3", [`${appHome()}/mods/claudex/bin/claudex-update`, "changelog"], { timeout: 60000 });
+            const r = await exec("python3", [`${appHome()}/mods/director/bin/director-update`, "changelog"], { timeout: 60000 });
             try { updates.releases = JSON.parse(r.stdout).releases; } catch { updates.releases = []; }
             cx.notify();
           });
@@ -111,7 +111,7 @@ export default class UiTest extends Claudex {
     const activate = (_, cx) => { this.saved = !this.saved; cx.notify(); };
     const close = () => closeOverlay(props().overlay);
     return v_flex().size_full().p(24).gap(16).rounded(radius.dialog).bg(t.backdrop).text_color(t.text).font_family(t.type.ui)
-      .child(panelHeader(t, "Director", { icon: image("mods/claudex/brand/Director.svg").size(40),
+      .child(panelHeader(t, "Director", { icon: image("mods/director/brand/Director.svg").size(40),
         subtitle: "You direct. Your AI team delivers.", actions: [
           button(t, this, "motion", this.reduce ? "Reduced motion" : "Motion on", toggle),
           iconButton(t, this, "close", "×", "Close", close)] }))

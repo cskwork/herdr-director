@@ -75,7 +75,7 @@ cd herdr-director
 ```
 
 The installer checks Herdr, `hc`, Git and Python before it changes anything. It adds the Director tab to
-Herdr's **New tab** menu, installs the `director` and `claudex` skills for Claude Code and copies the command-line tools to `~/.local/bin`.
+Herdr's **New tab** menu, installs the `director` skill for Claude Code and copies the command-line tools to `~/.local/bin`.
 Run `./install.sh --help` for the options.
 
 ### 2. Open the tab
@@ -447,10 +447,9 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
 
 ### Upgrading from Claudex
 
-For a linked checkout, wait for an idle moment before the first update. There is nothing to migrate.
-Use `director-dev`, `director-ticket` and the other `director-*` commands. `claudex-*` still works,
-including in old briefs. The `director` and `claudex` skills read the same playbook. All project files,
-worktrees, accounts and settings stay where they are. Messages still start with `Claudex:` so running leads can read them.
+Use `director-dev`, `director-ticket` and the other `director-*` commands, including when
+following an older brief. Claude Code uses the `director` skill. See the maintenance procedure
+below before updating a linked checkout.
 
 Every `CLAUDEX_*` environment variable also accepts `DIRECTOR_*`. Set one spelling per option.
 If both differ, the old value wins with a warning, even when it is empty.
@@ -509,13 +508,13 @@ git pull --ff-only && ./install.sh
 <summary>Install locations, backups and automatic updates</summary>
 
 The installer adds the Herdr extension, the **New tab** entry, editor shortcuts and the lead's instructions.
-It installs the `director` and `claudex` skills for Claude Code and copies the command-line tools to `~/.local/bin`.
+It installs the `director` skill for Claude Code and copies the command-line tools to `~/.local/bin`.
 Use `--no-bin` to skip those copies. Director runs its own copies from the extension folder.
 
-The installer links both skills into extra Claude accounts it detects or finds in `accounts.claude`
-in `config.json`. Launching a Claude lead or dev on another account also adds missing links there.
+The installer links the skill into extra Claude accounts it detects or finds in `accounts.claude`
+in `config.json`. Launching a Claude lead or dev on another account also adds a missing link there.
 Director only retargets links it owns. It skips occupied Director command and skill names even with
-`--backup`. You can still use the corresponding `claudex-*` command or `claudex` skill.
+`--backup`. Resolve the conflict before using that command or skill.
 If a foreign command is inside the mod itself, installation stops to keep that directory intact.
 
 Director keeps its data in `~/.config/herdr-app/data/claudex/` (Herdr's default). The installer records
@@ -573,7 +572,7 @@ The bar, `director-dev lead-sync` and update checks follow the checkout's `VERSI
 If Director can't read a valid version there, it uses the one recorded at install time.
 
 `--link` also installs a Git `commit-msg` hook for all worktrees unless you set `core.hooksPath`. When you
-change `mods/claudex/`, `install.sh` or `skill/`, stage `README.md` too or explain why it needs no update in a
+change `mods/director/`, `install.sh` or `skill/`, stage `README.md` too or explain why it needs no update in a
 commit trailer such as `Docs: internal refactor, no visible change`. Merges and `release: v…` commits are exempt.
 Use `git commit --no-verify` only as a last resort.
 

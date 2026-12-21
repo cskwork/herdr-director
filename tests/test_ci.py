@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-BIN = Path(__file__).resolve().parents[1] / "mods/claudex/bin"
+BIN = Path(__file__).resolve().parents[1] / "mods/director/bin"
 SHA, OTHER = "a" * 40, "b" * 40
 PR = "https://github.com/acme/shop/pull/42"
 LINK = "https://github.com/acme/shop/actions/runs/10/job/1"
@@ -51,10 +51,10 @@ esac
     (root / "pull").write_text(json.dumps({"head": {"sha": SHA}}))
 
     def ticket(*args):
-        return subprocess.check_output([BIN / "claudex-ticket", "--root", root, *args], text=True)
+        return subprocess.check_output([BIN / "director-ticket", "--root", root, *args], text=True)
 
     def watch(cmd="ci", *args):
-        return json.loads(subprocess.check_output([BIN / "claudex-watch", cmd, "--root", root,
+        return json.loads(subprocess.check_output([BIN / "director-watch", cmd, "--root", root,
                                                    "--data", data, "--devs", "[]", *args], timeout=10))
 
     def settings(enabled=True, wake=True):
@@ -144,7 +144,7 @@ def test_stale_ticket_or_pr_and_in_flight_revision_change(ci):
     ci.watch()
     assert ci.show()["ci"]["final"] and not ci.watch("scan")["pending"]
     ci.ticket("ci", "T-1", "--revision", SHA)
-    (ci.root / "replace").write_text(f'"{BIN}/claudex-ticket" ci T-1 --revision {OTHER} >/dev/null')
+    (ci.root / "replace").write_text(f'"{BIN}/director-ticket" ci T-1 --revision {OTHER} >/dev/null')
     ci.watch()
     assert ci.show()["ci"]["revision"] == OTHER and ci.show()["ci"]["checked_at"] is None
     assert not ci.watch("scan")["pending"]
@@ -221,7 +221,7 @@ def test_disable_during_fetch_and_closed_ticket_reject_result(ci):
     assert ci.show()["ci"]["checked_at"] is None
     ci.settings()
     ci.due()
-    (ci.root / "replace").write_text(f'"{BIN}/claudex-ticket" done T-1')
+    (ci.root / "replace").write_text(f'"{BIN}/director-ticket" done T-1')
     ci.watch()
     assert ci.show()["ci"]["final"] and ci.show()["ci"]["checked_at"] is None
     assert not ci.watch("scan", "--claim")["pending"]

@@ -22,7 +22,7 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 
-log = logging.getLogger("claudex-ticket")
+log = logging.getLogger("director-ticket")
 
 ASSIGNEES = ("lead", "dev", "user")
 PHASES = ("preparing", "reviewing", "integrating", "fixing")
@@ -1698,7 +1698,7 @@ def main(argv: list[str]) -> int:
             print("Warning: DIRECTOR_DEBUG and CLAUDEX_DEBUG differ. Using CLAUDEX_DEBUG.", file=sys.stderr)
         debug = os.environ["CLAUDEX_DEBUG"]
     logging.basicConfig(level=logging.DEBUG if debug else logging.WARNING,
-                        format="claudex-ticket: %(message)s")
+                        format="director-ticket: %(message)s")
     terminal = os.environ.get("HC_TERMINAL_ID")
     if terminal:
         try:
@@ -1706,7 +1706,7 @@ def main(argv: list[str]) -> int:
             entry = json.loads((home / "data/claudex/leads.json").read_text(encoding="utf-8")).get(terminal)
             if isinstance(entry, dict):
                 import runpy
-                runpy.run_path(str(Path(__file__).resolve().with_name("claudex-dev")))["warn_lead"](entry)
+                runpy.run_path(str(Path(__file__).resolve().with_name("director-dev")))["warn_lead"](entry)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, ImportError):
             pass  # A warning must never change command output or exit status.
     args = parser().parse_args(argv)

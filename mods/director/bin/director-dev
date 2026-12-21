@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""claudex-dev: drive visible Herdr agent devs (interactive TUI) for a Claudex lead.
+"""director-dev: drive visible Herdr agent devs (interactive TUI) for a Claudex lead.
 
 Part of Claudex (a Herdr mod): the lead is the session the user talks to; devs are agent sessions it
 drives, each in its own worktree, watched live in the Claudex tab. A dev is a herdr-core terminal WITHOUT a pane. The
 lead talks to it with `hc send` / `hc keys` and follows its agent status (`hc get`: status.state, turn). CONTRACT.md
 is the source of truth for settings, commands and labels.
 
-    claudex-dev start <name> --cwd DIR [--task T] [--engine KEY] [--model M] [--effort E]
+    director-dev start <name> --cwd DIR [--task T] [--engine KEY] [--model M] [--effort E]
                       [--mode yolo|safe|auto] [--account DIR|default] [--dry-run]
-    claudex-dev ask   <name> --file PROMPT.md [--if-clean BASE_OID] [--expect OUT] [--log LOG] [--timeout S]
-    claudex-dev run   <name> --cwd DIR --file PROMPT.md [start options] [--expect OUT] [--log LOG]
+    director-dev ask   <name> --file PROMPT.md [--if-clean BASE_OID] [--expect OUT] [--log LOG] [--timeout S]
+    director-dev run   <name> --cwd DIR --file PROMPT.md [start options] [--expect OUT] [--log LOG]
                       [--timeout S] [--keep]
-    claudex-dev wait  <name> [--expect OUT] [--log LOG] [--timeout S]
-    claudex-dev reply <name> <text...> | --file F | --keys KEY... [--expect OUT] [--log LOG] [--timeout S]
-    claudex-dev note  <slug> TEXT | --file F | --cancel N
-    claudex-dev inbox (<slug> | --mine) [--read N | --done N] [--json]
-    claudex-dev stop  <name> [--log LOG]
-    claudex-dev engines [--json]            (known dev engines and project permissions)
-    claudex-dev lead-sync [--ack] [--json] (check or acknowledge the installed lead playbook)
-    claudex-dev context [--engine KEY] [--json] (read the shared lead context)
-    claudex-dev state (--show | --file F) [--engine KEY] (read or replace the handoff)
-    claudex-dev memory add FACT | rm FACT | show (shared project preferences)
-    claudex-dev integration [--json]        (lead integration level: ask, merge, push or auto)
-    claudex-dev decisions [--json]          (what the lead decides alone in this project)
-    claudex-dev ls    [--all]               (devs of the current repository; --all: every project)
-    claudex-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
+    director-dev wait  <name> [--expect OUT] [--log LOG] [--timeout S]
+    director-dev reply <name> <text...> | --file F | --keys KEY... [--expect OUT] [--log LOG] [--timeout S]
+    director-dev note  <slug> TEXT | --file F | --cancel N
+    director-dev inbox (<slug> | --mine) [--read N | --done N] [--json]
+    director-dev stop  <name> [--log LOG]
+    director-dev engines [--json]            (known dev engines and project permissions)
+    director-dev lead-sync [--ack] [--json] (check or acknowledge the installed lead playbook)
+    director-dev context [--engine KEY] [--json] (read the shared lead context)
+    director-dev state (--show | --file F) [--engine KEY] (read or replace the handoff)
+    director-dev memory add FACT | rm FACT | show (shared project preferences)
+    director-dev integration [--json]        (lead integration level: ask, merge, push or auto)
+    director-dev decisions [--json]          (what the lead decides alone in this project)
+    director-dev ls    [--all]               (devs of the current repository; --all: every project)
+    director-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
 
 run    uses --task or the first Markdown heading in the brief, then the slug. Separate start needs --task
        for a title. Only a new dev that finishes successfully is stopped. Keep it open with --keep.
@@ -89,7 +89,7 @@ Full engines run the base command plus Claudex's flags:
             Folder trust for this invocation: -c 'projects={"/resolved/cwd"={trust_level="trusted"}}'
     claude  yolo: --dangerously-skip-permissions; model: --model M; effort: --effort E (Claude Code's own flag,
             low|medium|high|xhigh|max: no MAX_THINKING_TOKENS mapping is needed); --settings JSON with
-            "statusLine" = claudex-statusline (when installed) and, in yolo, "skipDangerousModePermissionPrompt"
+            "statusLine" = director-statusline (when installed) and, in yolo, "skipDangerousModePermissionPrompt"
     agy     yolo: --dangerously-skip-permissions; model: --model M; effort: --effort E (none|low|medium|high|xhigh|
             max); folder trust for this session only: --settings '{"trustedWorkspaces":["/resolved/cwd"]}' unless
             the base has its own --settings. Safe adds nothing: Antigravity's own agent mode decides (Auto by default).
@@ -138,7 +138,7 @@ from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
-log = logging.getLogger("claudex-dev")
+log = logging.getLogger("director-dev")
 PREFIX = "cx-"
 READY_S = 90
 POLL_S = 3.0
@@ -404,7 +404,7 @@ def _resolve_account(engine: str, saved: str, account: str | None, multi: bool) 
         return requested
     default = _norm(f"~/.{engine}")
     if (requested or default) != (saved or default):
-        raise AccountMismatch(f"claudex-dev: --account {account} differs from the dev account in Settings. "
+        raise AccountMismatch(f"director-dev: --account {account} differs from the dev account in Settings. "
                               "Multiple account devs are off (Settings > Devs).")
     return saved
 
@@ -434,7 +434,7 @@ def link_claude_skill(dest: Path, target: Path, owned: dict) -> dict | None:
 
 
 def ensure_claude_skill(data: Path, account: str) -> None:
-    """Link both installed skills on first launch of an extra account, including custom skill roots."""
+    """Link the installed skill on first launch of an extra account, including custom skill roots."""
     if not account or not Path(account).is_absolute():
         return
     folder = None
@@ -444,7 +444,7 @@ def ensure_claude_skill(data: Path, account: str) -> None:
         if not account_dir.is_dir() or account_dir.resolve() == (Path.home() / ".claude").resolve():
             return
         if data.is_dir():
-            update = runpy.run_path(str(Path(__file__).resolve().with_name("claudex-update")))
+            update = runpy.run_path(str(Path(__file__).resolve().with_name("director-update")))
             locks = update["installation_locks"](data)
             folder = ticket_api().Folder(os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
             folder.lock()
@@ -459,23 +459,15 @@ def ensure_claude_skill(data: Path, account: str) -> None:
         sources = {e["label"]: Path(path).parent for path, e in owned.items()
                    if isinstance(e.get("label"), str) and Path(path).is_absolute()}
         parent = (account_dir / "skills").resolve()
-        changed = False
-        for name in ("claudex", "director"):
-            source = sources.get(f"skills/{name}/SKILL.md")
-            if source is None and name == "claudex" and not isinstance(files, list):
-                source = Path.home() / ".claude/skills/claudex"
-            if not source or source.is_symlink() or not source.is_dir() or parent == source.parent.resolve():
-                continue
-            dest = parent / name
-            try:
-                entry = link_claude_skill(dest, source, owned)
-            except OSError as exc:
-                log.warning("Cannot link %s: %s", dest, exc)
-                continue
-            if entry and owned.get(str(dest)) != entry:
-                owned[str(dest)] = entry
-                changed = True
-        if changed and folder and isinstance(files, list):
+        source = sources.get("skills/director/SKILL.md")
+        if source is None and not isinstance(files, list):
+            source = Path.home() / ".claude/skills/director"
+        if not source or source.is_symlink() or not source.is_dir() or parent == source.parent.resolve():
+            return
+        dest = parent / "director"
+        entry = link_claude_skill(dest, source, owned)
+        if entry and owned.get(str(dest)) != entry and folder and isinstance(files, list):
+            owned[str(dest)] = entry
             manifest["files"] = list(owned.values())
             folder.write("install.json", json.dumps(manifest, indent=2) + "\n")
     except (OSError, ValueError, RuntimeError) as exc:
@@ -536,10 +528,10 @@ class DevSettings:
             return
         if "engines" in self.dev or self.multi:
             keys = ", ".join(sorted(self.allowed))
-            raise EngineMismatch(f"claudex-dev: --engine {picked} is not allowed. "
-                                 f"Allowed engines: {keys}. See Settings > Devs or claudex-dev engines.")
+            raise EngineMismatch(f"director-dev: --engine {picked} is not allowed. "
+                                 f"Allowed engines: {keys}. See Settings > Devs or director-dev engines.")
         extra = f" or {self.lead_engine} (Lead can also be dev)" if len(self.allowed) > 1 else ""
-        raise EngineMismatch(f"claudex-dev: --engine {picked} is not allowed: devs run on {self.default}{extra}. "
+        raise EngineMismatch(f"director-dev: --engine {picked} is not allowed: devs run on {self.default}{extra}. "
                              "See Settings (Lead: Lead can also be dev; Devs).")
 
     def command(self, key: str, cwd: str, agent_command: str, *, pin: bool = False) -> tuple[list[str], bool]:
@@ -574,17 +566,17 @@ class DevSettings:
         if not listing:
             self.check_engine(key)
         if key not in FULL_ENGINES and any(v is not None for v in (model, effort, account)):
-            raise EngineMismatch(f"claudex-dev: basic engine {key} does not support --model, --effort or --account")
+            raise EngineMismatch(f"director-dev: basic engine {key} does not support --model, --effort or --account")
         mode = mode or (agent or {}).get("mode", dev.get("mode", "yolo"))
         if mode not in MODES and not listing:
-            raise EngineMismatch(f"claudex-dev: invalid mode for {key}. Check Settings > Devs.")
+            raise EngineMismatch(f"director-dev: invalid mode for {key}. Check Settings > Devs.")
         if mode == "auto" and key not in AUTO_FLAGS and not listing:
-            raise EngineMismatch(f"claudex-dev: --mode auto is not supported by {key}. See Settings > Devs.")
+            raise EngineMismatch(f"director-dev: --mode auto is not supported by {key}. See Settings > Devs.")
         try:
             base, installed = self.command(key, cwd, _text((agent or {}).get("command")), pin=mode == "auto" and not listing)
         except ValueError as exc:
             if not listing and mode == "auto":
-                raise EngineMismatch(f"claudex-dev: --mode auto requires a valid {key} base command.") from exc
+                raise EngineMismatch(f"director-dev: --mode auto requires a valid {key} base command.") from exc
             if not listing:
                 raise
             log.warning("invalid base command for %s: %s", key, exc)
@@ -600,7 +592,7 @@ class DevSettings:
         if key not in ACCOUNT_ENV:
             # Antigravity keeps its sign-in in the OS keyring, not in a folder: one account, never switched.
             if account not in (None, "", "default"):
-                raise AccountMismatch(f"claudex-dev: {key} has one signed-in account: --account is not supported")
+                raise AccountMismatch(f"director-dev: {key} has one signed-in account: --account is not supported")
             return spec
 
         # The role still limits which accounts may be saved, even when its defaults no longer apply.
@@ -637,12 +629,12 @@ def resolve_spec(root: str, engine: str = "", model: str | None = None, effort: 
         agents = settings.dev.get("agents")
         saved = agents.get(configured) if isinstance(agents, dict) and isinstance(configured, str) else None
         if isinstance(saved, dict) and saved.get("mode") == "auto":
-            raise EngineMismatch("claudex-dev: saved engine for --mode auto is unavailable. Check Settings > Devs.")
+            raise EngineMismatch("director-dev: saved engine for --mode auto is unavailable. Check Settings > Devs.")
     spec = settings.spec(canon(engine) or settings.default, cwd, model=model, effort=effort, mode=mode, account=account)
     if spec.mode == "auto":
         error = auto_error(spec, cwd or root)
         if error:
-            raise EngineMismatch(f"claudex-dev: --mode auto unavailable for {spec.engine}. {error} See Settings > Devs.")
+            raise EngineMismatch(f"director-dev: --mode auto unavailable for {spec.engine}. {error} See Settings > Devs.")
     return spec
 
 
@@ -841,11 +833,11 @@ def auto_error(spec: DevSpec, cwd: str) -> str:
 
 
 def statusline_command() -> str:
-    """claudex-statusline beside this script or on PATH, '' when not installed."""
-    here = Path(__file__).resolve().parent / "claudex-statusline"
+    """director-statusline beside this script or on PATH, '' when not installed."""
+    here = Path(__file__).resolve().parent / "director-statusline"
     if here.is_file() and os.access(here, os.X_OK):
         return str(here)
-    return shutil.which("claudex-statusline") or ""
+    return shutil.which("director-statusline") or ""
 
 
 def build_argv(spec: DevSpec) -> list[str]:
@@ -1220,7 +1212,7 @@ def stuck(dev: DevTerminal, st: str, log_path: str) -> int:
     term = dev.address
     save_log(term, log_path)
     what = "blocked (asking something)" if st == "blocked" else "in error"
-    log.error("%s is %s. Its screen:\n%s\nAnswer with: claudex-dev reply %s <text> | --keys KEY...",
+    log.error("%s is %s. Its screen:\n%s\nAnswer with: director-dev reply %s <text> | --keys KEY...",
               dev.display(), what, screen(term), dev.name)
     return 3
 
@@ -1513,7 +1505,7 @@ def number_lock(root: str):
 
 def ticket(root: str, *args: str) -> str:
     """Automatic ticket changes must not select the lead's project."""
-    cli = Path(__file__).resolve().with_name("claudex-ticket")
+    cli = Path(__file__).resolve().with_name("director-ticket")
     return subprocess.run(["python3", str(cli), *args, "--root", root],
                           env={**os.environ, "HC_TERMINAL_ID": ""},
                           capture_output=True, text=True, check=True, timeout=5).stdout
@@ -1571,7 +1563,7 @@ def away_parser(sub) -> None:
 
 @lru_cache(maxsize=1)
 def ticket_api() -> SimpleNamespace:
-    return SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
+    return SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("director-ticket"))))
 
 
 # ---------------------------------------------------------------- shared lead context
@@ -1671,7 +1663,7 @@ def lead_context(root: Path, settings: DevSettings, engine: str) -> dict:
 
     return {"state": state, "memory": memory, "claude_memory": existing(indexes),
             "instructions": existing(paths), "instructions_truncated": truncated,
-            "reminder": "Read .claudex/learned.md with claudex-ticket learned."}
+            "reminder": "Read .claudex/learned.md with director-ticket learned."}
 
 
 def print_context(data: dict) -> None:
@@ -1767,7 +1759,7 @@ def edit_context(root: Path, args, entry: object) -> None:
 # ---------------------------------------------------------------- lead playbook
 
 def installed_playbook(data: Path, cache: dict | None = None) -> dict:
-    path = data.parents[1] / "mods/claudex/lead/LEAD.md"
+    path = data.parents[1] / "mods/director/lead/LEAD.md"
     if not path.is_file():
         path = data / "lead/LEAD.md"
     manifest = data / "install.json"
@@ -1787,7 +1779,7 @@ def installed_playbook(data: Path, cache: dict | None = None) -> dict:
     info = _read_json(manifest)
     linked = info.get("mode") == "link"
     if linked:
-        update = runpy.run_path(str(Path(__file__).resolve().with_name("claudex-update")))
+        update = runpy.run_path(str(Path(__file__).resolve().with_name("director-update")))
         version = update["installed_version"](data, info)
     else:
         version = info.get("version")
@@ -1824,7 +1816,7 @@ def warn_lead(entry: dict) -> None:
         else:
             reason = f'this lead read an older playbook ({version_label(status["version"])} → {version})'
         message = (f'Claudex: {reason}. Re-read {installed["path"]} '
-                   'in full now, then run `claudex-dev lead-sync --ack`.')
+                   'in full now, then run `director-dev lead-sync --ack`.')
         print(" ".join(message.splitlines()), file=sys.stderr)
 
 
@@ -1930,7 +1922,7 @@ def check_dispatch(dev: DevTerminal, mandate: str, used: int | None = None, *,
     if not mandate and (not m or m.get("returned_at")):
         return items
     if not mandate or not m or m["id"] != mandate or m["stopped_at"] is not None or time.time() >= m["until"]:
-        raise ValueError("Dispatch on hold. Check claudex-dev away show and the mandate ID.")
+        raise ValueError("Dispatch on hold. Check director-dev away show and the mandate ID.")
     if not items or any(t["id"] not in m["tickets"] or snapshot(t) != m["scope"][t["id"]]["snapshot"]
                         or t.get("assignee") != "dev" or t.get("paused_at")
                         or t.get("status") not in ("todo", "doing", "review") or t.get("waiting_on")
@@ -1999,7 +1991,7 @@ def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec, mandate
         info = old
     else:
         if spec.engine not in FULL_ENGINES and not spec.installed:
-            raise EngineMismatch(f"claudex-dev: engine {spec.engine} is not installed. Check claudex-dev engines.")
+            raise EngineMismatch(f"director-dev: engine {spec.engine} is not installed. Check director-dev engines.")
         if old:
             hc("rm", dev.address)
             items = check_dispatch(dev, mandate, len(peers))  # removal can outlast the remaining mandate
@@ -2049,7 +2041,7 @@ def start(name: str, cwd: str, task: str = "", effort: str | None = None, model:
             if dialog:
                 if dialog[0] == "bypass" and spec.mode != "yolo":
                     raise StartupBlocked(f"{term} shows Claude Code's {dialog[0]} dialog (mode {spec.mode}: answer it with "
-                                       f"`claudex-dev reply {name} --keys ...`):\n{text}")
+                                       f"`director-dev reply {name} --keys ...`):\n{text}")
                 if dialog[0] not in answered:
                     hc("keys", dev.address, *dialog[1])
                     answered.add(dialog[0])
@@ -2069,7 +2061,7 @@ def observe_turn(dev: DevTerminal, info: dict | None) -> None:
         return
     observation = dict(slug=dev.name, instance=dev.instance, state=state(info), turn=(info or {}).get("turn"))
     try:
-        subprocess.run(["python3", str(Path(__file__).resolve().with_name("claudex-watch")), "observe",
+        subprocess.run(["python3", str(Path(__file__).resolve().with_name("director-watch")), "observe",
                         "--data", str(SETTINGS_DIR), "--root", dev.root, "--devs", json.dumps([observation])],
                        capture_output=True, check=True, timeout=3)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -2211,7 +2203,7 @@ def check_expect(dev: DevTerminal, expect: str) -> int:
                     return 1
             return 0
     if ticket_id := paused_ticket(dev):
-        print(f"claudex-dev: {dev.display()} paused by the user ({ticket_id}); the dev is kept", file=sys.stderr)
+        print(f"director-dev: {dev.display()} paused by the user ({ticket_id}); the dev is kept", file=sys.stderr)
         return 5
     log.error("%s ended without writing %s:\n%s", dev.display(), expect, screen(dev.address, 12))
     return 1
@@ -2317,7 +2309,7 @@ def reply(name: str, text: str = "", file: str = "", keys: list[str] | None = No
         log.error("%s is not running", term)
         return finish_turn(dev, 4, expect, missing_at_start=True)
     if st not in IDLE | STUCK:
-        log.error("%s is %s: wait for it first (claudex-dev wait %s)", dev.display(), st, name)
+        log.error("%s is %s: wait for it first (director-dev wait %s)", dev.display(), st, name)
         return 1
     if file:
         path = Path(file).resolve()
@@ -2468,9 +2460,9 @@ class Inbox:
         # hc waits for drafts to settle. Its own guard closes the race with a new turn.
         # A timeout may already have delivered the line. Leave that reservation in place.
         result = hc_call("send", "--json", dev.address, "--if", "idle",
-                         "Claudex: run claudex-dev inbox --mine in your worktree. "
+                         "Claudex: run director-dev inbox --mine in your worktree. "
                          "Handle open notes within your brief and mark each finished note with "
-                         "claudex-dev inbox --mine --done N.", timeout=SEND_TIMEOUT_S)
+                         "director-dev inbox --mine --done N.", timeout=SEND_TIMEOUT_S)
         if not result.returncode:
             return True
         mismatch = "status_mismatch" in (result.stdout + result.stderr)
@@ -2582,7 +2574,7 @@ def parser() -> argparse.ArgumentParser:
         if cmd in {"start", "run"}:
             p.add_argument("--cwd", required=cmd == "run")
             p.add_argument("--task", default="")
-            p.add_argument("--engine", metavar="KEY", default="", help="see claudex-dev engines")
+            p.add_argument("--engine", metavar="KEY", default="", help="see director-dev engines")
             p.add_argument("--model", help="full engines only")
             p.add_argument("--effort", help="full engines only")
             p.add_argument("--mode", choices=MODES, default="")

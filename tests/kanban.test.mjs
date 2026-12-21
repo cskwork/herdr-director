@@ -1,12 +1,12 @@
 // Exercise Tickets with the Files panel's real segment buttons and a fake Herdr host.
 import test from "node:test";
-import { devEngine } from "../mods/claudex/director.js";
+import { devEngine } from "../mods/director/director.js";
 import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 function load(name, result, imports = {}) {
-  const source = readFileSync(new URL("../mods/claudex/" + name + ".js", import.meta.url), "utf8")
+  const source = readFileSync(new URL("../mods/director/" + name + ".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   return Function(...Object.keys(imports), source + "\nreturn " + result)(...Object.values(imports));
 }
@@ -685,7 +685,7 @@ test("Board and List move only backlog tickets to todo without opening the drawe
     h.draw();
     assert.ok(!h.elements.has("cxt-drawer") && !h.clicks.has("cxt-T-5-todo"));
     await h.render();
-    assert.deepEqual(h.commands[1], ["python3", "/app/mods/claudex/bin/claudex-ticket", "set", "T-5",
+    assert.deepEqual(h.commands[1], ["python3", "/app/mods/director/bin/director-ticket", "set", "T-5",
       "--root", "/repo", "--by", "user", "--json", "--status=todo", "--queue", "/app/data/claudex/ticket-queue.json"]);
     assert.deepEqual(h.commands.map(cmd => cmd[2]), ["board", "set", "board"]);
     assert.ok(!h.elements.has("cxt-drawer") && !h.elements.has("cxt-T-5-todo"));
@@ -715,7 +715,7 @@ test("a card opens the existing editor, offers backlog and saves a status-only c
   h.items = tickets.map(t => t.id === "T-2" ? { ...t, status: "doing" } : t);
   h.part.refresh(h.cx);
   await h.render();
-  assert.deepEqual(h.commands[1], ["python3", "/app/mods/claudex/bin/claudex-ticket", "set", "T-2",
+  assert.deepEqual(h.commands[1], ["python3", "/app/mods/director/bin/director-ticket", "set", "T-2",
     "--root", "/repo", "--by", "user", "--json", "--if-revision", "opaque-1", "--status=doing",
     "--queue", "/app/data/claudex/ticket-queue.json"]);
   assert.equal(h.commands[2][2], "board");
@@ -870,7 +870,7 @@ test("Depends on sends edits to the CLI, keeps invalid drafts and clears with no
   const form = h.part.form;
   assert.equal(form.dependsOn.value(), "T-1");
   form.dependsOn.set_value("T-2");
-  h.saveError = "claudex-ticket: T-2 cannot depend on itself";
+  h.saveError = "director-ticket: T-2 cannot depend on itself";
   await h.click("save");
   assert.ok(h.commands.at(-2).includes("--depends-on=T-2"));
   assert.ok(h.labels.includes("T-2 cannot depend on itself"));

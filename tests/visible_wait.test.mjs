@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
 const waiting = "Waiting for this window to be on screen to set up Director…";
 

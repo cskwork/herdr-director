@@ -1,6 +1,7 @@
 __pycache__/
 .pytest_cache/
-mods/claudex/gpui-kit.d.ts
-mods/claudex/herdr.d.ts
+mods/director/gpui-kit.d.ts
+mods/director/herdr.d.ts
+/.director/
 /.claudex/
 /.remember/

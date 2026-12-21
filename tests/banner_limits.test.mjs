@@ -1,13 +1,13 @@
 // Render the real lead, team and dev banners against a small GPUI tree recorder.
 import test from "node:test";
 import { directorHost } from "./director-host.js";
-import { palette, paneHeader } from "../mods/claudex/director.js";
+import { palette, paneHeader } from "../mods/director/director.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import * as terms from "../mods/claudex/terms.js";
+import * as terms from "../mods/director/terms.js";
 
-const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
 const theme = palette("dark");
 const five = { label: "5h", percent: 13.2, resets_at: 1893456000 };
@@ -65,7 +65,7 @@ test("the session or terminal engine identifies devs independently of their numb
     const nodes = render("feed", 440, true, { session: engine && { ...dev, engine },
       devLabels: { "claudex.number": String(number), "claudex.engine": label } })("claudex-dev-t2");
     assert.ok(labels(nodes).includes(`Dev 0${number}`));
-    const icon = nodes.find(node => node.path === `mods/claudex/brand/${symbol}.svg`);
+    const icon = nodes.find(node => node.path === `mods/director/brand/${symbol}.svg`);
     assert.equal(icon?.attrs.text_color, color);
   }
 });
@@ -206,7 +206,7 @@ test("legacy settings allow the lead engine, and a dev on a removed agent still 
   assert.deepEqual(off.filter(el => el.attrs.font_semibold && el.attrs.border_1).map(el => labels(tree(el))[0]), ["Codex"]);
 });
 
-// roles() keeps Claude's saved /claude-b, but without the lead on that account claudex-dev starts it on the default one.
+// roles() keeps Claude's saved /claude-b, but without the lead on that account director-dev starts it on the default one.
 test("the team header keeps plan usage in badge tooltips at every width", () => {
   for (const stacked of [true, false]) for (const width of [200, 380, 700, 1200]) {
     const header = team(width, stacked);

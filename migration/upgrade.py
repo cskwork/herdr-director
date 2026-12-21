@@ -17,9 +17,7 @@ import recovery
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent
 STAGED = HERE.name.startswith("retry-") and SOURCE.name == ".director-migration"
-UPDATER = (HERE / "updater" if STAGED else SOURCE / "mods/claudex/bin/claudex-update")
-if not STAGED and not UPDATER.is_file():
-    UPDATER = SOURCE / "mods/director/bin/director-update"
+UPDATER = HERE / "updater" if STAGED else SOURCE / "mods/director/bin/director-update"
 journal.owned(UPDATER)
 api = runpy.run_path(str(UPDATER))
 
@@ -80,8 +78,14 @@ def installer(action, raw_home, flags, *, guard):
         command = shlex.join([str(SOURCE / "install.sh"), *flags])
         raise ValueError(f"Older updater holds the installation lock. After it exits, run {command}")
     gate, lock = api["installation_locks"](data, inherit=True, maintenance=action == "rollback")
-    if (data / "install.json").exists() and (SOURCE / "mods/director/mod.json").is_file() and action == "install":
-        stage(home, None)
+    manifest = data / "install.json"
+    if action == "install" and manifest.exists():
+        # Both generations still use this data directory during the source move.
+        # A dangling link is also evidence of a skipped preparation release.
+        files = api["read_json"](manifest).get("files") or []
+        if os.path.lexists(home / "mods/claudex") or any(
+                isinstance(entry, dict) and entry.get("label") == "mods/claudex" for entry in files):
+            stage(home, None)
     if guard:
         return
     for fd, key in ((gate, "_DIRECTOR_GATE_FD"), (lock, "_DIRECTOR_LOCK_FD")):

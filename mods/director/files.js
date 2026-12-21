@@ -27,7 +27,7 @@ const POLL_MS = 10000, DEBOUNCE_MS = 300;
 const FEW_WORKTREES = 6;                    // more than this: the selector shows the useful ones and "+N"
 const USAGE_ROWS = 4, TREE_HEIGHT = 28, CHANGE_HEIGHT = 40;
 const usageColor = (t, level, normal) => level === "out" ? t.danger : level === "high" ? t.attention : normal;
-const fileIcon = (t) => svg("mods/claudex/brand/file.svg").size(16).flex_none().text_color(t.muted);
+const fileIcon = (t) => svg("mods/director/brand/file.svg").size(16).flex_none().text_color(t.muted);
 const MARK = { M: "M", T: "M", A: "A", C: "A", "?": "A", D: "D", R: "R", U: "U" };
 
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
@@ -749,7 +749,7 @@ export class FilesPart {
     const branch = w.branch || `detached ${w.head?.slice(0, 7) || "HEAD"}`;
     const detail = h_flex().gap(8).items_center().h(paneHeader.metrics).min_w(0).text_color(t.secondary)
       .tooltip(`Git · ${base(this.mainPath)}\n${w.path}\n${branch}\nTickets: ${this.tickets?.path}`)
-      .child(svg("mods/claudex/brand/branch.svg").size(16).flex_none())
+      .child(svg("mods/director/brand/branch.svg").size(16).flex_none())
       .child(data(t, w.branch ? this.worktreeName(w) : branch).flex_1().min_w(0).truncate().text_ellipsis_middle());
     if (agent) {
       const dev = h_flex().items_center().flex_1().min_w(0).gap(8)

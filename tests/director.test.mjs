@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { agentIdentity, buttonSize, dark, light, palette, resolveType, type } from "../mods/claudex/director.js";
+import { agentIdentity, buttonSize, dark, light, palette, resolveType, type } from "../mods/director/director.js";
 import { directorHost } from "./director-host.js";
 
 function contrast(first, second) {
@@ -71,7 +71,7 @@ test("dev marks and accents follow the engine in both appearances", () => {
       const identity = agentIdentity(t, engine);
       assert.equal(identity.symbol, symbol);
       assert.equal(identity.color, color);
-      assert.ok(existsSync(new URL("../mods/claudex/brand/" + symbol + ".svg", import.meta.url)));
+      assert.ok(existsSync(new URL("../mods/director/brand/" + symbol + ".svg", import.meta.url)));
     }
   }
 });

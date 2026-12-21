@@ -1,4 +1,4 @@
-"""Run claudex-update with a local bare origin and a stub installer."""
+"""Run director-update with a local bare origin and a stub installer."""
 import json
 import os
 import subprocess
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-CLI = Path(__file__).resolve().parents[1] / "mods/claudex/bin/claudex-update"
+CLI = Path(__file__).resolve().parents[1] / "mods/director/bin/director-update"
 INITIAL = """# Changelog
 
 ## [1.0.9] - 2026-12-18

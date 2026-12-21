@@ -56,7 +56,7 @@ update() {
   [ -f "$state" ] && [ "$(git hash-object "$state")" = "$snapshot" ] || return 0
   export _DIRECTOR_GATE_FD=8 _DIRECTOR_LOCK_FD=9
   head="$(git rev-parse HEAD)" || return 1
-  paths=(install.sh VERSION hooks migration mods/claudex mods/director skill)
+  paths=(install.sh VERSION hooks migration mods/director skill)
   # Compare with the last successful install, including after a skipped or failed update.
   git diff --quiet "$previous" "$head" -- "${paths[@]}"
   rc=$?
@@ -65,13 +65,13 @@ update() {
     echo "Claudex: auto-update could not compare ${previous:0:7} with HEAD; run ./install.sh to update by hand." >&3
     return 0
   fi
-  local review=(install.sh hooks migration mods/claudex/bin/claudex-update)
-  if [[ -e mods/director/mod.json || ! -f mods/claudex/mod.json ]] ||
+  local review=(install.sh hooks migration mods/director/bin/director-update)
+  if [[ ! -f mods/director/mod.json ]] ||
      ! git diff --quiet "$previous" "$head" -- "${review[@]}" ||
      ! git diff --quiet HEAD -- "${review[@]}" ||
      [[ -n $(git ls-files --others --exclude-standard -- migration) ]]; then
     echo "Claudex: install.sh or hooks/ changed, or upgrade code needs review, so nothing was run. Review" \
-      "\`git diff ${previous:0:7} ${head:0:7} -- install.sh hooks migration mods/claudex/bin/claudex-update\`, then run ./install.sh." >&3
+      "\`git diff ${previous:0:7} ${head:0:7} -- install.sh hooks migration mods/director/bin/director-update\`, then run ./install.sh." >&3
     return 0
   fi
   changed="$(git diff --name-only "$previous" "$head" -- "${paths[@]}")"

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""claudex-statusline: Claude Code `statusLine` command for the sessions Claudex starts.
+"""director-statusline: Claude Code `statusLine` command for the sessions Claudex starts.
 
-Claudex passes it with `claude --settings '{"statusLine":{"type":"command","command":"claudex-statusline","padding":0}}'`.
+Claudex passes it with `claude --settings '{"statusLine":{"type":"command","command":"director-statusline","padding":0}}'`.
 On each refresh Claude Code pipes its statusline JSON on stdin; this command
 
 1. saves it, plus `"saved_at"` (epoch seconds), atomically as `$XDG_CACHE_HOME/claudex/claude/$HC_TERMINAL_ID.json`
-   (the snapshot `claudex-status` reads; nothing is saved when HC_TERMINAL_ID is unset or stdin is not a JSON object);
+   (the snapshot `director-status` reads; nothing is saved when HC_TERMINAL_ID is unset or stdin is not a JSON object);
 2. runs the user's OWN statusline command with the same stdin and prints its output, so their statusline is unchanged.
    The user's command is `statusLine.command` from `$CLAUDE_CONFIG_DIR/settings.json` (default
-   `~/.claude/settings.json`). A command that is claudex-statusline itself is ignored. `CLAUDEX_USER_STATUSLINE`
+   `~/.claude/settings.json`). A command that is director-statusline itself is ignored. `CLAUDEX_USER_STATUSLINE`
    in the environment overrides it (empty = none);
 3. without a user command (or when it prints nothing), prints a compact line: `Opus 5.5 · ctx 9% · $1.60`.
 
@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 USER_TIMEOUT_S = 10
-SELF = ("claudex-statusline", "director-statusline")
+SELF = "director-statusline"
 
 
 def cache_root() -> Path:
@@ -71,14 +71,14 @@ def user_command(data: dict) -> str | None:
                   "Using CLAUDEX_USER_STATUSLINE.", file=sys.stderr)
         cmd = os.environ["CLAUDEX_USER_STATUSLINE"]
     if cmd is not None:
-        return cmd.strip() if cmd.strip() and not any(name in cmd for name in SELF) else None
+        return cmd.strip() if cmd.strip() and SELF not in cmd else None
     config = os.environ.get("CLAUDE_CONFIG_DIR")
     folder = Path(os.path.expanduser(config)) if config else Path.home() / ".claude"
     if not folder.is_absolute():
         return None
     line = _read_json(folder / "settings.json").get("statusLine")
     cmd = line.get("command") if isinstance(line, dict) else None
-    return cmd if isinstance(cmd, str) and cmd.strip() and not any(name in cmd for name in SELF) else None
+    return cmd if isinstance(cmd, str) and cmd.strip() and SELF not in cmd else None
 
 
 def run_user(cmd: str, raw: bytes) -> str:
@@ -141,10 +141,10 @@ def compact_line(data: dict) -> str:
 
 def main() -> int:
     if sys.argv[1:] in (["-h"], ["--help"]):
-        print("usage: claudex-statusline\n" + __doc__)
+        print("usage: director-statusline\n" + __doc__)
         return 0
     if sys.argv[1:]:
-        print("usage: claudex-statusline", file=sys.stderr)
+        print("usage: director-statusline", file=sys.stderr)
         return 2
     raw = b""
     data: dict = {}

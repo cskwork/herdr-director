@@ -1,4 +1,4 @@
-"""Tests of bin/claudex-dev: names, state, settings, argv per engine/mode, labels, start/ask/wait/reply on a fake hc."""
+"""Tests of bin/director-dev: names, state, settings, argv per engine/mode, labels, start/ask/wait/reply on a fake hc."""
 import importlib.machinery
 import importlib.util
 import json
@@ -12,11 +12,11 @@ from threading import Barrier, Event
 
 import pytest
 
-_PATH = Path(__file__).resolve().parent.parent / "mods" / "claudex" / "bin" / "claudex-dev"
-_loader = importlib.machinery.SourceFileLoader("claudex_dev", str(_PATH))
-_spec = importlib.util.spec_from_loader("claudex_dev", _loader)
+_PATH = Path(__file__).resolve().parent.parent / "mods" / "director" / "bin" / "director-dev"
+_loader = importlib.machinery.SourceFileLoader("director_dev", str(_PATH))
+_spec = importlib.util.spec_from_loader("director_dev", _loader)
 cd = importlib.util.module_from_spec(_spec)
-sys.modules["claudex_dev"] = cd  # dataclasses look their module up
+sys.modules["director_dev"] = cd  # dataclasses look their module up
 _loader.exec_module(cd)
 
 
@@ -84,7 +84,7 @@ def test_state_more(info, expected):
 
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
-    """Isolated config.json / state.json, no env overrides, no claudex-statusline."""
+    """Isolated config.json / state.json, no env overrides, no director-statusline."""
     monkeypatch.delenv("HERDR_APP_HOME", raising=False)
     monkeypatch.setattr(cd, "CONFIG", tmp_path / "config.json")
     monkeypatch.setattr(cd, "STATE", tmp_path / "state.json")
@@ -614,10 +614,10 @@ def test_claude_argv_yolo_and_safe(settings, monkeypatch):
     assert json.loads(argv[argv.index("--settings") + 1]) == {"skipDangerousModePermissionPrompt": True}
     assert argv[-4:] == ["--model", "opus", "--effort", "max"]
     assert cd.build_argv(_spec("claude", mode="safe")) == ["env", "-u", "CLAUDE_CONFIG_DIR", "claude"]
-    monkeypatch.setattr(cd, "statusline_command", lambda: "/opt/my bin/claudex-statusline")
+    monkeypatch.setattr(cd, "statusline_command", lambda: "/opt/my bin/director-statusline")
     safe = cd.build_argv(_spec("claude", mode="safe"))
     assert json.loads(safe[safe.index("--settings") + 1]) == {
-        "statusLine": {"type": "command", "command": "'/opt/my bin/claudex-statusline'"}}
+        "statusLine": {"type": "command", "command": "'/opt/my bin/director-statusline'"}}
 
 
 def test_claude_argv_never_repeats_flags(settings):
@@ -765,7 +765,7 @@ def test_codex_trust_only_resolved_worktree(settings, monkeypatch, base, mode):
 
 
 class FakeHC:
-    """Answers the hc commands claudex-dev runs; `get` replays a list of terminal states."""
+    """Answers the hc commands director-dev runs; `get` replays a list of terminal states."""
 
     def __init__(self, states, screen="line\n" * 3 + "Do you want to run rm -rf build? (y/n)"):
         self.states = list(states)  # each: None (gone), "starting", or (state, turn)
@@ -852,10 +852,10 @@ def fake(monkeypatch, tmp_path):
         hc.launched(cd.run_args("x", str(tmp_path), _spec("codex"), "Task", str(tmp_path)))
 
         def dispatch(argv, **kwargs):
-            if argv[:2] == ["python3", str(_PATH.with_name("claudex-watch"))]:
+            if argv[:2] == ["python3", str(_PATH.with_name("director-watch"))]:
                 assert argv[argv.index("--data") + 1] == str(tmp_path / "private")
                 return run(argv, **kwargs)
-            if argv[:2] == ["python3", str(_PATH.with_name("claudex-ticket"))]:
+            if argv[:2] == ["python3", str(_PATH.with_name("director-ticket"))]:
                 assert Path(argv[argv.index("--root") + 1]).resolve().is_relative_to(tmp_path.resolve())
                 return run(argv, **kwargs)
             return (run if argv[0] == "git" else hc)(argv, **kwargs)
@@ -936,7 +936,7 @@ def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, cap
         hc.launched(cd.run_args(name, str(work), _spec("codex"), "Task", str(repo)))
     assert cd.main(args) == 5
     assert json.loads((repo / ".claudex/tickets.json").read_text())["tickets"] == [paused]
-    assert capsys.readouterr().err == f"claudex-dev: (Dev #1 · {name}) paused by the user (T-7); the dev is kept\n"
+    assert capsys.readouterr().err == f"director-dev: (Dev #1 · {name}) paused by the user (T-7); the dev is kept\n"
     assert not hc.states and not hc.sent("kill") and not hc.sent("rm") and not hc.sent("read")
 
 
@@ -976,9 +976,9 @@ def test_ask_blocked_prints_screen(fake, tmp_path, caplog):
     """A dev that blocks mid-turn: exit 3, its last screen lines on stderr, log saved."""
     fake([("idle", 0), ("working", 0), ("blocked", 0)])
     logf = tmp_path / "logs" / "dev.log"
-    with caplog.at_level("ERROR", logger="claudex-dev"):
+    with caplog.at_level("ERROR", logger="director-dev"):
         assert cd.ask("x", _brief(tmp_path), log_path=str(logf)) == 3
-    assert "rm -rf build" in caplog.text and "claudex-dev reply x" in caplog.text
+    assert "rm -rf build" in caplog.text and "director-dev reply x" in caplog.text
     assert logf.read_text().endswith("(y/n)")
 
 
@@ -1529,12 +1529,12 @@ def test_label_project_skips_unavailable_hc(tmp_path, monkeypatch, error):
 
 def test_start_claude_links_installed_skill_only_for_launch(started, settings, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    skill = tmp_path / ".claude/skills/claudex"
+    skill = tmp_path / ".claude/skills/director"
     skill.mkdir(parents=True)
     account = tmp_path / ".claude-work"
     account.mkdir()
     settings.write(state={"projects": {settings.root: {"dev": {"engine": "claude", "account": str(account)}}}})
-    dest = account / "skills/claudex"
+    dest = account / "skills/director"
     started([None, ("idle", 0)])
     cd.start("fix", str(tmp_path), dry_run=True)
     assert not dest.parent.exists()
@@ -1742,7 +1742,7 @@ def test_engine_override_refused(started, settings, caplog, cmd, lead_engine, pe
         assert cd.resolve_spec(settings.root, engine=engine).account == ""
     flags = ["--dry-run"] if cmd == "start" else ["--file", _brief(settings.tmp)]
     assert cd.main([cmd, "fix", "--cwd", settings.root, "--engine", requested, *flags]) == 2
-    assert caplog.messages == [f"claudex-dev: --engine {requested} is not allowed: devs run on codex{extra}. "
+    assert caplog.messages == [f"director-dev: --engine {requested} is not allowed: devs run on codex{extra}. "
                                "See Settings (Lead: Lead can also be dev; Devs)."]
     assert not hc.calls
 
@@ -1794,7 +1794,7 @@ def test_account_override_refused(started, settings, caplog, cmd, multi, account
     settings.write(state={"projects": {settings.root: {"dev": dev}}})
     extra = ["--dry-run"] if cmd == "start" else ["--file", _brief(settings.tmp)]
     assert cd.main([cmd, "fix", "--cwd", settings.root, "--account", account, *extra]) == 2
-    assert caplog.messages == [f"claudex-dev: --account {account} differs from the dev account in Settings. "
+    assert caplog.messages == [f"director-dev: --account {account} differs from the dev account in Settings. "
                                "Multiple account devs are off (Settings > Devs)."]
     assert not hc.calls
 
@@ -2711,7 +2711,7 @@ def test_inbox_dev_feed_can_find_tools_and_custom_home(settings, monkeypatch, tm
     args = cd.run_args("x", str(tmp_path), _spec("codex"), "Task", str(tmp_path))
     launch = args[args.index("--") + 1:]
     assert launch[:2] == ["env", "HERDR_APP_HOME=" + home]
-    probe = "import os,shutil; print(os.environ['HERDR_APP_HOME']); print(shutil.which('claudex-dev'))"
+    probe = "import os,shutil; print(os.environ['HERDR_APP_HOME']); print(shutil.which('director-dev'))"
     output = subprocess.check_output([*launch[:6], sys.executable, "-c", probe], text=True)
     assert output.splitlines() == [home, str(_PATH.resolve())]
 

@@ -7,9 +7,9 @@
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
 //   answers their questions, reviews and integrates; it brings you only what is yours to decide.
-// · The DEVS (Codex, Claude, Antigravity or another Herdr agent) run in herdr-core terminals without a pane, driven by the lead with `claudex-dev`.
+// · The DEVS (Codex, Claude, Antigravity or another Herdr agent) run in herdr-core terminals without a pane, driven by the lead with `director-dev`.
 //   Pick one in Devs to watch its feed until you go back or it exits. You never need to talk to a dev.
-// · Each header shows its session (from `claudex-status`) in its engine's own words: Claude Code → effort,
+// · Each header shows its session (from `director-status`) in its engine's own words: Claude Code → effort,
 //   permission mode, context, cost, usage limits, skill; Codex → reasoning, access preset (approvals + sandbox),
 //   context, usage limits with reset times, tokens; Antigravity (agy, devs only) → effort, permission mode, weekly
 //   limit; plus the account and working folder. Settings (gear)
@@ -158,9 +158,9 @@ const changedPlaybookCopy = s => !s.current && s.version === s.current_version &
 const limitLabels = (engine) => engine === "claude" ? ["5h", "week"] : engine === "agy" ? ["day", "week"] : ["week"];
 let programs = new Map(), refreshingAgents, nextAgentCheck = 0;
 const DEFAULT_MODELS = { claude: ["opus", "sonnet", "haiku"], codex: [] };  // agy: `agy models` (agyModels)
-const modDir = () => `${appHome()}/mods/claudex`;
+const modDir = () => `${appHome()}/mods/director`;
 const toolPath = (name) => `${modDir()}/bin/${name}`;
-const leadTools = ["claudex-dev", "claudex-ticket", "claudex-restart-lead"];
+const leadTools = ["director-dev", "director-ticket", "director-restart-lead"];
 const interpreter = () => "python3"; // every bundled tool is a Python script (bin/*: #!/usr/bin/env python3)
 const tool = (name, args, timeout) => exec(interpreter(name), [toolPath(name), ...args], { timeout });
 
@@ -221,8 +221,8 @@ function expireUpdate() {
 }
 
 async function updateTool(command, args = []) {
-  const result = await tool("claudex-update", [command, ...args], command === "apply" ? APPLY_MS : 60000);
-  if (result.code !== 0) throw new Error(result.stderr?.trim() || `claudex-update ${command} failed`);
+  const result = await tool("director-update", [command, ...args], command === "apply" ? APPLY_MS : 60000);
+  if (result.code !== 0) throw new Error(result.stderr?.trim() || `director-update ${command} failed`);
   return JSON.parse(result.stdout);
 }
 
@@ -275,7 +275,7 @@ function checkNow(cx) {
     }
     const at = Date.now();
     const result = updates.latest ? null : error
-      ? { ok: false, at, tip: error.replace(/^claudex-update:\s*/, "") }
+      ? { ok: false, at, tip: error.replace(/^director-update:\s*/, "") }
       : { ok: true, at, tip: `Checked ${clock(Number.isInteger(check?.checked_at) ? check.checked_at * 1000 : at)}` };
     updates.result = result;
     redraw();
@@ -298,7 +298,7 @@ function applyUpdate(cx, space, version) {
       if ([...live.values()].some(s => s.message?.pending || s.sending?.()))
         throw new Error("Update deferred, retry when idle. A message is pending.");
       const { to } = await updateTool("apply");
-      if (!to) throw new Error("Missing version from claudex-update apply");
+      if (!to) throw new Error("Missing version from director-update apply");
       if (installation?.mode === "link") installation = { mode: "link", version: to };
       updates.check = { current: to };
       updates.latest = null;
@@ -361,12 +361,12 @@ function accountDefaults(cx, engine, account) {
     try {
       // Match the launch fallback for a saved folder that has disappeared.
       const missing = dir !== "default" && (await exec("test", ["-d", dir], { timeout: 1000 })).code !== 0;
-      const r = await tool("claudex-status", ["defaults", "--engine", engine, "--account", missing ? "default" : dir, "--json"], 5000);
+      const r = await tool("director-status", ["defaults", "--engine", engine, "--account", missing ? "default" : dir, "--json"], 5000);
       if (r.code !== 0) throw new Error();
       const result = JSON.parse(r.stdout);
       entry.model = concrete(result.model_label) || concrete(result.model);
       entry.effort = concrete(result.effort);
-      // Antigravity: one account and how it signed in (claudex-status shows only verified methods).
+      // Antigravity: one account and how it signed in (director-status shows only verified methods).
       entry.auth = validText(result.auth) ? result.auth : "";
       entry.accountLabel = validText(result.account?.label) ? result.account.label : "";
     } catch { entry.expires = Date.now() + 30000; }
@@ -374,7 +374,7 @@ function accountDefaults(cx, engine, account) {
   }, { owner: null });
   return entry;
 }
-// Antigravity's models ([{id, label}] from `claudex-status models`, which caches `agy models` a day). Never waits:
+// Antigravity's models ([{id, label}] from `director-status models`, which caches `agy models` a day). Never waits:
 // the first call returns what is known and redraws when the list arrives.
 let agyModelCache = null;
 function agyModels(cx) {
@@ -384,7 +384,7 @@ function agyModels(cx) {
   const entry = agyModelCache = { expires: now + 600000, list, status: list.length ? "ready" : "loading" };
   cx.spawn(async () => {
     try {
-      const r = await tool("claudex-status", ["models", "--engine", "agy", "--json"], 45000);
+      const r = await tool("director-status", ["models", "--engine", "agy", "--json"], 45000);
       const parsed = r.code === 0 ? JSON.parse(r.stdout) : null;
       if (!Array.isArray(parsed)) throw new Error();
       const models = parsed.filter((m) => validText(m?.id)).map((m) => ({ id: m.id, label: validText(m.label) ? m.label : m.id }));
@@ -406,7 +406,7 @@ function agyModels(cx) {
 
 const noteSlug = slug => typeof slug === "string" && /^[a-z0-9_-]+$/.test(slug);
 async function noteCommand(root, cmd, ...args) {
-  const r = await tool("claudex-dev", [cmd, "--root", root, "--data", settingsDir(), ...args], 12000);
+  const r = await tool("director-dev", [cmd, "--root", root, "--data", settingsDir(), ...args], 12000);
   if (r.code !== 0) throw new Error(r.stderr?.trim() || "Cannot access dev notes.");
   return r.stdout.trim();
 }
@@ -484,7 +484,7 @@ function eventMessage(events) {
   const checks = new Set();
   for (const { id, kind } of events) {
     if (kind === "away-ended" && /^M-[1-9]\d*$/.test(id)) {
-      checks.add(`${id} ended, write the return summary if missing (claudex-dev away show)`);
+      checks.add(`${id} ended, write the return summary if missing (director-dev away show)`);
       continue;
     }
     if (!hints.has(kind) || typeof id !== "string" || (id && !/^T-[0-9]+$/.test(id))) return null;
@@ -498,9 +498,9 @@ function ticketMessage(event, status) {
   const { id, kind, assignee, outcome } = event;
   if (kind === "away" || kind === "back") {
     if (!/^M-[1-9]\d*$/.test(id) || !Number.isSafeInteger(event.until)) return;
-    if (kind === "back") return `Claudex: the user is back (mandate ${id}). No new starts. Check claudex-dev away show and write the return summary.`;
+    if (kind === "back") return `Claudex: the user is back (mandate ${id}). No new starts. Check director-dev away show and write the return summary.`;
     if (event.until * 1000 <= Date.now()) return;
-    return `Claudex: the user is away until ${commitDate(event.until * 1000)} (mandate ${id}). Check claudex-dev away show before each dispatch. Use --mandate ${id} and Board decisions.`;
+    return `Claudex: the user is away until ${commitDate(event.until * 1000)} (mandate ${id}). Check director-dev away show before each dispatch. Use --mandate ${id} and Board decisions.`;
   }
   if (kind === "answer" || kind === "drop") {
     const links = event.linked_tickets;
@@ -509,14 +509,14 @@ function ticketMessage(event, status) {
     if (kind === "drop") return `Claudex: the user dropped ${context} without approval. Recheck remaining waits.`;
     if (typeof event.answer !== "string" || !event.answer.trim()) return;
     const answer = [event.answer, event.answer_text].filter(Boolean).map(s => JSON.stringify(oneLine(s))).join(" · ");
-    return `Claudex: the user answered ${context}: ${answer}. Check claudex-ticket show ${links[0]} and remaining waits.`;
+    return `Claudex: the user answered ${context}: ${answer}. Check director-ticket show ${links[0]} and remaining waits.`;
   }
   const title = cut(oneLine(event.title), 120);
   const chars = typeof event.comment === "string" ? Array.from(oneLine(event.comment).trim()) : [];
   const clipped = chars.length > 300;
   const text = clipped ? chars.slice(0, 299).join("") + "…" : chars.join("");
   const comment = text ? ` Comment: ${JSON.stringify(text)}.` : "";
-  const pickup = `"${title}" (assignee ${assignee}). Check the assignment in claudex-ticket show ${id} before dispatch.`;
+  const pickup = `"${title}" (assignee ${assignee}). Check the assignment in director-ticket show ${id} before dispatch.`;
   // Tell the lead only what really happened to the dev.
   const dev = {
     __proto__: null,
@@ -530,17 +530,17 @@ function ticketMessage(event, status) {
     __proto__: null,
     now: `Claudex: the user forced ${id} now: ${pickup} Do it before anything else.${comment}`,
     cancel: `Claudex: the user canceled ${id}: "${title}". ${dev}.${comment} Stop its dev, keep the worktree and branch, and ask the user whether to keep or drop the work.`
-      + (clipped ? ` Read claudex-ticket show ${id}.` : ""),
+      + (clipped ? ` Read director-ticket show ${id}.` : ""),
     pause: status === "backlog"
       ? `Claudex: the user moved ${id} to the backlog: "${title}". ${dev}; leave the ticket and its dev alone until it is moved back to todo.`
       : `Claudex: the user paused ${id}: "${title}". ${dev}; leave the ticket and its dev alone until it is resumed.`,
-    blocked: `Claudex: the user marked ${id} blocked: "${title}". ${dev}.${comment} Stop dispatching it and leave its dev idle; read claudex-ticket show ${id}.`,
+    blocked: `Claudex: the user marked ${id} blocked: "${title}". ${dev}.${comment} Stop dispatching it and leave its dev idle; read director-ticket show ${id}.`,
     close: `Claudex: the user closed ${id}: "${title}". Stop working on it: stop its dev, remove its worktree once its work is merged; ask the user before dropping unmerged work.`,
-    resume: `Claudex: the user resumed ${id}: "${title}". Continue it (claudex-ticket show ${id}); its dev keeps its context.${comment}`,
+    resume: `Claudex: the user resumed ${id}: "${title}". Continue it (director-ticket show ${id}); its dev keeps its context.${comment}`,
     implement: `Claudex: the user approved implementation of ${id}: ${pickup} Read the investigation report.`
       + (assignee === "lead" ? "" : " Write a new brief. Reuse its idle dev only with ask --if-clean at the original base, otherwise restart from the report in a fresh worktree.") + comment,
     reopen: `Claudex: the user reopened ${id}: ${pickup} Pick it up again.${comment}`,
-    comment: `Claudex: the user commented on ${id}: "${title}".${comment} Read claudex-ticket show ${id}, then act on it or answer with claudex-ticket comment ${id} --by lead.`,
+    comment: `Claudex: the user commented on ${id}: "${title}".${comment} Read director-ticket show ${id}, then act on it or answer with director-ticket comment ${id} --by lead.`,
     new: `Claudex: the user added ${id}: ${pickup} Pick it up.${comment}`,
   }[kind];
 }
@@ -614,7 +614,7 @@ export default class Claudex extends View {
     if (this.part === "launcher") {
       if (checking()) { this.lost = true; return; }
       this.launcherFocus = focused();
-      // Open where the tab we came from is (like a new Claude or zsh tab): claudex-open passes its cwd as `from`,
+      // Open where the tab we came from is (like a new Claude or zsh tab): director-open passes its cwd as `from`,
       // the palette leaves focus on the previous terminal for a moment.
       this.launcherFrom = { cwd: norm(P.from || this.launcherFocus?.cwd), space: P.from ? null : this.launcherFocus?.space };
       this.excludedTabs = new Set();
@@ -769,7 +769,7 @@ export default class Claudex extends View {
       this.settingsRev = rev;
       cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
     });
-    // claudex-restart-lead writes data/claudex/restart.json {terminal, at}; consumed once (marked done) by our lead.
+    // director-restart-lead writes data/claudex/restart.json {terminal, at}; consumed once (marked done) by our lead.
     cx.timer.every(1000, (cx) => {
       if (!this.ready || this.building || !this.onScreen() || this.readingRestart) return;
       const lead = this.leadOf(this.inTab());
@@ -925,7 +925,7 @@ export default class Claudex extends View {
 
   async loadEngines() {
     try {
-      const result = await exec("env", [`HERDR_APP_HOME=${appHome()}`, "python3", toolPath("claudex-dev"), "engines", "--json"],
+      const result = await exec("env", [`HERDR_APP_HOME=${appHome()}`, "python3", toolPath("director-dev"), "engines", "--json"],
         { cwd: this.folder(), timeout: 5000 });
       const rows = result.code === 0 && JSON.parse(result.stdout);
       if (!Array.isArray(rows) || !rows.some((e) => e.default)) throw new Error();
@@ -952,7 +952,7 @@ export default class Claudex extends View {
         input.on("change", () => { agent.command = input.value().trim(); });
         this.commandInputs.set(key, input);
       }
-    } catch { this.settingsError = "Cannot list dev engines. Check claudex-dev engines --json and reopen Settings."; }
+    } catch { this.settingsError = "Cannot list dev engines. Check director-dev engines --json and reopen Settings."; }
   }
   engineName(key, reported) {
     const configured = this.config?.engines ?? live.get(this.spaceId)?.engines;
@@ -1060,10 +1060,10 @@ export default class Claudex extends View {
     if (!INTEGRATIONS.some(i => i.value === lead.integration)) lead.integration = "ask";
     const dev = { engine: def.dev || "codex", lead_as_dev: true, ...saved.dev };
     if (!dev.max_concurrent) delete dev.max_concurrent;
-    // Herdr's `antigravity` key is the `agy` engine (claudex-dev reads it the same way); the canonical entry wins.
+    // Herdr's `antigravity` key is the `agy` engine (director-dev reads it the same way); the canonical entry wins.
     dev.engine = engineKey(dev.engine);
     if (Array.isArray(dev.engines)) dev.engines = [...new Set(dev.engines.map(engineKey))];
-    // A superseded agent (Gemini CLI) saved as default or allowed is ignored, as claudex-dev ignores it.
+    // A superseded agent (Gemini CLI) saved as default or allowed is ignored, as director-dev ignores it.
     const hidden = (key) => superseded(key, snapshot.config);
     if (hidden(dev.engine)) dev.engine = validKey(def.dev) && !hidden(engineKey(def.dev)) ? engineKey(def.dev) : "codex";
     if (Array.isArray(dev.engines)) dev.engines = dev.engines.filter((key) => !hidden(key));
@@ -1182,7 +1182,7 @@ export default class Claudex extends View {
   }
   async prepareLead(snapshot) {
     const { lead } = this.roles(snapshot);
-    // Herdr's exec inherits the GUI environment. Match claudex-dev's shlex and assignment expansion,
+    // Herdr's exec inherits the GUI environment. Match director-dev's shlex and assignment expansion,
     // without evaluating the command or reading unrelated environment values into the view.
     const result = await exec("python3", ["-I", "-c", `import json, os, re, shlex, sys
 engine, fallback, directory, *tools = sys.argv[1:]
@@ -1200,7 +1200,7 @@ directory = os.path.realpath(os.path.expanduser(directory)) if directory and dir
 missing = [os.path.basename(t) for t in tools if not os.path.isfile(t) or not os.access(t, os.R_OK)]
 print(json.dumps([words, directory if os.path.isdir(directory) else "", missing, os.environ.get("SHELL") or "bash"]))
 `, lead.engine, this.engineBase(lead.engine, snapshot), lead.account,
-      ...[...leadTools, "claudex-status", "claudex-accounts", "claudex-statusline"].map(toolPath)])
+      ...[...leadTools, "director-status", "director-accounts", "director-statusline"].map(toolPath)])
       .catch(() => { throw new Error("Cannot run python3 to prepare the lead"); });
     if (result.code !== 0) throw new Error(`Cannot parse the ${lead.engine} command. Check config.json, DIRECTOR_${lead.engine.toUpperCase()} and CLAUDEX_${lead.engine.toUpperCase()}.`);
     const [words, dir, missing, shell] = JSON.parse(result.stdout);
@@ -1210,11 +1210,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (lead.account && lead.account !== "default" && !dir) snapshot.notice = `Lead account folder not found: ${lead.account} (the default is used).`;
     snapshot.leadDir = dir;
     snapshot.leadLabel = dir ? base(dir).replace(/^\./, "") : "default";
-    if (dir && !missing.includes("claudex-accounts")) {
+    if (dir && !missing.includes("director-accounts")) {
       try {
-        const accounts = JSON.parse((await tool("claudex-accounts", [], 5000)).stdout);
+        const accounts = JSON.parse((await tool("director-accounts", [], 5000)).stdout);
         snapshot.leadLabel = accounts[lead.engine]?.find((a) => a.dir === dir)?.label || snapshot.leadLabel;
-      } catch { snapshot.toolError ||= "Cannot read accounts with claudex-accounts"; }
+      } catch { snapshot.toolError ||= "Cannot read accounts with director-accounts"; }
     }
     snapshot.leadBase = this.withAccount(words, lead.engine, dir);
     snapshot.leadBase.argv = this.leadEngineFlags(lead, snapshot.leadBase.argv);
@@ -1235,7 +1235,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     let i = 0;
     while (i < argv.length) {
       if (catalog) {
-        // Herdr entries may have env prefixes even inside launchers. Mirror claudex-dev's command positions.
+        // Herdr entries may have env prefixes even inside launchers. Mirror director-dev's command positions.
         if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i])) { i++; continue; }
         if (base(argv[i]) === "env") {
           i++;
@@ -1314,7 +1314,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         let data;
         try { data = JSON.parse(settings || "{}"); } catch { throw new Error("Invalid Claude --settings JSON"); }
         if (safe && data.permissions?.defaultMode === "bypassPermissions") delete data.permissions.defaultMode;
-        data.statusLine = { type: "command", command: `python3 ${quote(toolPath("claudex-statusline"))}`, padding: 0, refreshInterval: 10 };
+        data.statusLine = { type: "command", command: `python3 ${quote(toolPath("director-statusline"))}`, padding: 0, refreshInterval: 10 };
         settings = JSON.stringify(data);
       }
       out.push("--settings", settings);
@@ -1333,7 +1333,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!stamp) return fresh; // Compare an older guarded launcher during pane adoption.
     // The split knows its terminal address only once Bash runs. Stamp before the agent can call either CLI.
     const account = claude ? `CLAUDE_CONFIG_DIR=${quote(this.leadDir || "")} ` : "";
-    const register = action => `${account}python3 ${quote(toolPath("claudex-dev"))} _lead ${action} ${quote(settingsDir())} ${quote(this.project)} ${lead.engine}`;
+    const register = action => `${account}python3 ${quote(toolPath("director-dev"))} _lead ${action} ${quote(settingsDir())} ${quote(this.project)} ${lead.engine}`;
     const start = `${register("start")}; ${fresh}`;
     const run = resume ? `${register("resume")}; ${build([...system, claude ? "--resume" : "resume", resume])} || { ${start}; }` : start;
     return `${run}\n${register("end")}`;
@@ -1341,7 +1341,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   async loadPrompts() {
     const dir = `${modDir()}/lead`, legacy = `${settingsDir()}/lead`;
     const fallback = "You are the Director tech lead of {{PROJECT}}. Delegate implementation to devs with `director-dev`, "
-      + "review and integrate. `director-*` and `claudex-*` are equivalent. Accept both `Claudex:` and `Director:` message prefixes. "
+      + "review and integrate. Use the bundled `director-*` commands. Accept both `Claudex:` and `Director:` message prefixes. "
       + "Read {{LEAD_MD}} in full before acting, then run `director-dev lead-sync --ack`. "
       + "Run `director-dev context` and read the handoff before acting.";
     try {
@@ -1369,12 +1369,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     // Some gallery copies lose executable bits. Provide short-lived launchers for those tools only.
     const bin = `${modDir()}/bin`;
     lines.push(`lead_path=${quote(bin)}:${this.leadBase.path == null ? '"$PATH"' : quote(this.leadBase.path)}`);
-    for (const name of [...leadTools, ...leadTools.map(tool => tool.replace("claudex-", "director-"))]) {
+    for (const name of leadTools) {
       const path = quote(toolPath(name));
       lines.push(`if [[ -f ${path} && ! -x ${path} ]]; then`,
         '  if [[ -z ${shims:-} ]]; then',
         '    shims=$(mktemp -d) || exit 1',
-        '    trap \'rm -f -- "$shims"/claudex-* "$shims"/director-*; rmdir -- "$shims"\' EXIT',
+        '    trap \'rm -f -- "$shims"/director-*; rmdir -- "$shims"\' EXIT',
         '    lead_path="$shims:$lead_path"', '  fi',
         `  printf '%s\\n' '#!/bin/sh' ${quote(`exec ${interpreter(name)} ${path} "$@"`)} > "$shims/${name}" && chmod 700 "$shims/${name}" || exit 1`, "fi");
     }
@@ -1420,12 +1420,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       this.accountMenus[role] = { trigger: cx.focus_handle(), list: cx.focus_handle(), scroll: ScrollHandle.new() };
     }
     cx.spawn(async (cx) => {
-      try { const r = await tool("claudex-accounts", [], 5000); this.accounts = JSON.parse(r.stdout || "{}"); } catch { this.accounts = null; }
+      try { const r = await tool("director-accounts", [], 5000); this.accounts = JSON.parse(r.stdout || "{}"); } catch { this.accounts = null; }
       cx.notify();
     });
   }
   // The Account choices of a role (Settings): its engine's accounts, the default first ("" = the engine's own folder).
-  // A saved folder that is not listed shows as "(missing)" once the list is known (claudex-dev ignores it for devs).
+  // A saved folder that is not listed shows as "(missing)" once the list is known (director-dev ignores it for devs).
   accountChoices(role, R) {
     const list = Array.isArray(this.accounts?.[R.engine]) ? this.accounts[R.engine] : null;
     const out = (list || []).map((a) => ({ value: a.default ? "" : a.dir, label: a.default ? `${a.label} (default)` : a.label, tip: a.dir }));
@@ -1622,7 +1622,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         this.leadDir ? quote(lead.account) : "", true);
       const parts = [...old.prefix, ...old.argv];
       if (claude) parts.push("--settings", quote(JSON.stringify({
-        statusLine: { type: "command", command: "claudex-statusline", padding: 0, refreshInterval: 10 }
+        statusLine: { type: "command", command: "director-statusline", padding: 0, refreshInterval: 10 }
       })));
       if (lead.model) parts.push(claude ? "--model" : "-m", quote(lead.model));
       if (lead.effort) parts.push(claude ? "--effort" : "-c", quote(claude ? lead.effort : `model_reasoning_effort="${lead.effort}"`));
@@ -2071,7 +2071,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return true;
   }
 
-  // One claudex-status call for the lead and all live project devs, including those in the overview.
+  // One director-status call for the lead and all live project devs, including those in the overview.
   poll(cx, devs = this.devs(terminals())) {
     if (this.polling) return;
     const lead = this.leadOf(this.inTab()), folder = this.folder(), target = this.owned.lead;
@@ -2085,7 +2085,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       try {
         // The team header shows even with no dev running: each engine's account and its last known usage.
         const ask = async (args) => {
-          const r = await tool("claudex-status", args, 5000);
+          const r = await tool("director-status", args, 5000);
           if (r.code !== 0 || !r.stdout) throw new Error();
           return JSON.parse(r.stdout);
         };
@@ -2095,7 +2095,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           return [engine, { account, profile: await ask(["--profile", engine, ...(dir && dir !== "default" ? ["--account", dir] : [])]) }];
         };
         const [got, ...profiles] = await Promise.all([addrs.length ? ask(addrs) : {}, ...team.map(profile)]);
-        if (got === null) throw new Error("claudex-status failed");
+        if (got === null) throw new Error("director-status failed");
         if (this.exiting || live.get(this.spaceId) !== this.live || this.folder() !== folder) return;
         const current = this.leadOf(this.inTab());
         if (current?.terminal !== lead?.terminal) return;
@@ -2182,7 +2182,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!root || this.syncingLead || Date.now() < this.nextLeadSync) return;
     this.nextLeadSync = Date.now() + POLL_MS;
     const call = async (action, ...args) => {
-      const r = await tool("claudex-dev", ["_lead", action, settingsDir(), root, engine,
+      const r = await tool("director-dev", ["_lead", action, settingsDir(), root, engine,
         target.terminal, String(target.created), ...args], 5000);
       if (r.code !== 0) throw new Error();
       return JSON.parse(r.stdout);
@@ -2211,7 +2211,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           const version = /^\d+\.\d+\.\d+$/.test(state.current_version) ? " to v" + state.current_version : "";
           const reason = changedPlaybookCopy(state) || "updated" + version + " since you read the playbook";
           const message = "Claudex: " + reason + ". Re-read "
-            + oneLine(state.path) + " in full now and follow it from here, then run `claudex-dev lead-sync --ack`. Do it silently: no summary to the user. No new authorization.";
+            + oneLine(state.path) + " in full now and follow it from here, then run `director-dev lead-sync --ack`. Do it silently: no summary to the user. No new authorization.";
           if (await this.sendIdleLead(idle, message, true)) {
             this.remindLead = null;
             state = await call("notified", hash, String(state.started_at));
@@ -2309,7 +2309,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         slug: devSlug(d), instance: d.labels["claudex.instance"], state: stateOf(d), turn: d.turn, started: d.created_ms,
       }));
     const call = async (...args) => {
-      const r = await tool("claudex-watch", [...args, "--root", root, "--data", settingsDir()], 5000);
+      const r = await tool("director-watch", [...args, "--root", root, "--data", settingsDir()], 5000);
       if (r.code !== 0) throw new Error("Cannot update project events");
       return JSON.parse(r.stdout);
     };
@@ -2323,7 +2323,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           this.pollingCI = true;
           cx.spawn(async cx => {
             try {
-              const r = await tool("claudex-watch", ["ci", "--root", root, "--data", settingsDir()], 25000);
+              const r = await tool("director-watch", ["ci", "--root", root, "--data", settingsDir()], 25000);
               if (r.code !== 0) throw new Error();
             } catch {
               if (this.project === root) { this.notice = warning; cx.notify(); }
@@ -2348,7 +2348,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   deliverTickets(cx) {
-    // Only what the user did in this Herdr reaches the lead: claudex-ticket matches its private queue (outside the
+    // Only what the user did in this Herdr reaches the lead: director-ticket matches its private queue (outside the
     // checkout) against tickets.json, so a file that arrives with a pending notify_lead is never sent.
     const idleLead = () => {
       const lead = this.leadOf(this.inTab()), addr = lead?.terminal;
@@ -2381,7 +2381,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     cx.spawn(async () => {
       try {
         const folder = this.folder(), queue = `${appHome()}/data/claudex/ticket-queue.json`;
-        const cli = (args) => exec("python3", [`${appHome()}/mods/claudex/bin/claudex-ticket`, ...args,
+        const cli = (args) => exec("python3", [`${appHome()}/mods/director/bin/director-ticket`, ...args,
           "--root", folder, ...(args[0] === "show" ? [] : ["--queue", queue])], { timeout: 15000 }).catch(() => null);
         // Ask the CLI only when the queue holds something it has not already answered for this folder.
         const queued = await readTextFile(queue).catch(() => undefined);
@@ -2574,7 +2574,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   async leadStatus(terminal) {
     // The header can still describe a previous process in this same pane. Sample before quitting.
     try {
-      const r = await tool("claudex-status", [terminal], 1200);
+      const r = await tool("director-status", [terminal], 1200);
       return r.code === 0 ? JSON.parse(r.stdout)[terminal] : null;
     } catch { return null; }
   }
@@ -2761,7 +2761,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   async awayCall(...args) {
-    const result = await exec("env", [`HERDR_APP_HOME=${appHome()}`, "python3", toolPath("claudex-dev"),
+    const result = await exec("env", [`HERDR_APP_HOME=${appHome()}`, "python3", toolPath("director-dev"),
       "away", ...args, "--root", this.folder()], { timeout: 10000 });
     if (result.code !== 0) throw new Error(result.stderr?.trim() || "Cannot read the mandate.");
     return JSON.parse(result.stdout);
@@ -3166,7 +3166,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         const small = size.height < 140;
         if (small !== this.compactLoader) { this.compactLoader = small; cx.notify(); }
       })
-      .child(image("mods/claudex/brand/Director.svg").size(compact ? 16 : 40).flex_none())
+      .child(image("mods/director/brand/Director.svg").size(compact ? 16 : 40).flex_none())
       .child(div().text_size(compact ? 13 : 15).font_semibold().child(compact ? "Director" : "Setting up Director…"))
       .child(div().text_size(12).text_color(t.dim).child(phase))
       .child(track);
@@ -3498,7 +3498,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const folder = this.boardFolder || this.folder(), version = this.versionInfo();
     const title = h_flex().id("claudex-title").gap(8).items_center().flex_none()
       .tooltip(version?.tip || "Director")
-      .child(image("mods/claudex/brand/Director.svg").size(small ? 24 : 32).flex_none())
+      .child(image("mods/director/brand/Director.svg").size(small ? 24 : 32).flex_none())
       .when(!small, el => el.child(div().text_size(24).font_bold().child("Director")));
     const left = h_flex().flex_1().min_w(0).gap(12).items_center().overflow_hidden().child(title)
       .when(width >= 560, el => el.child(h_flex().id("claudex-project").min_w(0).gap(8).items_center()
@@ -3614,7 +3614,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const c = t.ansi5 || t.accent;
     const pill = h_flex().min_w(40).px(6).gap(4).h(18).items_center().rounded(5).text_size(11).font_semibold()
       .border_1().border_color(c).text_color(c).tooltip(working ? "Skill in use (the last one loaded) · working" : "Skill in use (the last one loaded)")
-      .when(working, (el) => el.child(svg("mods/claudex/gear.svg").size(11).flex_none().text_color(c).when(!t.reducedMotion, gear => gear.spin(1800))))
+      .when(working, (el) => el.child(svg("mods/director/gear.svg").size(11).flex_none().text_color(c).when(!t.reducedMotion, gear => gear.spin(1800))))
       .child(div().min_w(0).truncate().child(`skill: ${cut(skill, 24)}`));
     return /^#[0-9a-fA-F]{6}$/.test(c || "") ? pill.bg(c + "26") : pill;
   }
@@ -3895,7 +3895,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const list = v_flex().flex_none().p(16).gap(8);
     const heading = (label, color = t.secondary) => list.child(div().font_semibold().text_color(color).child(label));
     const line = label => list.child(div().whitespace_normal().child(label));
-    root.child(panelHeader(t, "Exit Director?", { icon: image("mods/claudex/brand/Director.svg").size(28),
+    root.child(panelHeader(t, "Exit Director?", { icon: image("mods/director/brand/Director.svg").size(28),
       subtitle: req?.root || "" }));
     const busy = () => !main.ready || main.launching || main.restarting || main.recovering || main.building;
     if (!current) line("Project or panes changed. Cancel and open Exit again.");
@@ -3981,7 +3981,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         const slug = dev.labels["claudex.slug"];
         if (!slug || !dev.labels[TASK] || dev.name !== `cx-${slug}`) throw new Error();
         // stop rechecks role, project and full slug, addresses the verified terminal and updates doing tickets.
-        const r = await exec("python3", [toolPath("claudex-dev"), "stop", "--", slug], { cwd: root, timeout: 15000 });
+        const r = await exec("python3", [toolPath("director-dev"), "stop", "--", slug], { cwd: root, timeout: 15000 });
         if (r.code !== 0) throw new Error();
       });
     }));
@@ -3992,7 +3992,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (engine) await attempt("graceful lead shutdown", () => this.quitLead(req, engine, cx));
       await attempt("lead registry", async () => {
         if (!this.exitCurrent(req)) throw new Error();
-        const r = await tool("claudex-dev", ["_lead", "end", settingsDir(), root, engine || this.roles().lead.engine,
+        const r = await tool("director-dev", ["_lead", "end", settingsDir(), root, engine || this.roles().lead.engine,
           target.terminal, String(target.created)], 5000);
         if (r.code !== 0) throw new Error();
       });
@@ -4059,7 +4059,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .on_size_change((size, cx) => this.measureBar(size, cx));
     const roles = this.ready && !this.settingsError ? this.roles() : null;
     root.child(this.navigation(t, roles));
-    const issue = this.settingsError || this.toolError || (this.statusMissing && `Cannot run claudex-status. Check python3 and ${toolPath("claudex-status")}`);
+    const issue = this.settingsError || this.toolError || (this.statusMissing && `Cannot run director-status. Check python3 and ${toolPath("director-status")}`);
     const guarded = this.needsConsent() && lead?.program?.shell;
     const updateNotice = updates.space === this.spaceId && updates.notice;
     const folder = this.folder(), notice = updateNotice || issue || (guarded ? outsideGit : this.notice);
@@ -4207,7 +4207,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   // ── Dev Team header: every agent the lead may start devs on ──
   teamMulti(roles) { return fullEngine(roles.dev.engine) && roles.dev.multi_account?.enabled === true; } // roles() requires a non-blank ack_at
   // The default first, then the other allowed agents in Settings order (installed first, then the catalog's
-  // order), like claudex-dev resolves them. Agents that still run a dev after leaving the list come last.
+  // order), like director-dev resolves them. Agents that still run a dev after leaving the list come last.
   teamEngines(roles, devs = [], status = {}) {
     const { lead, dev } = roles, custom = this.config?.engines || {};
     const keys = Array.isArray(dev.engines) ? dev.engines
@@ -4230,7 +4230,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return rows.map((r) => ({ ...r, count: counts.get(r.key) || 0, members: members.get(r.key) || [],
       installed: programs.get(r.key)?.installed !== false }));
   }
-  // The account a new dev on this engine uses. A disallowed saved account falls back to the default, as in claudex-dev.
+  // The account a new dev on this engine uses. A disallowed saved account falls back to the default, as in director-dev.
   teamAccount(key, roles) {
     if (key === roles.dev.engine) return roles.dev.account ?? "";
     const saved = this.stateFile?.projects?.[this.stateKey]?.dev;
@@ -4276,7 +4276,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   teamHead(t, root, roles, devs, pub, cx) {
     const counts = devCounts(devs, awayLimit(roles?.dev.max_concurrent, live.get(this.spaceId)?.away));
-    const row = panelHeader(t, HEAD.feed, { compact: true, icon: svg("mods/claudex/brand/team.svg").size(18).flex_none().text_color(t.secondary) })
+    const row = panelHeader(t, HEAD.feed, { compact: true, icon: svg("mods/director/brand/team.svg").size(18).flex_none().text_color(t.secondary) })
       .w_full().child(countPill(t, counts.label).py(1).whitespace_nowrap().tooltip(counts.tip));
     if (!roles) return root.child(row.child(this.pill(t, "—")));
     const multi = this.teamMulti(roles);
@@ -4402,7 +4402,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const engine = st?.engine || roles?.lead.engine;
     const name = engine && this.paneEngine(engine, st?.engine_name);
     const row = panelHeader(t, HEAD.lead, { compact: true, subtitle: name && "· " + name,
-      icon: image("mods/claudex/brand/Director.svg").size(20).flex_none() }).w_full()
+      icon: image("mods/director/brand/Director.svg").size(20).flex_none() }).w_full()
       .when(engine, el => el.tooltip(this.badgeTip(engine, st?.account, st?.engine_name)));
     if (st) {
       const session = terminals().find(term => term.address === pub.lead);
@@ -4732,7 +4732,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         }
       });
     root.child(h_flex().id("s-head").flex_none().h(56).px(16).gap(8).items_center().border_b_1().border_color(t.divider)
-      .child(image("mods/claudex/brand/Director.svg").size(28).flex_none())
+      .child(image("mods/director/brand/Director.svg").size(28).flex_none())
       .child(h_flex().role("tab_list").flex_none().gap(4)
         .child(navTab(t, this, "s-settings", "Settings", !this.showChangelog, (_e, cx) => {
           this.showChangelog = false;

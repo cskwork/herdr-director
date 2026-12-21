@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""claudex-accounts: list the Claude Code and Codex accounts (config folders) of this machine, as JSON.
+"""director-accounts: list the Claude Code and Codex accounts (config folders) of this machine, as JSON.
 
 Part of Claudex (a Herdr mod): the settings popup lets the user pick an account per project and per role; the pick
 is applied as CLAUDE_CONFIG_DIR (claude) or CODEX_HOME (codex). CONTRACT.md ("Accounts") is the source of truth.
 
-    claudex-accounts        prints {"claude": [...], "codex": [...]} and always exits 0
+    director-accounts        prints {"claude": [...], "codex": [...]} and always exits 0
 
 Each account: {"dir": "/abs/dir", "label": "...", "email": "..." | null, "default": true | false}; the default
 (~/.claude, ~/.codex) comes first, the others sorted by dir.
@@ -152,10 +152,10 @@ def codex_accounts(home: str, cfg: dict) -> list[dict]:
 def main() -> int:
     """Print the accounts as JSON; never fails."""
     if sys.argv[1:] in (["-h"], ["--help"]):
-        print("usage: claudex-accounts\n" + __doc__)
+        print("usage: director-accounts\n" + __doc__)
         return 0
     if sys.argv[1:]:
-        print("usage: claudex-accounts", file=sys.stderr)
+        print("usage: director-accounts", file=sys.stderr)
         return 2
     out: dict[str, list] = {"claude": [], "codex": []}
     try:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A stand-in for Claude Code, Codex, Antigravity (agy) or a basic agent inside the UI sandbox (scripts/ui-sandbox).
 # It never calls a model: it reports an OSC 7501 state to herdr-core, prints a few plausible lines and
-# writes the files claudex-status reads (a Claude statusline snapshot, a Codex rollout) under the sandbox.
+# writes the files director-status reads (a Claude statusline snapshot, a Codex rollout) under the sandbox.
 #
 #   CX_SANDBOX=DIR fake-agent --engine claude|codex|agy|<basic> [--state working|idle|blocked] [--say TEXT] [ignored...]
 #   CX_SANDBOX=DIR fake-agent --engine agy models | usage [--json] | --version
@@ -9,7 +9,7 @@
 # Without --state it acts as the lead: it shows a short demo conversation, then answers each line that arrives
 # (idle, then working for a few seconds). For agy, `models` and `usage` print fixed rows in the CLI's formats,
 # so Settings and the Devs header read a plausible model list and weekly limit without the real CLI or keyring.
-# The sandbox's fakebin/<engine> wrappers are Node scripts named after the engine (claudex-status recognises
+# The sandbox's fakebin/<engine> wrappers are Node scripts named after the engine (director-status recognises
 # `node …/claude`), and Node's environment stays readable by `ps eww`, unlike /bin/bash's on macOS.
 set -uo pipefail
 
@@ -51,7 +51,7 @@ esac
 
 report() { printf '\033]7501;state=%s:app=%s\007' "$1" "$app"; }
 
-write_claude_snapshot() { # what claudex-statusline would save for this terminal
+write_claude_snapshot() { # what director-statusline would save for this terminal
   local dir="$sandbox/cache/claudex/claude" t
   [[ -n ${HC_TERMINAL_ID:-} ]] || return 0
   mkdir -p "$dir" && chmod 700 "$sandbox/cache/claudex" "$dir"
@@ -95,11 +95,11 @@ lead_demo() { # a lead dispatching tickets to devs, in Claude Code's layout (lin
   printf '%s> Ship the auth refactor and the search index today, and get %s\n' "$U" "$R"
   printf '%s  the docs examples fixed. Check the billing export too.     %s\n\n' "$U" "$R"
   printf '● Three tickets, three devs, one worktree each:\n\n'
-  printf '%s %sBash%s(claudex-dev run auth-refactor --engine claude)\n' "$tool" "$B" "$R"
+  printf '%s %sBash%s(director-dev run auth-refactor --engine claude)\n' "$tool" "$B" "$R"
   printf '  ⎿  Dev #1 · Claude Code · Sonnet 5.5\n'
-  printf '%s %sBash%s(claudex-dev run search-index --engine codex)\n' "$tool" "$B" "$R"
+  printf '%s %sBash%s(director-dev run search-index --engine codex)\n' "$tool" "$B" "$R"
   printf '  ⎿  Dev #2 · Codex · reasoning high\n'
-  printf '%s %sBash%s(claudex-dev run docs-sweep --engine agy)\n' "$tool" "$B" "$R"
+  printf '%s %sBash%s(director-dev run docs-sweep --engine agy)\n' "$tool" "$B" "$R"
   printf '  ⎿  Dev #3 · Antigravity · Gemini Helium (High)\n\n'
   printf '● Dev #4 finished %sT-11 Export invoices as CSV%s. I read the\n' "$B" "$R"
   printf '  diff and reran the checks: %snpm test%s, 48 passed.\n\n' "$C" "$R"

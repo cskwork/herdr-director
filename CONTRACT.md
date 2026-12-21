@@ -5,9 +5,8 @@ instructions) agrees on what is below. Change a contract here first, then every 
 
 ## Upgrading from Claudex
 
-There is nothing to migrate. The nine public commands use `director-*` and `claudex-*` still works.
-Both names run the same implementation with identical flags, output and exit codes. Help, diagnostics,
-the menu, internal invocations and the Claude statusline may retain the legacy command spelling.
+The nine public commands are executable `director-*` scripts in `mods/director/bin`. The mod and
+the shell run the same scripts. Claude Code uses `skill/director/SKILL.md` and the lead playbook.
 Keep the Herdr id, project and private paths, branch names, hc labels, terminal names and stores unchanged.
 The lead accepts both `Director:` and `Claudex:` messages. All senders continue to use `Claudex:`.
 
@@ -255,22 +254,22 @@ before contacting Herdr. There is no automatic retry with another profile.
 
 ## Install: `install.sh` and its manifest `data/claudex/install.json`
 
-`install.sh` puts `mods/claudex` → `$HERDR_APP_HOME/mods/claudex`, `mods/claudex/lead` → `data/claudex/lead`,
-`skill/director/SKILL.md` and `skill/SKILL.md` with the same `lead/LEAD.md` → `$CLAUDE_SKILLS/{director,claudex}/`,
-and (unless `--no-bin`) both `mods/claudex/bin/director-*` and `mods/claudex/bin/claudex-*`
+`install.sh` puts `mods/director` → `$HERDR_APP_HOME/mods/director`, `mods/director/lead` → `data/claudex/lead`,
+`skill/director/SKILL.md` and `lead/LEAD.md` → `$CLAUDE_SKILLS/director/`,
+and (unless `--no-bin`) `mods/director/bin/director-*`
 → `$DIRECTOR_BIN` (default `~/.local/bin`: a convenience for the user's shell; the mod runs its tools from its own
 folder). `--link` symlinks instead of copying. It merges one `programs.claudex` entry into `programs.json` and a
-`"mod:claudex"` section into `keys.json`. The menu runs the absolute path of the mod's `bin/claudex-open` with
+`"mod:claudex"` section into `keys.json`. The menu runs the absolute path of the mod's `bin/director-open` with
 `--menu`. For a Herdr home other than `~/.config/herdr-app`, it appends `--home` and the absolute home path
 as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 
-- Both modes link `skills/director` and `skills/claudex` in detected extra Claude account folders
+- Both modes link `skills/director` in detected extra Claude account folders
   and those configured under `accounts.claude`. Only create absent links or retarget unchanged
   manifest-owned links. Never adopt an existing foreign link, even when the target matches.
 - Skip and report foreign `director-*` shell commands and the occupied `director` skill, including
   with `--backup` or a pre-manifest install. A foreign Director command inside the bundled mod
   stops the install before replacement because the lead uses that directory first on PATH.
-  `--check` verifies both sets of nine bundled tools.
+  `--check` verifies all nine bundled tools.
 - **Before any change** it checks `herdr-app`, `hc`, `git`, `python3` ≥ 3.9, runs `herdr-app check`, reads both
   JSON files (invalid JSON or a non-object stops it), and plans every path. Destinations that overlap the checkout
   are refused. One engine is enough for both roles in Settings. If neither Claude Code nor Codex is found,
@@ -290,7 +289,7 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   a regular file containing only an empty JSON object (`{}` with optional whitespace), as left by older
   uninstallers. Reinstalls preserve this record for regular files. The installer updates symlink targets
   but never marks a symlinked file as created or deletes the link or its target.
-- `--uninstall` removes the listed unchanged paths, the unchanged JSON entries, empty managed `skills/director` and `skills/claudex` folders, the
+- `--uninstall` removes the listed unchanged paths, the unchanged JSON entries, the empty managed `skills/director` folder, the
   manifest and this checkout's hooks. It deletes a regular `programs.json` or `keys.json` only if the resulting
   object is empty and the manifest records `created: true` for that file. Older manifests without `created`
   leave those files in place. It keeps `config.json`, `state.json`, tickets, backups, changed files
@@ -304,7 +303,7 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   "destinations": { "bin": "/abs/bin", "skills": "/abs/skills" },
   "rollback": ".publish-…",                      // optional, under data/claudex
   "created": { "programs.json": true, "keys.json": false },
-  "files": [{ "path": "/abs/dest", "label": "bin/claudex-dev",
+  "files": [{ "path": "/abs/dest", "label": "bin/director-dev",
               "fp": { "kind": "file", "digest": "<sha256>+x" } }],  // or {kind: link, target} / {kind: dir, files}
   "json": { "programs.json": { "name": "Director", "…": "…" }, "keys.json": { "ctrl-s": "claudex.save" } }
 }
@@ -337,7 +336,7 @@ replacement or rollback. The checkout and Git hook baseline remain at the pulled
 **README check**. Only `--link` installs `hooks/commit-msg-docs` as `commit-msg` for the clone and all its
 worktrees. It skips installation when `core.hooksPath` is set. An existing hook moves to
 `commit-msg.pre-claudex` and runs first with its arguments and stdin. A failure stops the commit.
-Staged changes to `install.sh` or under `mods/claudex/` or `skill/` require a staged change to `README.md`
+Staged changes to `install.sh` or under `mods/director/` or `skill/` require a staged change to `README.md`
 or a non-empty `Docs:` trailer, except for merges (`MERGE_HEAD`) and subjects starting with `release: v`.
 `--no-hooks` controls auto-update only. `--uninstall` removes the unchanged wrapper and restores the original.
 
@@ -346,7 +345,7 @@ and `post-rewrite` (an existing hook is kept as `<name>.pre-claudex`, run first 
 exit status is the wrapper's) and writes `<gitdir>/claudex-install` (NUL-separated: `claudex-hooks-2`, last
 installed commit, mode, `yes|no` bin, the three destinations). A plain install keeps that state; one left by an
 older installer (no `claudex-hooks-2`) is removed. On a Git update the hook compares the last installed commit
-with HEAD over `install.sh VERSION hooks mods/claudex skill`: no change → nothing; a diff error → a
+with HEAD over `install.sh VERSION hooks mods/director skill`: no change → nothing; a diff error → a
 message, nothing run; `install.sh` or `hooks/` changed → a message with the `git diff` to review, nothing run;
 otherwise one line naming the changed files, then the same install. `DIRECTOR_NO_AUTO_UPDATE=1` skips one update.
 `--no-hooks` / `--uninstall` remove the state and, when no other checkout of the repository still has one,
@@ -448,10 +447,10 @@ All lead launches use Bash and stop if changing to the selected folder fails. St
 account label, mode and model. Start and restart send only a Bash invocation with a private, single-use script
 path to the interactive shell, keeping environment values out of the input and shell history.
 
-The mod uses tools in `$HERDR_APP_HOME/mods/claudex/bin` via `python3` or `bash` and reports missing tools
+The mod uses tools in `$HERDR_APP_HOME/mods/director/bin` via `python3` or `bash` and reports missing tools
 in the bar. The lead inherits this directory first on `PATH` and the app's non-default `HERDR_APP_HOME`.
 If the lead's tools lack execute permission, temporary launchers invoke them through their interpreters.
-The mod looks for each lead prompt and `LEAD.md` under `mods/claudex/lead` first and uses the legacy
+The mod looks for each lead prompt and `LEAD.md` under `mods/director/lead` first and uses the legacy
 `data/claudex/lead` copy when missing. Both engines get the role from `claude-lead-prompt.md` and
 instructions to read the entire playbook, run `director-dev lead-sync --ack`, then run
 `director-dev context` and read the handoff before work.
@@ -572,10 +571,10 @@ keeps the pick (`account`), the mod and `director-dev` apply it.
   (`env -u CLAUDE_CONFIG_DIR mise claude` → `env CLAUDE_CONFIG_DIR='<dir>' mise claude`). Without `env`, leading
   `VAR=value` words are treated the same way. `director-dev` also turns leading `VAR=value` words of any base
   command into `env VAR=value` with `$VAR` and `~` expanded (`hc run` has no shell).
-- **Claude skills**. Launch (including resume, excluding dry runs) links both installed skills
+- **Claude skills**. Launch (including resume, excluding dry runs) links the installed skill
   into the extra account with the same ownership checks. Read the primary paths and record
   new links in `install.json` under the data directory lock. Older installs without a file list
-  can use `~/.claude/skills/claudex`. A link failure does not stop the engine.
+  can use `~/.claude/skills/director`. A link failure does not stop the engine.
 - **Resume**. Before stopping the lead, read its live `director-status`. Resume only with a known session ID
   when the running engine and resolved `account.dir` match the selected engine and effective config folder.
   If either is unknown or changed, or the resume command fails, start a new session with the lead prompt.
@@ -589,9 +588,9 @@ keeps the pick (`account`), the mod and `director-dev` apply it.
   Without `dev.engines` and with multiple accounts off, `--engine` can select a different engine only when
   `dev.lead_as_dev` is on and the engine matches the lead (`lead.engine` > `config.roles.lead` > `claude`).
   In this case a disallowed engine exits 2 with
-  `claudex-dev: --engine <X> is not allowed: devs run on <dev engine>[ or <lead engine> (Lead can also be dev)]. See Settings (Lead: Lead can also be dev; Devs).`
+  `director-dev: --engine <X> is not allowed: devs run on <dev engine>[ or <lead engine> (Lead can also be dev)]. See Settings (Lead: Lead can also be dev; Devs).`
   Include the bracketed part only when the lead engine is distinct and allowed. A different
-  `--account X` exits 2 with `claudex-dev: --account <X> differs from the dev account in Settings. Multiple account devs are off (Settings > Devs).`
+  `--account X` exits 2 with `director-dev: --account <X> differs from the dev account in Settings. Multiple account devs are off (Settings > Devs).`
   Compare real paths before checking for missing folders. Both `""` and `default` mean the engine's default folder.
   With multiple account devs on, a saved agent account or `--account DIR|default` can select any
   account of a permitted full engine regardless of `lead_as_dev`.
@@ -899,7 +898,7 @@ current folder). Outside Git, that folder is the root.
   `Z`. Replace the file atomically, preserving unknown keys, two-space indentation and final newline.
 - **One writer protocol.** Every change, the lead's and the view's, is a `director-ticket` command holding an
   exclusive `flock` on the `.claudex` directory across read, change and replace; the view never writes
-  `tickets.json` or `learned.md` itself (it runs `python3 <appHome>/mods/claudex/bin/claudex-ticket` by absolute
+  `tickets.json` or `learned.md` itself (it runs `python3 <appHome>/mods/director/bin/director-ticket` by absolute
   path). Before any write the IDs must be unique and `next` above every ID number; otherwise the command
   fails and leaves the file untouched. `.claudex`, `tickets.json` and `learned.md` are never followed through
   a symbolic link (the command fails instead), and only regular files are read.

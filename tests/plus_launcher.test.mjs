@@ -6,13 +6,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
 const space = { space: "s", folder: "/project" };
 
 function host() {
   const timers = [], tasks = [], calls = [], storage = {}, shared = {};
-  const files = { "/app/mods/claudex/lead/LEAD.md": "playbook" };
+  const files = { "/app/mods/director/lead/LEAD.md": "playbook" };
   const h = {
     now: 10000, calls, timers, props: {},
     // The "+" launcher tab: the launcher copy alone in it.
@@ -128,7 +128,7 @@ test("+ opens Claudex in the folder of the tab it was opened from, like a new Cl
   assert.equal(h.calls.find(([cmd]) => cmd === "tab.new")[1].props.folder, "/home/max/Dev/babytrack");
 });
 
-test("claudex-open's folder wins over the focus, and a focus in another space is ignored", async () => {
+test("director-open's folder wins over the focus, and a focus in another space is ignored", async () => {
   let h = host();
   h.focus = { space: "s", pane: "lp", tab: "launch", cwd: null };
   h.init({ from: "/home/max/Dev/app" });

@@ -17,8 +17,8 @@ Keep a product answer, permission to run a command and approval to merge distinc
 
 ## Mark and artwork
 
-The [open D](../mods/claudex/brand/Director.svg) frames a forward arrow. Use it at least 16 px wide
-with a quarter of its width clear on every side. Tint the [mono mark](../mods/claudex/brand/Director-mono.svg)
+The [open D](../mods/director/brand/Director.svg) frames a forward arrow. Use it at least 16 px wide
+with a quarter of its width clear on every side. Tint the [mono mark](../mods/director/brand/Director-mono.svg)
 for solid backgrounds. Use the [graphite icon](../assets/brand/Director-icon.svg) for New tab and the
 [wordmark](../assets/brand/Director-wordmark.svg) on dark backgrounds at 136 px or wider.
 

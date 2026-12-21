@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-READER = Path(__file__).parents[1] / "mods/claudex/brief.py"
+READER = Path(__file__).parents[1] / "mods/director/brief.py"
 
 
 def brief(root, engine="claude", sid="test"):

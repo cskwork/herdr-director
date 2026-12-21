@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 
-const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
   .replace(/^import {.*$/gm, "").replace("export default class", "class") + "\nreturn { Claudex, live };";
 
 // macOS has no /bin/true; merged-/usr Linux has both.
@@ -22,7 +22,7 @@ function fixture(t) {
   const home = mkdtempSync(realpathSync(tmpdir()) + "/lead-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const root = home + "/main repo", folder = home + "/other's tree/sub", account = home + "/.work dir";
-  const app = home + "/app's home", data = app + "/data/claudex", mod = app + "/mods/claudex", bin = mod + "/bin";
+  const app = home + "/app's home", data = app + "/data/claudex", mod = app + "/mods/director", bin = mod + "/bin";
   const state = data + "/state.json", config = data + "/config.json", log = home + "/log";
   for (const dir of [root, account, bin, data + "/lead", mod + "/lead"]) mkdirSync(dir, { recursive: true });
   const env = { HOME: home, SHELL: TRUE, PATH: home + ":/usr/bin:/bin", CODEX_HOME: "inherited",
@@ -49,7 +49,7 @@ function fixture(t) {
     writeFileSync(home + "/" + engine, `#!/usr/bin/python3
 import json, os, sys, subprocess
 tools = [subprocess.check_output([name], text=True).strip() for name in
-         ["claudex-dev", "director-ticket", "director-restart-lead"]]
+         ["director-dev", "director-ticket", "director-restart-lead"]]
 with open(os.environ["LOG"], "a") as log:
     print(json.dumps(dict(args=sys.argv[1:], cwd=os.getcwd(), tools=tools, env=dict(os.environ))), file=log)
 sys.exit(int("resume" in sys.argv or "--resume" in sys.argv))
@@ -57,12 +57,11 @@ sys.exit(int("resume" in sys.argv or "--resume" in sys.argv))
   }
   writeFileSync(mod + "/lead/LEAD.md", "playbook");
   for (const name of ["dev", "ticket", "statusline", "restart-lead"])
-    for (const prefix of ["claudex-", "director-"])
-      writeFileSync(bin + "/" + prefix + name, 'print("' + name + '")');
-  writeFileSync(bin + "/claudex-accounts", `import json
+    writeFileSync(bin + "/director-" + name, 'print("' + name + '")');
+  writeFileSync(bin + "/director-accounts", `import json
 print(json.dumps({"codex": [{"dir": ${JSON.stringify(account)}, "label": "work"}]}))
 `);
-  writeFileSync(bin + "/claudex-status", `import json, sys
+  writeFileSync(bin + "/director-status", `import json, sys
 print(json.dumps({"args":sys.argv[1:], "t":{"engine":"codex","session_id":"test-session","account":{"dir":${JSON.stringify(account)}}}}))
 `);
   const pane = { tab: "tab", pane: "p", terminal: "t", program: { shell: true } }, sent = [], pub = {};
@@ -193,7 +192,7 @@ test("worktree, quoted env, safe Codex on first launch, Start, resume and fallba
 
 test("the full Claude playbook survives both Bash launch paths, Codex gets just the core and path", async t => {
   const f = fixture(t), v = f.view();
-  const source = name => readFileSync(new URL("../mods/claudex/lead/" + name, import.meta.url), "utf8");
+  const source = name => readFileSync(new URL("../mods/director/lead/" + name, import.meta.url), "utf8");
   for (const name of ["claude-lead-prompt.md", "codex-lead-prompt.md", "LEAD.md"])
     writeFileSync(f.mod + "/lead/" + name, source(name));
   const core = source("claude-lead-prompt.md").trim()
@@ -210,7 +209,7 @@ test("the full Claude playbook survives both Bash launch paths, Codex gets just 
   f.ok(...argv);
   const book = source("LEAD.md");
   for (const instructions of [book, core]) {
-    assert.ok(instructions.includes("`director-*` and `claudex-*` are equivalent"));
+    assert.ok(instructions.includes("Use the bundled `director-*` commands"));
     assert.ok(instructions.includes("both `Claudex:` and `Director:`"));
   }
   assert.ok(book.includes("`Claudex: event`") && book.includes("`Claudex: the user`"));
@@ -359,9 +358,9 @@ test("partial role defaults, missing accounts, bundled tool errors and legacy pr
   await f.cx.task;
   assert.equal(f.pub["claudex.status.s"], undefined);
   assert.deepEqual(v.live.batch.profiles.codex.profile.args, ["--profile", "codex"]);
-  rmSync(f.mod + "/bin/claudex-status");
+  rmSync(f.mod + "/bin/director-status");
   assert.ok(await v.loadSettings());
-  assert.match(v.toolError, /claudex-status/);
+  assert.match(v.toolError, /director-status/);
   v.poll(f.cx, []);
   await f.cx.task;
   assert.ok(v.statusMissing);

@@ -19,7 +19,7 @@ if [[ -z $pending ]]; then
   exit 0
 fi
 
-# Match the version format accepted by claudex-update.
+# Match the version format accepted by director-update.
 number='(0|[1-9][0-9]*)'
 pattern="^$number[.]$number[.]$number$"
 previous=${base#v}

@@ -1,9 +1,9 @@
 // Feed GPUI recorders through the same component and theme code as the native views.
 import { readFileSync } from "node:fs";
-import * as tokens from "../mods/claudex/director.js";
+import * as tokens from "../mods/director/director.js";
 
 function load(name, result, imports) {
-  const source = readFileSync(new URL("../mods/claudex/" + name + ".js", import.meta.url), "utf8")
+  const source = readFileSync(new URL("../mods/director/" + name + ".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
   return Function(...Object.keys(imports), source + "\nreturn " + result)(...Object.values(imports));
 }

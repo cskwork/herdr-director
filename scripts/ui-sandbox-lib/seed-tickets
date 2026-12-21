@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Fill the UI sandbox project's .claudex/tickets.json through claudex-ticket (scripts/ui-sandbox).
+"""Fill the UI sandbox project's .claudex/tickets.json through director-ticket (scripts/ui-sandbox).
 
     seed-tickets TOOL ROOT QUEUE
 
-TOOL is the installed claudex-ticket, ROOT the fake project, QUEUE the sandbox's ticket-queue.json.
-Every change goes through claudex-ticket's own main() (locks, validation, history). Only its clock is moved
+TOOL is the installed director-ticket, ROOT the fake project, QUEUE the sandbox's ticket-queue.json.
+Every change goes through director-ticket's own main() (locks, validation, history). Only its clock is moved
 back, so tickets get realistic ages and time spent ("est 20m · spent 1h 35m") without waiting.
 """
 from __future__ import annotations
@@ -17,8 +17,8 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 
 tool, root, queue = sys.argv[1:4]
-loader = SourceFileLoader("claudex_ticket", tool)
-spec = spec_from_loader("claudex_ticket", loader)
+loader = SourceFileLoader("director_ticket", tool)
+spec = spec_from_loader("director_ticket", loader)
 ct = module_from_spec(spec)
 loader.exec_module(ct)
 
@@ -37,7 +37,7 @@ def run(minutes_ago: float, *args: str) -> str:
     with contextlib.redirect_stdout(out):
         code = ct.main(["--root", root, *args])
     if code not in (0, None):
-        sys.exit(f"seed-tickets: claudex-ticket {' '.join(args)} exited {code}")
+        sys.exit(f"seed-tickets: director-ticket {' '.join(args)} exited {code}")
     return out.getvalue().strip()
 
 

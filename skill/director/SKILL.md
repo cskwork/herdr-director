@@ -5,7 +5,7 @@ description: Director lead — you are the tech lead, Codex, Claude Code or othe
 
 # Director lead
 
-The `director-*` and `claudex-*` commands are equivalent. The playbook is `LEAD.md`, in this skill's base directory (installed as `~/.claude/skills/director/LEAD.md`
+The playbook is `LEAD.md`, in this skill's base directory (installed as `~/.claude/skills/director/LEAD.md`
 unless `CLAUDE_SKILLS` moved it). **Read it in full now**, then follow it for the rest of the session: it is the
 only source of the lead's rules, shared with Codex leads.
 

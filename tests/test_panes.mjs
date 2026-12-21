@@ -1,14 +1,14 @@
 // node --test tests/test_panes.mjs — real mod callbacks with a fake clock and no Herdr or hc process.
 import test from "node:test";
 import { directorHost } from "./director-host.js";
-import { palette } from "../mods/claudex/director.js";
+import { palette } from "../mods/director/director.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import * as terms from "../mods/claudex/terms.js";
-import * as git from "../mods/claudex/gitstat.js";
+import * as terms from "../mods/director/terms.js";
+import * as git from "../mods/director/gitstat.js";
 
-const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
 const engine = { key: "claude", shell: false }, shell = { key: "shell", shell: true };
 const ui = { ...palette("dark", true), action: "blue", accent: "blue", attention: "yellow", ansi3: "yellow",
@@ -143,7 +143,7 @@ function host() {
     },
   };
   const load = (name, exports, extra = {}) => {
-    const code = readFileSync(new URL("../mods/claudex/" + name + ".js", import.meta.url), "utf8")
+    const code = readFileSync(new URL("../mods/director/" + name + ".js", import.meta.url), "utf8")
       .replace(/^import .*$/gm, "").replace(/^export /gm, "");
     return vm.runInNewContext(code + "\n(" + exports + ")", { ...imports, ...extra });
   };
@@ -330,13 +330,13 @@ test("split markers disambiguate concurrent splits, survive reload and never ado
   assert.equal(h.keys.length, 0);
 });
 
-const oldLead = (cmd = "env -u CLAUDE_CONFIG_DIR claude --settings 'claudex-statusline'") =>
+const oldLead = (cmd = "env -u CLAUDE_CONFIG_DIR claude --settings 'director-statusline'") =>
   ["bash", "-c", `cd '/project' || exit 1; ${cmd}; exec "\${SHELL:-bash}" -i`];
 
 test("restored tabs retry both pinned and legacy panes when terminal data arrives late", async () => {
   for (const pinned of [true, false]) {
     const h = host();
-    h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+    h.files["/app/mods/director/lead/LEAD.md"] = "playbook";
     const lead = h.add("lead", engine, pinned ? ["bash", "-c", "launch", "marker"] : oldLead());
     const feed = h.add("feed", shell, h.feedArgv);
     h.panes.push({ tab: "tab", pane: "hl", mod: "claudex", name: "Tech lead" },
@@ -512,7 +512,7 @@ test("the generated legacy command also identifies a configured wrapper in a quo
   assert.equal(v.leadOf(v.inTab()), undefined);
   await h.drain();
   h.add("unrelated", shell, oldLead("my-wrapper --help"));
-  const status = '{"statusLine":{"type":"command","command":"claudex-statusline","padding":0,"refreshInterval":10}}';
+  const status = '{"statusLine":{"type":"command","command":"director-statusline","padding":0,"refreshInterval":10}}';
   const prompt = v.prompts.claude.replaceAll("'", "'\\''");
   const cmd = `env -u CLAUDE_CONFIG_DIR my-wrapper --settings '${status}' --append-system-prompt '${prompt}'`;
   const argv = oldLead(cmd);
@@ -926,7 +926,7 @@ test("outside Git the bar requires Start anyway, including after a core restart"
 test("only the owned lead switches the bar, headers, devs, Files, board and settings to its latest repo", async () => {
   const h = host(), home = "/home/max", one = home + "/Dev/babytrack", two = home + "/Dev/other";
   const props = { space: "s", folder: home };
-  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  h.files["/app/mods/director/lead/LEAD.md"] = "playbook";
   h.spaces[0].folder = home;
   const { term, pane } = h.add("lead");
   h.storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" } });
@@ -1358,7 +1358,7 @@ test("Exit lists live work and changed worktrees, stops only this project once, 
   assert.deepEqual(h.labels.slice(-2), ["Cancel", "Exit Director"]);
   h.exec = (cmd, args, opts) => {
     if (args[1] === "stop") calls.push([args[1], args.at(-1), opts.cwd]);
-    if (args[0].endsWith("claudex-status")) return { code: 0, stdout: JSON.stringify({
+    if (args[0].endsWith("director-status")) return { code: 0, stdout: JSON.stringify({
       [term.address]: { engine: "claude", session_id: "prior", account: { dir: "/home/test/.claude" } },
     }) };
     if (args[1] === "_lead") calls.push([...args.slice(1, 3), args[4], args[6]]);
@@ -1458,7 +1458,7 @@ test("an Exit confirmation cannot transfer to another project or replacement bar
 
 test("the bar shows Integration and groups Settings, Swap, Layout and Exit under More", async () => {
   const h = host();
-  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  h.files["/app/mods/director/lead/LEAD.md"] = "playbook";
   h.files["/app/data/claudex/install.json"] = JSON.stringify({ version: "1.2.3", commit: "abcdef0", dirty: true });
   const { view } = await h.main();
   view.reviewState().count = 12;
@@ -1520,7 +1520,7 @@ test("the bar shows Integration and groups Settings, Swap, Layout and Exit under
 
 test("a long bar notice can shrink to zero and keeps its full tooltip beside Start lead", async () => {
   const h = host();
-  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  h.files["/app/mods/director/lead/LEAD.md"] = "playbook";
   const { view, pane } = await h.main();
   pane.program = shell;
   const notice = view.notice = "Long notice ".repeat(100);
@@ -1542,12 +1542,12 @@ function assertRelease(labels, version, status) {
 
 async function updateHost() {
   const h = host();
-  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  h.files["/app/mods/director/lead/LEAD.md"] = "playbook";
   h.check = { current: "0.1.3", latest: "0.1.5", checked_at: 123, available: true, error: null };
   h.updates = [];
   h.updateArgs = [];
   h.exec = (cmd, [path, action, ...rest]) => {
-    if (cmd !== "python3" || path !== "/app/mods/claudex/bin/claudex-update") return;
+    if (cmd !== "python3" || path !== "/app/mods/director/bin/director-update") return;
     h.updates.push(action);
     h.updateArgs.push([action, ...rest]);
     if (action === "check" && h.checkFailure) return { code: 1, stderr: h.checkFailure + "\n" };
@@ -1762,7 +1762,7 @@ test("Changelog keeps the draft, marks releases newest first and shares busy and
     "v0.1.3", "2026-12-19", "installed", "• Old change", "Update to v0.1.5",
   ]);
   assert.deepEqual(h.updates, ["check", "changelog"]);
-  h.failure = "claudex-update: Uncommitted changes to tracked files.";
+  h.failure = "director-update: Uncommitted changes to tracked files.";
   h.click("claudex-update");
   assert.ok(h.render().includes("Updating…"));
   await h.drain();
@@ -1836,7 +1836,7 @@ test("Check for updates reports a failure with its reason, then offers the check
   assert.equal(h.tips["claudex-check"], h.check.error);
   h.now += 5000;
   assert.ok(h.render().includes("Check for updates"));
-  h.checkFailure = "claudex-update: Not a Git clone: /src";
+  h.checkFailure = "director-update: Not a Git clone: /src";
   h.render();
   h.click("claudex-check");
   await h.drain();
@@ -2025,7 +2025,7 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   const popup = h.init({ ...space, part: "settings" });
   await h.drain();
   assert.equal(h.engineCall.opts.cwd, space.folder);
-  assert.deepEqual([...h.engineCall.args], ["HERDR_APP_HOME=/app", "python3", "/app/mods/claudex/bin/claudex-dev", "engines", "--json"]);
+  assert.deepEqual([...h.engineCall.args], ["HERDR_APP_HOME=/app", "python3", "/app/mods/director/bin/director-dev", "engines", "--json"]);
   assert.equal(popup.engineName("gemini"), "Gemini", "last successful catalog after knownAgents fails");
   const render = () => { h.labels.length = 0; popup.renderSettings(ui); };
   render();
@@ -2122,7 +2122,7 @@ test("Settings resolves defaults asynchronously per engine and effective account
   render();
   await h.drain();
   assert.deepEqual(calls.sort(), ["/lead", "default"].map(dir =>
-    ["/app/mods/claudex/bin/claudex-status", "defaults", "--engine", "codex", "--account", dir, "--json"]));
+    ["/app/mods/director/bin/director-status", "defaults", "--engine", "codex", "--account", dir, "--json"]));
   assert.deepEqual(render(), ["Default (GPT Lead)", "Default (high)", "Default (GPT Main)", "Default (medium)"]);
   click("s-dev-multi");
   render();
@@ -2663,7 +2663,7 @@ test("an unsaved Settings choice retains conflict protection after a bar change"
 
 test("a failed Integration write leaves the bar and revision unchanged and shows the error", async () => {
   const h = host();
-  h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
+  h.files["/app/mods/director/lead/LEAD.md"] = "playbook";
   const { view } = await h.main();
   h.conflict = true;
   view.renderBar(ui);
@@ -2928,7 +2928,7 @@ async function deliverEvent(kind, changes = {}, current = {}) {
 test("pickup checks the current owner and revision after next and quotes only the private request", async () => {
   for (const kind of ["new", "now", "reopen", "implement"]) {
     const message = await deliverEvent(kind, { assignee: "lead" });
-    assert.match(message, /"Queued" \(assignee lead\).*claudex-ticket show T-7 before dispatch/);
+    assert.match(message, /"Queued" \(assignee lead\).*director-ticket show T-7 before dispatch/);
     assert.doesNotMatch(message, /From checkout|Reuse its idle dev/);
     for (const current of [{ assignee: "lead" }, { assignee: "user" }, { notify_rev: 4 }, { notify_lead: null },
       { status: "done" }, { status: "canceled" }, { status: "backlog" }, { paused_at: "today" }]) {
@@ -2943,9 +2943,9 @@ test("cancel, blocked and comment deliver the user's reason and the next step fo
   assert.equal(await deliverEvent("cancel", { comment, outcome: "not-running" }),
     'Claudex: the user canceled T-7: "Queued". No running dev was found for it. Comment: "Wait for review". Stop its dev, keep the worktree and branch, and ask the user whether to keep or drop the work.');
   assert.equal(await deliverEvent("blocked", { comment }),
-    'Claudex: the user marked T-7 blocked: "Queued". Its dev was not interrupted. Comment: "Wait for review". Stop dispatching it and leave its dev idle; read claudex-ticket show T-7.');
+    'Claudex: the user marked T-7 blocked: "Queued". Its dev was not interrupted. Comment: "Wait for review". Stop dispatching it and leave its dev idle; read director-ticket show T-7.');
   assert.equal(await deliverEvent("comment", { comment }),
-    'Claudex: the user commented on T-7: "Queued". Comment: "Wait for review". Read claudex-ticket show T-7, then act on it or answer with claudex-ticket comment T-7 --by lead.');
+    'Claudex: the user commented on T-7: "Queued". Comment: "Wait for review". Read director-ticket show T-7, then act on it or answer with director-ticket comment T-7 --by lead.');
 });
 
 test("optional comments are quoted on one terminal line and older events keep their wording", async () => {
@@ -2966,7 +2966,7 @@ test("long comments point to the full ticket and never split a Unicode code poin
   for (const kind of ["now", "cancel", "blocked", "resume", "reopen", "comment", "new"]) {
     const message = await deliverEvent(kind, { comment: prefix + "yz" });
     assert.ok(message.includes(`Comment: "${prefix}…".`));
-    assert.ok(message.includes("claudex-ticket show T-7"));
+    assert.ok(message.includes("director-ticket show T-7"));
   }
   assert.ok((await deliverEvent("new", { comment: prefix + "y" })).endsWith(`Comment: "${prefix}y".`));
 });
@@ -3100,7 +3100,7 @@ async function watchHost() {
     { id: "T-2", kind: "dev-asking", instance: "unsafe\ntext" },
   ];
   h.exec = (_, args) => {
-    if (!args[0].endsWith("/claudex-watch")) return { code: 1 };
+    if (!args[0].endsWith("/director-watch")) return { code: 1 };
     calls.push([...args].slice(1));
     const batch = args.includes("--claim") ? { token: "batch", events } : {};
     return { code: 0, stdout: JSON.stringify(batch) };
@@ -3394,7 +3394,7 @@ async function playbookHost() {
   const box = await watchHost(), { h, view, term } = box;
   h.visible = true;
   const stamp = { known: true, current: false, version: "0.1.20", current_version: "0.1.26",
-    path: "/app/mods/claudex/lead/LEAD.md", current_playbook: "a".repeat(64), started_at: h.now };
+    path: "/app/mods/director/lead/LEAD.md", current_playbook: "a".repeat(64), started_at: h.now };
   const roles = view.roles();
   roles.lead.watch = false; // playbook reminders are independent of project event preferences
   view.roles = () => roles;
@@ -3445,7 +3445,7 @@ test("playbook badge, one reminder per hash, manual retry, restart and acknowled
   assert.equal(h.keys.length, 0);
   await tick(8);
   assert.deepEqual([...h.keys[0]], ["send", term.address, "Claudex: updated to v0.1.26 since you read the playbook. "
-    + "Re-read /app/mods/claudex/lead/LEAD.md in full now and follow it from here, then run `claudex-dev lead-sync --ack`. Do it silently: no summary to the user. No new authorization."]);
+    + "Re-read /app/mods/director/lead/LEAD.md in full now and follow it from here, then run `director-dev lead-sync --ack`. Do it silently: no summary to the user. No new authorization."]);
   assert.equal(stamp.notified, stamp.current_playbook);
   term.turn++;
   await tick(24);
@@ -3480,7 +3480,7 @@ test("the bar and idle reminder explain a changed playbook with the same version
   const changed = "this lead read an older copy of the playbook (v0.1.28, changed since)";
   assert.ok(h.tips["claudex-outdated"].startsWith(changed + "\nLast notified: "));
   assert.deepEqual([...h.keys[0]], ["send", term.address, `Claudex: ${changed}. Re-read ${stamp.path} `
-    + "in full now and follow it from here, then run `claudex-dev lead-sync --ack`. Do it silently: no summary to the user. No new authorization."]);
+    + "in full now and follow it from here, then run `director-dev lead-sync --ack`. Do it silently: no summary to the user. No new authorization."]);
 });
 
 test("a current launch stamp needs an acknowledgement after a real turn, even with cached files", async () => {
@@ -3501,7 +3501,7 @@ test("a current launch stamp needs an acknowledgement after a real turn, even wi
   assert.ok(open().includes("Tell it to re-read") && render().includes("Restart lead"));
   assert.equal(h.keys.length, 1);
   assert.doesNotMatch(h.keys[0][2], /older copy/);
-  assert.match(h.keys[0][2], /Re-read .*LEAD.md in full.*claudex-dev lead-sync --ack.*Do it silently: no summary to the user\. No new authorization\.$/);
+  assert.match(h.keys[0][2], /Re-read .*LEAD.md in full.*director-dev lead-sync --ack.*Do it silently: no summary to the user\. No new authorization\.$/);
   term.turn++;
   await tick(24);
   assert.equal(h.keys.length, 1);

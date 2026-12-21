@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-BIN = Path(__file__).resolve().parents[1] / "mods/claudex/bin"
+BIN = Path(__file__).resolve().parents[1] / "mods/director/bin"
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def project(tmp_path):
     queue = data / "ticket-queue.json"
 
     def run(*args, cwd=root, fail=False):
-        result = subprocess.run([BIN / ("claudex-" + args[0]), *args[1:]], cwd=cwd,
+        result = subprocess.run([BIN / ("director-" + args[0]), *args[1:]], cwd=cwd,
                                 env={**os.environ, "HERDR_APP_HOME": str(home)}, capture_output=True, text=True)
         assert bool(result.returncode) == fail, result
         assert "Traceback" not in result.stderr
@@ -123,7 +123,7 @@ def test_private_project_isolation_and_concurrent_start(project):
     other = root.parent / "other"
     other.mkdir()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(subprocess.run, [BIN / "claudex-dev", "away", "start", "--tickets", "T-1",
+        jobs = [pool.submit(subprocess.run, [BIN / "director-dev", "away", "start", "--tickets", "T-1",
                 "--max-concurrent", "1", "--until", "4102444800"], cwd=root,
                 env={**os.environ, "HERDR_APP_HOME": str(queue.parents[2])}, capture_output=True) for _ in range(2)]
         assert sorted(job.result().returncode for job in jobs) == [0, 1]

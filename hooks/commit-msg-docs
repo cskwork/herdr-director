@@ -14,7 +14,7 @@ check_docs() {
   while IFS= read -r -d '' path; do
     case "$path" in
       README.md) readme=yes ;;
-      install.sh|mods/claudex/*|skill/*) [ -n "$first" ] || first="$path" ;;
+      install.sh|mods/director/*|skill/*) [ -n "$first" ] || first="$path" ;;
     esac
   done
   if [ "$readme" = yes ] || [ -z "$first" ]; then return 0; fi
@@ -26,4 +26,4 @@ check_docs() {
 }
 
 # Include both sides of renames, even when a file moves out of a guarded directory.
-git diff --cached --no-renames --name-only -z -- README.md install.sh mods/claudex/ skill/ | check_docs "$1"
+git diff --cached --no-renames --name-only -z -- README.md install.sh mods/director/ skill/ | check_docs "$1"

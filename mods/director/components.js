@@ -5,7 +5,7 @@ import { agentIdentity, buttonSize, motionMs, paneHeader, radius, type } from ".
 
 const row = () => h_flex().items_center().gap(8).min_w(0);
 export const directorIcon = (t, name, color = t.secondary, size = buttonSize.icon) =>
-  svg("mods/claudex/brand/" + name + ".svg").flex_none().size(size).text_color(color);
+  svg("mods/director/brand/" + name + ".svg").flex_none().size(size).text_color(color);
 const label = (t, text, size = type.control) => div().font_family(t.type.ui).text_size(size).child(String(text));
 export const data = (t, text, size = type.code) => label(t, text, size).font_family(t.type.data);
 export function sectionLabel(t, text) {
@@ -139,7 +139,7 @@ export const statusPillColor = (t, state) => t[statusStyle(state)[0]];
 export function statusPill(t, state, text) {
   const [role, icon, title] = statusStyle(state);
   return row().flex_none().px(8).py(4).rounded_full().bg(t.tile).text_color(t[role])
-    .child(icon === "eye" ? svg("mods/claudex/brand/eye.svg").size(16).text_color(t[role])
+    .child(icon === "eye" ? svg("mods/director/brand/eye.svg").size(16).text_color(t[role])
       : icon ? label(t, icon) : activitySignal(t, state)).child(label(t, text || title, 13).font_semibold());
 }
 

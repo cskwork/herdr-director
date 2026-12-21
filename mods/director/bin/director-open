@@ -36,7 +36,7 @@ def main():
                         json.dumps({"mod": "claudex", "name": "Director", "props": {"from": os.getcwd()}})],
                        capture_output=True, check=True)
     except (OSError, subprocess.SubprocessError):
-        print("claudex-open: herdr-app is not reachable (run it inside Herdr).", file=sys.stderr)
+        print("director-open: herdr-app is not reachable (run it inside Herdr).", file=sys.stderr)
         return 1
     if tab:
         time.sleep(1)

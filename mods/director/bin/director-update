@@ -34,7 +34,7 @@ def installed_version(data: Path, manifest: dict) -> str | None:
             if isinstance(source, str) and os.path.isabs(source):
                 path = Path(source) / "VERSION"
             else:  # Older manifests lack source. Follow the installed mod link.
-                mod = data.parents[1] / "mods/claudex"
+                mod = data.parents[1] / "mods/director"
                 path = mod / "../../VERSION" if mod.is_symlink() else None
             if path:
                 version = path.read_text(encoding="utf-8").strip()
@@ -127,7 +127,7 @@ def check(path: Path, source: str, current: str, max_age: int) -> dict:
     try:
         write_cache(path, result)
     except OSError as exc:
-        print(f"claudex-update: cannot save update.json: {exc}", file=sys.stderr)
+        print(f"director-update: cannot save update.json: {exc}", file=sys.stderr)
     return result
 
 
@@ -312,9 +312,7 @@ def namespace_change(source, previous, target):
     def paths(commit):
         return set(git(source, "ls-tree", "--name-only", commit, "--",
                        "mods/claudex/mod.json", "mods/director/mod.json").splitlines())
-    future = paths(target)
-    return ("mods/director/mod.json" in future
-            or "mods/claudex/mod.json" in paths(previous) - future)
+    return paths(previous) != paths(target)
 
 
 def apply(path: Path, source: str, current: str, manifest: dict, gate_fd: int, lock_fd: int) -> dict:
@@ -395,7 +393,7 @@ def main() -> int:
     try:
         gate_fd, lock_fd = installation_locks(data)
     except (OSError, ValueError) as exc:
-        print(f"claudex-update: cannot lock installation: {exc}", file=sys.stderr)
+        print(f"director-update: cannot lock installation: {exc}", file=sys.stderr)
         return 1
     manifest = read_json(data / "install.json")
     source = manifest.get("source")
@@ -413,7 +411,7 @@ def main() -> int:
         else:
             result = apply(path, source, current, manifest, gate_fd, lock_fd)
     except ERRORS as exc:
-        print(f"claudex-update: {exc}", file=sys.stderr)
+        print(f"director-update: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result))
     return 0

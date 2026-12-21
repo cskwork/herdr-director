@@ -4,9 +4,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { paneHeader } from "../mods/claudex/director.js";
+import { paneHeader } from "../mods/director/director.js";
 
-const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
+const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
 const engine = { key: "claude", shell: false }, shell = { key: "shell", shell: true };
 const space = { space: "s", folder: "/project" };
@@ -21,7 +21,7 @@ const anonHc = (args, hc) => {
 
 function host() {
   const timers = [], tasks = [], calls = [], keys = [], execs = [], storage = {}, shared = {};
-  const files = { "/app/mods/claudex/lead/LEAD.md": "playbook" };
+  const files = { "/app/mods/director/lead/LEAD.md": "playbook" };
   const h = {
     now: 10000, calls, keys, execs, storage, timers, files, writes: [],
     spaces: [{ id: "s", active: true, folder: space.folder, tabs: [{ id: "tab", active: true }] }],
@@ -104,7 +104,7 @@ function host() {
       execs.push([cmd, ...args]);
       if (cmd === "env") return { code: 0, stdout: "/project/.git\n" };
       if (cmd === "python3" && args[0] === "-I") return { code: 0, stdout: JSON.stringify([[args[4]], args[5], []]) };
-      if (cmd === "python3" && args[0].endsWith("/claudex-status") && args[1] === "t-lead")
+      if (cmd === "python3" && args[0].endsWith("/director-status") && args[1] === "t-lead")
         return { code: 0, stdout: JSON.stringify({ "t-lead": h.status }) };
       if (cmd === "test" && args[1] === "-ef") return { code: (h.alias || args[0]) === args[2] ? 0 : 1 };
       if (cmd === "mktemp") {

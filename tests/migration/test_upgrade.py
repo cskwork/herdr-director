@@ -12,6 +12,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 HELPER = REPO / "migration/upgrade.py"
+PREPARATION = "6c9a767ccbcec92f8176eec4b5fb87210d5ace80"
 
 
 def failed(lab, *args, **kwargs):
@@ -26,17 +27,19 @@ def publish(lab, *, rename):
     origin = lab.base / "origin.git"
     seed = lab.base / ("future" if rename else "preparation")
     lab.git("clone", "--no-local", "-q", origin, seed)
-    for name in ("migration", "hooks"):
-        shutil.copytree(REPO / name, seed / name, dirs_exist_ok=True, symlinks=True,
-                        ignore=shutil.ignore_patterns("__pycache__", "project"))
-    for name in ("install.sh", "mods/claudex/bin/claudex-update", "mods/claudex/bin/claudex-dev"):
-        shutil.copy2(REPO / name, seed / name)
     if rename:
-        lab.git("mv", "mods/claudex", "mods/director", cwd=seed)
-        tool = seed / "mods/director/bin/director-update"
-        tool.unlink()
-        (tool.parent / "claudex-update").rename(tool)
+        # Use the actual moved sources. Simulate a later removal of the temporary tracked ignore.
+        lab.git("rm", "-qr", "mods/claudex", "skill", cwd=seed)
+        for name in ("migration", "hooks", "mods/director", "skill/director"):
+            shutil.copytree(REPO / name, seed / name, dirs_exist_ok=True, symlinks=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.d.ts"))
+        shutil.copy2(REPO / "install.sh", seed)
         (seed / ".gitignore").write_text("__pycache__/\n")
+    else:
+        # Freeze the last two-family updater, hook and installer, even as the new tree evolves.
+        lab.git("fetch", "-q", "--depth=1", "--no-tags", REPO, PREPARATION, cwd=seed)
+        lab.git("restore", "--source=" + PREPARATION, "--staged", "--worktree", "--",
+                "install.sh", "hooks", "migration", "mods/claudex", "skill", cwd=seed)
     lab.git("add", ".", cwd=seed)
     lab.git("commit", "-qm", seed.name, cwd=seed)
     lab.git("fetch", "-q", seed, "main:main", cwd=origin)

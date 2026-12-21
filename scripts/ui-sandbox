@@ -21,7 +21,7 @@ Usage: scripts/ui-sandbox start [--no-devs] [--wide|--demo] [--up-to-date]
        scripts/ui-sandbox stop                     close the window, end its core and delete the sandbox
 
 start   installs Claudex with ./install.sh --link --no-bin into a private HERDR_APP_HOME, makes a Git project
-        "acme-shop" with worktrees and ~26 tickets (through claudex-ticket), opens Herdr on its own
+        "acme-shop" with worktrees and ~26 tickets (through director-ticket), opens Herdr on its own
         herdr-core (HC_SESSION) and opens the Claudex tab on the project. The lead (a short demo conversation)
         and four devs on Claude Code, Codex and Antigravity are stand-ins (scripts/ui-sandbox-lib/fake-agent):
         no model is called. --no-devs leaves the Devs list empty (start them later with `devs start`).
@@ -302,7 +302,7 @@ devs_stop() {
   for t in $(sx hc ls --json 2>/dev/null | json '" ".join(t["address"] for t in d.get("terminals", []) if t.get("name", "").startswith("cx-"))' 2>/dev/null); do
     sx hc kill "$t" >/dev/null 2>&1 || true
   done
-  # A restarted Codex stand-in writes a new rollout; two for one folder leave claudex-status unsure of both.
+  # A restarted Codex stand-in writes a new rollout; two for one folder leave director-status unsure of both.
   rm -rf "$userhome/.codex/sessions"
 }
 
@@ -347,7 +347,7 @@ install_harness() { # mods/cx-uitest: copies of this checkout's Claudex modules 
   # Herdr refuses imports that resolve outside a mod's folder, so the modules are copied, not linked.
   local h="$home/mods/cx-uitest" f
   mkdir -p "$h" "$home/data/cx-uitest"
-  for f in "$here"/mods/claudex/*.js; do
+  for f in "$here"/mods/director/*.js; do
     if [[ $(basename "$f") == main.js ]]; then cp "$f" "$h/claudex-main.js"; else cp "$f" "$h/$(basename "$f")"; fi
   done
   cp "$lib/uitest/main.js" "$h/main.js"
@@ -452,10 +452,10 @@ start() {
   echo "Making the update source, the project and its tickets…"
   make_update_source "$newer" > "$sb/update-source.log" 2>&1 || { cat "$sb/update-source.log" >&2; die "update source failed"; }
   (make_project) > "$sb/project.log" 2>&1 || { cat "$sb/project.log" >&2; die "project setup failed"; }
-  sx python3 "$lib/seed-tickets" "$home/mods/claudex/bin/claudex-ticket" "$project" "$home/data/claudex/ticket-queue.json" \
+  sx python3 "$lib/seed-tickets" "$home/mods/director/bin/director-ticket" "$project" "$home/data/claudex/ticket-queue.json" \
     > "$sb/tickets.log" || die "ticket seeding failed (see $sb/tickets.log)"
   # Antigravity's model labels, cached as Settings would ask for them (from the stand-in agy).
-  sx env XDG_CACHE_HOME="$sb/cache" python3 "$home/mods/claudex/bin/claudex-status" models --engine agy --json \
+  sx env XDG_CACHE_HOME="$sb/cache" python3 "$home/mods/director/bin/director-status" models --engine agy --json \
     > /dev/null 2>&1 || true
 
   # Skip Herdr's first-run welcome (it records the same key when closed).

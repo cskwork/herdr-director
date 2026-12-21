@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-DEV = Path(__file__).resolve().parents[1] / "mods/claudex/bin/claudex-dev"
+DEV = Path(__file__).resolve().parents[1] / "mods/director/bin/director-dev"
 
 
 @pytest.fixture

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-CLI = Path(__file__).resolve().parents[1] / "mods" / "claudex" / "bin" / "claudex-ticket"
+CLI = Path(__file__).resolve().parents[1] / "mods" / "director" / "bin" / "director-ticket"
 FILE = Path(".claudex/tickets.json")
 STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 
@@ -1368,7 +1368,7 @@ lead.status = "idle"; await idle(6); step("added");
 await saveTicket(root, "T-1", { priority: "now" }, null, { run });
 await idle(10); step("no turn seen");
 lead.turn++; await idle(4); step("turn moved");
-await run("python3", [`${process.env.APP}/mods/claudex/bin/claudex-ticket`, "set", "T-2", "--dev", "worker", "--root", root]);
+await run("python3", [`${process.env.APP}/mods/director/bin/director-ticket`, "set", "T-2", "--dev", "worker", "--root", root]);
 await saveTicket(root, "T-2", { status: "backlog" }, null, { run });
 lead.turn++; await idle(4); step("parked");
 await saveTicket(root, "T-2", { status: "todo" }, null, { run });
@@ -1404,7 +1404,7 @@ def test_view_and_delivery_in_node(tmp_path):
         pytest.skip("node is not installed")
     app = tmp_path / "app"
     (app / "mods").mkdir(parents=True)
-    (app / "mods/claudex").symlink_to(MOD)
+    (app / "mods/director").symlink_to(MOD)
     root = tmp_path / "project"
     root.mkdir()
     ticket(root, "add", "Imported")
@@ -1424,10 +1424,10 @@ def test_view_and_delivery_in_node(tmp_path):
     assert steps["imported"] == {"sends": [], "interrupts": []}
     assert steps["blocked"]["sends"] == []
     assert steps["added"]["sends"] == ['Claudex: the user added T-2: "Fix it" (assignee dev). '
-                                       'Check the assignment in claudex-ticket show T-2 before dispatch. Pick it up.']
+                                       'Check the assignment in director-ticket show T-2 before dispatch. Pick it up.']
     assert steps["no turn seen"]["sends"] == []  # waits for the turn of the last message (30 s at most)
     assert steps["turn moved"]["sends"] == ['Claudex: the user forced T-1 now: "Imported" (assignee lead). '
-                                            'Check the assignment in claudex-ticket show T-1 before dispatch. '
+                                            'Check the assignment in director-ticket show T-1 before dispatch. '
                                             'Do it before anything else.']
     assert steps["parked"]["interrupts"] == []
     assert "Its dev was not interrupted; leave the ticket and its dev alone" in steps["parked"]["sends"][0]

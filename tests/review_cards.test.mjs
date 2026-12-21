@@ -1,14 +1,14 @@
 // Exercise Dev Team and Files together without a Herdr window or access to the user's project.
-import { palette } from "../mods/claudex/director.js";
+import { palette } from "../mods/director/director.js";
 import test from "node:test";
 import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import * as terms from "../mods/claudex/terms.js";
-import * as git from "../mods/claudex/gitstat.js";
+import * as terms from "../mods/director/terms.js";
+import * as git from "../mods/director/gitstat.js";
 
 function load(name, result, imports) {
-  const source = readFileSync(new URL("../mods/claudex/" + name + ".js", import.meta.url), "utf8")
+  const source = readFileSync(new URL("../mods/director/" + name + ".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export (default )?/gm, "");
   return Function(...Object.keys(imports), source + "\nreturn " + result)(...Object.values(imports));
 }
@@ -78,7 +78,7 @@ function host() {
     localStorage: { getItem: key => storage.get(key), setItem: (key, val) => storage.set(key, val) },
     async exec(cmd, args) {
       h.commands.push([cmd, ...args]);
-      if (args[0]?.endsWith("/claudex-dev")) return h.notesCommand?.(args) ?? { code: 0, stdout: "/private" };
+      if (args[0]?.endsWith("/director-dev")) return h.notesCommand?.(args) ?? { code: 0, stdout: "/private" };
       if (args[1] === "report") return { code: 0, stdout: JSON.stringify({
         root: "/repo", report: "/repo/.claudex/runs/readme-overview/audit.md", token: "token"
       }) };

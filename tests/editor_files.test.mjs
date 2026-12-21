@@ -5,12 +5,12 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import * as git from "../mods/claudex/gitstat.js";
-import * as terms from "../mods/claudex/terms.js";
+import * as git from "../mods/director/gitstat.js";
+import * as terms from "../mods/director/terms.js";
 
 // Inject Herdr's bare imports without installing packages or touching the live mod.
 function load(name, part, imports) {
-  const source = readFileSync(new URL("../mods/claudex/" + name + ".js", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../mods/director/" + name + ".js", import.meta.url), "utf8");
   const body = source.replace(/^import {.*$/gm, "").replace(/^export /gm, "");
   return Function(...Object.keys(imports), body + "\nreturn " + part)(...Object.values(imports));
 }
@@ -541,7 +541,7 @@ test("worktree chips show a branch with state dots, keeping dev and ticket detai
   part.tickets.open = [{ id: "T-6", dev: "auth", title: "Rotate refresh tokens" }];
   part.selector(imports.directorTheme());
   assert.deepEqual(labels, ["main", "auth"]);
-  assert.deepEqual(icons, ["mods/claudex/brand/asterisk.svg", "mods/claudex/brand/grid.svg"]);
+  assert.deepEqual(icons, ["mods/director/brand/asterisk.svg", "mods/director/brand/grid.svg"]);
   assert.deepEqual(loops, ["opacity"]);
   assert.ok(tooltips.some(tip => tip.includes("Main checkout") && tip.includes("/repo")));
   const tip = tooltips.find(tip => tip.includes(path));

@@ -14,14 +14,14 @@ bar on top shows the project, notices and controls.
 
 **You direct. Your AI team delivers.** Keep the lead terminal available from the first prompt.
 Use the open D at 16 px or larger with a quarter of its width clear on each side.
-Use `image("mods/claudex/brand/Director.svg")` for the coral mark, the mono SVG as a tinted mask
+Use `image("mods/director/brand/Director.svg")` for the coral mark, the mono SVG as a tinted mask
 on solid backgrounds and the graphite icon in New tab. Use the wordmark on dark backgrounds at
 136 px or wider. The banner, icon, wordmark and presentation-only motion SVG live in
 `assets/brand/`. Reserve the line pattern for the banner and decision card. Keep reading surfaces plain.
 
 ### Choosing colors
 
-`mods/claudex/director.js` exports the two palettes, `palette(appearance, reducedMotion)`,
+`mods/director/director.js` exports the two palettes, `palette(appearance, reducedMotion)`,
 `agentIdentity`, `type`, `spacing`, `radius`, `motionMs` and `easing`. In a view, call
 `directorTheme(cx, reducedMotion)` from `theme.js` on every render and pass the result down as
 `t`. Most surfaces already receive it. Use the named roles below. The adapter follows
@@ -382,7 +382,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   supported." The first open builds the layout (one pane action per 150 ms step) and focuses the lead.
 - **The lead pane** runs a shell that stays when the agent quits; the agent starts in the space's folder with
   its role and the full playbook in its system prompt (Claude) or the role and playbook path in its first
-  message (Codex) and `mods/claudex/bin` first on its PATH.
+  message (Codex) and `mods/director/bin` first on its PATH.
   **Start lead** types the lead command back into that shell.
 - **Dev cards**: click a live one to show its terminal in the bottom-right pane; **← Devs**, picking another, or the
   dev exiting brings the list back. A dev already open in a pane of its own is not clickable.
@@ -447,19 +447,17 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 
 ### Upgrading from Claudex
 
-There is nothing to migrate. Use `director-*` for commands and `DIRECTOR_*` for environment options.
-`claudex-*` still works and `CLAUDEX_*` remains supported. The `director` and `claudex` skills
-read the same playbook. Keep the mod ID, data paths, branches, stores and terminal identities.
-The mod uses the existing `claudex-*` paths internally and sends `Claudex:` messages.
+Use the `director-*` scripts and the `director` skill. The mod calls the scripts from
+`mods/director/bin`. Use `DIRECTOR_*` for environment options.
 The lead accepts both `Claudex:` and `Director:`. Restored tabs accept the legacy `Claudex` names
 for the feed, Files, header and Board. Migrate only the default titles and preserve custom tab names.
 
 ### Mod and tools
 
 
-The mod folder is `mods/claudex/` and is self-contained for the mod itself: its tools in `mods/claudex/bin/` are
-Python scripts called by absolute path (`python3 <appHome>/mods/claudex/bin/<tool>`), the lead gets that `bin/`
-first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `claude-lead-prompt.md`,
+The mod folder is `mods/director/` and is self-contained for the mod itself: its tools in `mods/director/bin/` are
+Python scripts called by absolute path (`python3 <appHome>/mods/director/bin/<tool>`), the lead gets that `bin/`
+first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `claude-lead-prompt.md`,
 `codex-lead-prompt.md`). A full install also needs `./install.sh` from the repository (see Watch out).
 
 - **No layout file**: the mod builds its own tab with `pane.split` / `pane.swap` / `pane.resize` / `pane.rename`
@@ -499,8 +497,8 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   `data/claudex/`; it only reads `~/.gemini/antigravity-cli/`), and starts agents with no approvals and no sandbox
   by default (Settings can switch each role to the engine's default approvals). It makes no network request of its
   own (the agents do; for Antigravity it runs `agy models` and `agy usage`, which ask Google's servers).
-- **Copying `mods/claudex/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
-  clone of the repository: it installs both Claude Code skills (`~/.claude/skills/{director,claudex}/`), the **New tab >
+- **Copying `mods/director/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
+  clone of the repository: it installs the Claude Code skill (`~/.claude/skills/director/`), the **New tab >
   Director** entry in `programs.json`, the `mod:claudex` keys in `keys.json`, and optional copies of the tools in
   `~/.local/bin` (`--no-bin` skips them). Auto-update Git hooks are opt-in (`--hooks`). Everything it writes is
   listed in `data/claudex/install.json` and removed by `./install.sh --uninstall` if unchanged. A Claude lead
@@ -513,8 +511,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   The default **No, exit** quits the lead. Click **Start lead** to try again.
 - **Platforms**: macOS and Linux (`director-status` falls back to `ps` on macOS where Linux reads `/proc`).
   Windows only through WSL, untested. **Local spaces only**: remote spaces are refused.
-- **The name `claudex` is hard-coded** (`mods/claudex/` paths, `tab.new {mod: "claudex"}`, tool paths,
-  `programs.json` icon). If the name is taken, renaming the folder means renaming every one of those.
+- **Keep the folder name `mods/director/`.** Tool paths and the icon in `programs.json` depend on it.
 - **Layout rules learnt the hard way**. One pane action per timer turn. `pane.resize` moves the *nearest* border,
   so sizing moves the bar's bottom edge, the lead and feed terminals' top edges, the side panel's left edge
   and the lead's right edge. Setup splits missing panes off a neighbour and swaps them into place as needed.
@@ -536,9 +533,9 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 
 ## Done when
 
-- `herdr-app check mods/claudex` passes and `./install.sh` finishes with `data/claudex/install.json` written.
+- `herdr-app check mods/director` passes and `./install.sh` finishes with `data/claudex/install.json` written.
 - In a temporary clone with default Git hooks, `./install.sh --link` adds a `commit-msg` check across worktrees.
-  Changes under `mods/claudex/` or `skill/`, or to `install.sh`, require a staged `README.md` change or a
+  Changes under `mods/director/` or `skill/`, or to `install.sh`, require a staged `README.md` change or a
   `Docs: <reason>` trailer. Check that `--uninstall` restores any previous hook and a copy install adds none.
 - Palette → **Director** opens one tab per space; opening it again selects the same tab.
 - The bar, both headers, the lead terminal, the Devs list and the side panel appear; the lead pane starts the

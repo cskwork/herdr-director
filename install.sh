@@ -7,19 +7,19 @@ usage() {
 Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
        ./install.sh --check | --rollback | --uninstall | --help
 
-  (no option)   copy the mod, director-* and claudex-* tools, both Claude skills and the playbook
+  (no option)   copy the mod, director-* tools, the Claude skill and the playbook
   --link        symlink for development and install the clone's README commit-msg hook
   --no-bin      skip the copies of the tools in ~/.local/bin (Director calls them from the mod folder;
                 they are only a convenience for your own shell)
   --hooks       opt in to auto-update: Git pull/merge/checkout/rebase in this checkout reinstall Director
   --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
   --backup      move existing paths Director did not install to data/claudex/backup/ instead of refusing
-  --check       check the mod with herdr-app and verify both command families
+  --check       check the mod with herdr-app and verify the Director commands
   --rollback    undo upgrade preparation or restore the previous verified copy installation
   --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
 
 DIRECTOR_BIN (or CLAUDEX_BIN) selects the shell bin directory. Foreign director-* commands and
-skills are skipped even with --backup. The claudex and director skills share one playbook.
+skills are skipped even with --backup.
 EOF
 }
 set -euo pipefail
@@ -83,19 +83,13 @@ if [[ ${DIRECTOR_BIN+x} && ${CLAUDEX_BIN+x} && $DIRECTOR_BIN != "$CLAUDEX_BIN" ]
   echo "Warning: DIRECTOR_BIN and CLAUDEX_BIN differ. Using CLAUDEX_BIN." >&2
 fi
 if [[ $action = install || $action = check ]]; then
-  herdr-app check "$here/mods/claudex"
-  for family in claudex director; do
-    for cmd in accounts dev open restart-lead status statusline ticket update watch; do
-      tool="$here/mods/claudex/bin/$family-$cmd"
-      [[ -f $tool && -r $tool ]] || { echo "Missing or unreadable tool: $tool" >&2; exit 1; }
-      if [[ $family = director && -L $tool && ! $tool -ef "$here/mods/claudex/bin/claudex-$cmd" ]]; then
-        echo "Unexpected alias target: $tool" >&2
-        exit 1
-      fi
-    done
+  herdr-app check "$here/mods/director"
+  for cmd in accounts dev open restart-lead status statusline ticket update watch; do
+    tool="$here/mods/director/bin/director-$cmd"
+    [[ -f $tool && -r $tool && ! -L $tool ]] || { echo "Missing, linked or unreadable tool: $tool" >&2; exit 1; }
   done
   [ "$action" = check ] && exit 0
-  chmod +x "$here"/mods/claudex/bin/{claudex,director}-*
+  chmod +x "$here"/mods/director/bin/director-*
 fi
 
 # Older updaters pass only --link / --no-bin. Keep explicit overrides for manual moves.
@@ -140,10 +134,10 @@ here, herdr, bindir, skills = Path(here), Path(herdr), Path(bindir), Path(skills
 data = herdr / "data/claudex"
 manifest = data / "install.json"
 link = mode == "--link"
-MENU_RUN = [str(herdr / "mods/claudex/bin/claudex-open"), "--menu"]
+MENU_RUN = [str(herdr / "mods/director/bin/director-open"), "--menu"]
 # Herdr terminals do not inherit the window's HERDR_APP_HOME.
 home_args = [] if herdr == Path.home() / ".config/herdr-app" else ["--home", str(herdr)]
-PROGRAM = {"name": "Director", "icon": "mods/claudex/brand/Director-icon.svg", "tint": False,
+PROGRAM = {"name": "Director", "icon": "mods/director/brand/Director-icon.svg", "tint": False,
            "run": MENU_RUN + home_args}
 # Historical strings only, to recognize launcher entries written before the manifest.
 OLD_PROGRAM = {**PROGRAM, "name": "Claudex", "icon": "mods/claudex/claudex.svg", "run": ["claudex-open"]}
@@ -290,41 +284,34 @@ for path, entry in list(owned.items()):
     if entry.get("label", "").startswith("skills/") and Path(path).parent.is_symlink():
         del owned[path]
 if action == "install":
-    mod = here / "mods/claudex"
-    targets.append(("mods/claudex", herdr / "mods/claudex", mod))
+    mod = here / "mods/director"
+    targets.append(("mods/director", herdr / "mods/director", mod))
     if tools == "yes":
-        for family in ("claudex", "director"):
-            for tool in sorted((mod / "bin").glob(family + "-*")):
-                targets.append((f"bin/{tool.name}", bindir / tool.name, tool))
+        for tool in sorted((mod / "bin").glob("director-*")):
+            targets.append((f"bin/{tool.name}", bindir / tool.name, tool))
     targets.append(("data/claudex/lead", data / "lead", mod / "lead"))
-    skill_names = []
-    for name, source in (("claudex", here / "skill"), ("director", here / "skill/director")):
-        dest = skills / name
-        # A skill is one unit. Never add a playbook to a stranger's directory or follow its link.
-        if dest.is_symlink() or (os.path.lexists(dest) and not dest.is_dir()):
-            skipped_skills.add(name)
-            print(f"  {dest} already exists: skill skipped", file=sys.stderr)
-            continue
-        if name == "director" and dest.exists():
-            paths = [dest / "SKILL.md", dest / "LEAD.md"]
-            if not any(str(path) in owned for path in paths) or any(
-                    os.path.lexists(path) and owned.get(str(path), {}).get("fp") != fingerprint(path)
-                    for path in paths):
-                skipped_skills.add(name)
-                print(f"  {dest} already exists or was edited: skill skipped", file=sys.stderr)
-                continue
-        skill_names.append(name)
-        targets += [(f"skills/{name}/SKILL.md", dest / "SKILL.md", source / "SKILL.md"),
-                    (f"skills/{name}/LEAD.md", dest / "LEAD.md", mod / "lead/LEAD.md")]
+
+    # The skill is one unit. Never add a playbook to a stranger's directory or follow its link.
+    dest = skills / "director"
+    paths = [dest / "SKILL.md", dest / "LEAD.md"]
+    if dest.is_symlink() or (dest.exists() and (
+            not dest.is_dir() or not any(str(path) in owned for path in paths) or any(
+                os.path.lexists(path) and owned.get(str(path), {}).get("fp") != fingerprint(path)
+                for path in paths))):
+        skipped_skills.add("director")
+        print(f"  {dest} already exists or was edited: skill skipped", file=sys.stderr)
+    else:
+        targets += [("skills/director/SKILL.md", paths[0], here / "skill/director/SKILL.md"),
+                    ("skills/director/LEAD.md", paths[1], mod / "lead/LEAD.md")]
 
     # Reuse account discovery without reading credentials or account labels.
-    catalog = runpy.run_path(str(mod / "bin/claudex-accounts"))
-    link_skill = runpy.run_path(str(mod / "bin/claudex-dev"))["link_claude_skill"]
+    catalog = runpy.run_path(str(mod / "bin/director-accounts"))
+    link_skill = runpy.run_path(str(mod / "bin/director-dev"))["link_claude_skill"]
     cfg = catalog["_read_json"](data / "config.json")
     accounts = catalog["account_dirs"]("claude", str(Path.home()), cfg, absolute_only=True)
     # Keep launch-time links for accounts outside the catalog on subsequent installs.
     for entry in owned.values():
-        if entry.get("label") in ("account/claudex", "account/director"):
+        if entry.get("label") == "account/director":
             accounts.add(str(Path(entry["path"]).parent.parent))
     for folder in accounts:
         try:
@@ -332,8 +319,8 @@ if action == "install":
             if not account.is_absolute() or not account.is_dir():
                 continue
             parent = (account / "skills").resolve()
-            if parent != skills.resolve():
-                account_links.update(parent / name for name in skill_names)
+            if parent != skills.resolve() and not skipped_skills:
+                account_links.add(parent / "director")
         except (OSError, ValueError, RuntimeError):
             continue
 
@@ -357,18 +344,18 @@ for label, dest, src in targets:
     rec = owned.get(str(dest))
     if label.startswith("bin/director-") and os.path.lexists(dest) and (
             not rec or rec.get("label") != label or rec.get("fp") != fingerprint(dest)):
-        print(f"  {dest} already exists or was edited: alias skipped", file=sys.stderr)
+        print(f"  {dest} already exists or was edited: command skipped", file=sys.stderr)
         owned.pop(str(dest), None)
         continue
     cur, want = fingerprint(dest), wanted(src)
     observed[dest] = cur
-    if label == "mods/claudex" and cur and cur["kind"] == "dir":
+    if label == "mods/director" and cur and cur["kind"] == "dir":
         # The mod is installed as one directory. A foreign command here would shadow the lead's PATH.
         previous = (rec or {}).get("fp", {}).get("files", {})
         for name, value in cur["files"].items():
             if name.startswith("bin/director-") and previous.get(name) != value:
-                if (src / name).is_symlink() and value == "link:" + os.readlink(src / name):
-                    continue  # The same bundled relative alias in a gallery copy.
+                if (src / name).is_file() and value == digest(src / name):
+                    continue  # The same bundled command in a gallery copy.
                 fail(f"{dest / name} is unmanaged. Skipping this install to keep the mod intact.")
     if cur is None:
         step = "install"
@@ -493,13 +480,13 @@ for path, unchanged in prune:
         plan.append((entry["label"], path, None, None, "prune"))
 
 # Try the directories first, so an unavailable swap can defer before touching any shell copies.
-plan.sort(key=lambda item: item[0] not in ("mods/claudex", "data/claudex/lead"))
+plan.sort(key=lambda item: item[0] not in ("mods/director", "data/claudex/lead"))
 staged = {}
 changes = []
 transaction = None
 backups = None
 can_rollback = (action == "install" and not link and old and old.get("mode") == "copy"
-                and (observed.get(herdr / "mods/claudex") or {}).get("kind") == "dir")
+                and (observed.get(herdr / "mods/director") or {}).get("kind") == "dir")
 
 
 def verify(path, expected):
@@ -538,7 +525,7 @@ def exchange(a, b):
 def swap_directory(dest, new):
     if exchange(dest, new):
         return
-    idle = runpy.run_path(str(here / "mods/claudex/bin/claudex-update"))["require_idle"]
+    idle = runpy.run_path(str(here / "mods/director/bin/director-update"))["require_idle"]
     idle(data, no_sessions=True)
     displaced = new.with_name(new.name + ".displaced")
     os.rename(dest, displaced)
@@ -598,7 +585,7 @@ def prepare():
         before = observed[dest]
         directory = any(fp and fp["kind"] == "dir" for fp in (before, want))
         # Never stage a discoverable mod, even for an initial link install.
-        parent = transaction if directory or label == "mods/claudex" else dest.parent
+        parent = transaction if directory or label == "mods/director" else dest.parent
         if parent.stat().st_dev != dest.parent.stat().st_dev:
             raise RuntimeError(f"Cannot stage {dest} outside mods on the same filesystem")
         saved = transaction / str(len(changes))
@@ -889,7 +876,7 @@ case "$hooks" in
     fi ;;
 esac
 if [ "$tools" = yes ]; then
-  case ":$PATH:" in *":$bin:"*) ;; *) echo "Optional: add $bin to your PATH to run director-dev, claudex-dev and the other tools from your shell." ;; esac
+  case ":$PATH:" in *":$bin:"*) ;; *) echo "Optional: add $bin to your PATH to run director-dev and the other tools from your shell." ;; esac
 fi
 if ! command -v codex >/dev/null && ! command -v claude >/dev/null; then
   echo "Warning: neither Claude Code nor the Codex CLI was found. Install and sign in to one, then choose it for both roles in Settings." >&2
@@ -899,4 +886,4 @@ elif ! command -v claude >/dev/null; then
   echo "Claude Code not found. Codex is enough. In Settings, choose Codex for both roles and click Save."
 fi
 echo "Open it in Herdr: New tab -> Director (or search Director in the palette)."
-if [ "$mode" = --link ]; then touch -h "$herdr/mods/claudex"; fi
+if [ "$mode" = --link ]; then touch -h "$herdr/mods/director"; fi

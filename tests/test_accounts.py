@@ -1,4 +1,4 @@
-"""Tests of bin/claudex-accounts: discovery, emails, labels, config extras, robustness, no token ever printed."""
+"""Tests of bin/director-accounts: discovery, emails, labels, config extras, robustness, no token ever printed."""
 import base64
 import importlib.machinery
 import importlib.util
@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-_PATH = Path(__file__).resolve().parent.parent / "mods" / "claudex" / "bin" / "claudex-accounts"
-_loader = importlib.machinery.SourceFileLoader("claudex_accounts", str(_PATH))
-_spec = importlib.util.spec_from_loader("claudex_accounts", _loader)
+_PATH = Path(__file__).resolve().parent.parent / "mods" / "director" / "bin" / "director-accounts"
+_loader = importlib.machinery.SourceFileLoader("director_accounts", str(_PATH))
+_spec = importlib.util.spec_from_loader("director_accounts", _loader)
 ca = importlib.util.module_from_spec(_spec)
-sys.modules["claudex_accounts"] = ca
+sys.modules["director_accounts"] = ca
 _loader.exec_module(ca)
 
 SECRET = "sk-very-secret-refresh-token"
@@ -171,7 +171,7 @@ def test_help_and_usage_without_side_effects(home, tool, tmp_path):
     env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", HC_TERMINAL_ID="t4",
                CLAUDEX_USER_STATUSLINE=f"touch '{marker}'")
     for flag, exit_code in [("-h", 0), ("--help", 0), ("--invalid", 2)]:
-        result = subprocess.run([_PATH.with_name("claudex-" + tool), flag], input="{}", env=env,
+        result = subprocess.run([_PATH.with_name("director-" + tool), flag], input="{}", env=env,
                                 text=True, capture_output=True, timeout=5)
         assert result.returncode == exit_code and "usage:" in result.stdout + result.stderr
         assert "private@example.org" not in result.stdout + result.stderr
@@ -190,7 +190,7 @@ def test_restart_is_atomic_private_and_portable(home, tmp_path):
     before = time.time_ns() // 1_000_000
 
     def request(term):
-        subprocess.run([_PATH.with_name("claudex-restart-lead"), term], check=True, capture_output=True)
+        subprocess.run([_PATH.with_name("director-restart-lead"), term], check=True, capture_output=True)
         data = json.loads((root / "restart.json").read_text())
         assert data["terminal"] in terminals and before <= data["at"] <= time.time_ns() // 1_000_000
 
@@ -207,9 +207,9 @@ def test_restart_is_atomic_private_and_portable(home, tmp_path):
 def test_open_only_closes_verified_launcher(monkeypatch, menu, panes, after, close):
     import runpy
     calls = []
-    opened = runpy.run_path(str(_PATH.with_name("claudex-open")))
+    opened = runpy.run_path(str(_PATH.with_name("director-open")))
     monkeypatch.setenv("HC_TERMINAL_ID", "t4")
-    monkeypatch.setattr(sys, "argv", ["claudex-open"] + (["--menu"] if menu else []))
+    monkeypatch.setattr(sys, "argv", ["director-open"] + (["--menu"] if menu else []))
     monkeypatch.setattr(opened["time"], "sleep", lambda _: None)
 
     def run(args, **kw):

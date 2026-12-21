@@ -677,7 +677,7 @@ except FileNotFoundError:
       .on_key_down((e, cx) => { const c = KEYS[e.keystroke]; if (c) { cx.stop_propagation(); this.key(c, cx); cx.notify(); } })
       .child(h_flex().flex_none().px(16).py(12).gap(12).items_center().flex_wrap().border_b_1().border_color(t.divider).bg(t.panel)
         .child(h_flex().flex_1().min_w(160).gap(8).items_center().overflow_hidden()
-          .child(svg("mods/claudex/brand/file.svg").size(20).flex_none().text_color(t.secondary))
+          .child(svg("mods/director/brand/file.svg").size(20).flex_none().text_color(t.secondary))
           .child(data(t, path, t.type.control).min_w(80).truncate().text_ellipsis_middle().tooltip(this.file || ""))
           .children(tags))
         .when(Boolean(this.code), el => el.child(this.saveState(t)))

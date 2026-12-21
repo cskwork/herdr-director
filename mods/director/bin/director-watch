@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 # The installed tools are extensionless siblings. Share the ticket parser, safe directory I/O and lock protocol.
-ticket = SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
+ticket = SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("director-ticket"))))
 GRACE = 120
 KINDS = {"ci-failed", "dev-ended", "dev-asking", "dev-gone", "unblocked", "ready"}
 
@@ -419,7 +419,7 @@ def main():
     try:
         print(json.dumps(update(args)))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        sys.exit(f"claudex-watch: {exc}")
+        sys.exit(f"director-watch: {exc}")
 
 
 if __name__ == "__main__":
