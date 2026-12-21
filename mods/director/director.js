@@ -50,8 +50,11 @@ export function palette(appearance, reducedMotion = false) {
   return palettes[mode === "light" ? "light" : "dark"][reducedMotion ? 1 : 0];
 }
 
+export const validDevSlug = slug => typeof slug === "string" && /^[a-z0-9_](?:[a-z0-9_-]{0,27}[a-z0-9_])?$/.test(slug);
+// The prefix is part of the terminal name. A slug beginning with dr- keeps all its characters.
+export const devTerminalName = slug => `dr-${slug}`;
 // A role default describes future launches. It cannot identify a running or past dev.
-export const devEngine = (dev, status) => status?.engine || dev.labels?.["claudex.engine"];
+export const devEngine = (dev, status) => status?.engine || dev.labels?.["director.engine"];
 
 export function agentIdentity(t, engine) {
   if (engine === "claude") return { symbol: "asterisk", color: t.action, name: "Claude Code" };

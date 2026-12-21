@@ -1,6 +1,6 @@
 // Exercise Tickets with the Files panel's real segment buttons and a fake Herdr host.
 import test from "node:test";
-import { devEngine } from "../mods/director/director.js";
+import { devEngine, devTerminalName, validDevSlug } from "../mods/director/director.js";
 import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -204,7 +204,7 @@ function host() {
         stdout: JSON.stringify({ notify: { kind: "pause", revision: 3 }, root: "/repo", dev: "fix" }) };
       if (args[1] !== "board" && h.saveError) return { code: 2, stderr: h.saveError };
       if (args[1] === "report") return { code: 0, stdout: JSON.stringify({
-        root: "/repo", report: "/repo/.claudex/runs/fix/audit.md", token: "snapshot"
+        root: "/repo", report: "/repo/.director/runs/fix/audit.md", token: "snapshot"
       }) };
       return { code: 0, stdout: JSON.stringify(args[1] === "board"
         ? { tickets: h.items, omitted_dependencies: h.omitted } : {}) };
@@ -232,11 +232,11 @@ function host() {
       h.part.render({ ...imports.directorTheme(null, h.reducedMotion), muted: "dim", danger: "red", working: "green", doing: "blue", attention: "warning", review: "purple", ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
     },
     async resize(size, id = "viewport") {
-      sizes.get("cxt-" + id)(size, cx);
+      sizes.get("director-tickets-" + id)(size, cx);
       await h.render();
     },
     async statusKey(key) {
-      keys.get(key === "enter" ? "cxt-status" : "cxt-status-options")({ key }, cx);
+      keys.get(key === "enter" ? "director-tickets-status" : "director-tickets-status-options")({ key }, cx);
       await h.render();
     },
     async status(status) {
@@ -244,29 +244,29 @@ function host() {
       await h.click("form-" + status);
     },
     async click(id) {
-      assert.ok(clicks.has("cxt-" + id), id);
-      clicks.get("cxt-" + id)({}, cx);
+      assert.ok(clicks.has("director-tickets-" + id), id);
+      clicks.get("director-tickets-" + id)({}, cx);
       await h.render();
     },
-    cards() { return [...elements.keys()].filter(k => k.startsWith("cxt-card-")).map(k => k.slice(9)); },
-    rows() { return [...elements.keys()].filter(k => /^cxt-T-\d+-edit$/.test(k)).map(k => k.slice(4, -5)); },
+    cards() { return [...elements.keys()].filter(k => k.startsWith("director-tickets-card-")).map(k => k.slice("director-tickets-card-".length)); },
+    rows() { return [...elements.keys()].filter(k => /^director-tickets-T-\d+-edit$/.test(k)).map(k => k.slice("director-tickets-".length, -5)); },
   };
   return h;
 }
 
 test("Files always shows the list and replaces it with the editor even with a saved Board selection", async () => {
   const h = host();
-  h.storage.set("claudex.tickets.view./repo", JSON.stringify({ board: true, columns: [], onlyNow: true }));
+  h.storage.set("director.tickets.view./repo", JSON.stringify({ board: true, columns: [], onlyNow: true }));
   for (const layout of [undefined, "panel"]) {
     await h.open(layout);
     assert.deepEqual(h.labels.slice(0, 3), ["6 open", "+ New", "Show done"]);
     assert.ok(!h.labels.includes("List") && !h.labels.includes("Board"));
-    assert.ok(!h.elements.has("cxt-filters") && !h.elements.has("cxt-viewport"));
-    assert.deepEqual(h.scroll, [["cxt-list", "overflow_y_scrollbar"]]);
+    assert.ok(!h.elements.has("director-tickets-filters") && !h.elements.has("director-tickets-viewport"));
+    assert.deepEqual(h.scroll, [["director-tickets-list", "overflow_y_scrollbar"]]);
     assert.ok(!h.labels.includes("T-4"));
     await h.click("T-1-edit");
     assert.ok(h.labels.includes("Edit T-1"));
-    assert.ok(!h.elements.has("cxt-drawer") && !h.elements.has("cxt-list"));
+    assert.ok(!h.elements.has("director-tickets-drawer") && !h.elements.has("director-tickets-list"));
     await h.click("cancel");
   }
   await h.click("done");
@@ -328,24 +328,24 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
   await h.open("board");
   await h.click("width-default");
   assert.deepEqual(h.labels.slice(0, 5), ["Director Board", "6 open", "Board", "List", "To decide · 0"]);
-  assert.equal(h.elements.get("cxt-header").direction, "row");
+  assert.equal(h.elements.get("director-tickets-header").direction, "row");
   assert.ok(!h.labels.includes("T-4"));
-  assert.ok(!h.clicks.has("cxt-T-1-edit"));
-  assert.deepEqual(h.scroll, [["cxt-stack", "overflow_y_scrollbar"]]);
+  assert.ok(!h.clicks.has("director-tickets-T-1-edit"));
+  assert.deepEqual(h.scroll, [["director-tickets-stack", "overflow_y_scrollbar"]]);
   assert.ok(h.labels.includes("Filters · 0"));
-  assert.ok(!h.clicks.has("cxt-now"));
+  assert.ok(!h.clicks.has("director-tickets-now"));
   assert.equal(h.labels.filter(label => label === "▸").length, 2);
   await h.click("section-todo");
   assert.deepEqual(h.cards(), ["T-1", "T-12"]);
   await h.click("section-todo");
   h.zoom = 1.5;
   await h.resize({ width: 1049 });
-  assert.equal(h.scroll[0][0], "cxt-stack");
+  assert.equal(h.scroll[0][0], "director-tickets-stack");
   await h.resize({ width: 1050 });
-  const columns = () => h.elements.get("cxt-board").children.map(group => [group.width, group.flex]);
+  const columns = () => h.elements.get("director-tickets-board").children.map(group => [group.width, group.flex]);
   assert.deepEqual(columns(), Array(5).fill([300, "flex_none"]));
-  assert.deepEqual(h.scroll, [["cxt-board", "overflow_x_scrollbar"],
-    ...["backlog", "todo", "doing", "blocked", "review"].map(s => ["cxt-column-" + s, "overflow_y_scrollbar"])]);
+  assert.deepEqual(h.scroll, [["director-tickets-board", "overflow_x_scrollbar"],
+    ...["backlog", "todo", "doing", "blocked", "review"].map(s => ["director-tickets-column-" + s, "overflow_y_scrollbar"])]);
   assert.deepEqual(h.cards(), ["T-1", "T-3", "T-10", "T-2", "T-11", "T-12"]);
   for (const label of ["Task 3", "NOW", "PAUSED"]) assert.ok(h.labels.includes(label), label);
   assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · fix · idle\nEngine: Codex"));
@@ -356,7 +356,7 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
   await h.click("filters");
   await h.click("now");
   await h.click("filters");
-  assert.deepEqual(h.scroll.map(([id]) => id), ["cxt-board", "cxt-column-todo", "cxt-column-review"]);
+  assert.deepEqual(h.scroll.map(([id]) => id), ["director-tickets-board", "director-tickets-column-todo", "director-tickets-column-review"]);
   await h.resize({ width: 3600 });
   assert.deepEqual(columns(), Array(2).fill([300, "flex_none"]));
   assert.ok(h.labels.includes("Filters · 1"));
@@ -375,12 +375,12 @@ test("Board List keeps the same groups, counts and filters and restores the mode
   await h.resize({ width: 2400 });
   const cards = h.cards();
   await h.click("view-list");
-  assert.deepEqual(h.scroll, [["cxt-board-list", "overflow_y_scrollbar"]]);
-  assert.equal(h.elements.get("cxt-board-list").maxWidth, undefined);
+  assert.deepEqual(h.scroll, [["director-tickets-board-list", "overflow_y_scrollbar"]]);
+  assert.equal(h.elements.get("director-tickets-board-list").maxWidth, undefined);
   assert.deepEqual(h.rows(), cards);
   assert.deepEqual(h.cards(), []);
-  assert.deepEqual([...h.elements.keys()].filter(k => k.startsWith("cxt-section-")),
-    ["backlog", "todo", "doing", "blocked", "review"].map(s => "cxt-section-" + s));
+  assert.deepEqual([...h.elements.keys()].filter(k => k.startsWith("director-tickets-section-")),
+    ["backlog", "todo", "doing", "blocked", "review"].map(s => "director-tickets-section-" + s));
   assert.equal(h.labels[h.labels.indexOf("To do") + 1], "4");
   assert.ok(h.labels.includes("Filters · 0"));
   await h.click("section-todo");
@@ -391,7 +391,7 @@ test("Board List keeps the same groups, counts and filters and restores the mode
   await h.click("filters");
   await h.click("now");
   assert.deepEqual(h.rows(), ["T-3", "T-12"]);
-  assert.ok(!h.elements.has("cxt-section-done"));
+  assert.ok(!h.elements.has("director-tickets-section-done"));
   await h.click("view-board");
   assert.deepEqual(h.cards(), h.labels.filter(s => /^T-\d+$/.test(s)));
   assert.deepEqual(h.cards(), ["T-3", "T-12"]);
@@ -417,10 +417,10 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   assert.deepEqual(header.slice(-6), ["Board layout", "Default", "Auto", "Filters · 0", "Show done", "New ticket"]);
   assert.ok(h.styles.some(([s, color]) => s === "Board layout" && color === "dim"));
   assert.ok(h.tips.includes("Fixed-width columns") && h.tips.includes("Fit columns to the window"));
-  assert.equal(h.elements.get("cxt-header").children.at(-1), h.elements.get("cxt-new"));
-  assert.ok(h.elements.get("cxt-header").children.includes(h.elements.get("cxt-width")));
+  assert.equal(h.elements.get("director-tickets-header").children.at(-1), h.elements.get("director-tickets-new"));
+  assert.ok(h.elements.get("director-tickets-header").children.includes(h.elements.get("director-tickets-width")));
   await h.resize({ width: 2400 });
-  const columns = () => h.elements.get("cxt-board").children.map(g => [g.width, g.flex, g.minWidth]);
+  const columns = () => h.elements.get("director-tickets-board").children.map(g => [g.width, g.flex, g.minWidth]);
   assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
   await h.click("width-auto");
   assert.equal(h.commands.length, 1);
@@ -431,17 +431,17 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   assert.equal(JSON.parse(h.storage.get(h.part.viewKey)).boardWidth, "auto");
   assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
   assert.ok(!h.scroll.some(([, method]) => method === "overflow_x_scrollbar"));
-  assert.equal(h.elements.get("cxt-board").overflowX, "overflow_hidden");
+  assert.equal(h.elements.get("director-tickets-board").overflowX, "overflow_hidden");
   await h.click("new");
-  assert.equal(h.elements.get("cxt-drawer").width, 420);
+  assert.equal(h.elements.get("director-tickets-drawer").width, 420);
   assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
   await h.click("cancel");
   await h.click("view-list");
-  assert.equal(h.elements.get("cxt-board-list").maxWidth, undefined);
+  assert.equal(h.elements.get("director-tickets-board-list").maxWidth, undefined);
   await h.resize({ width: 500 });
-  assert.equal(h.elements.get("cxt-board-list").maxWidth, undefined);
+  assert.equal(h.elements.get("director-tickets-board-list").maxWidth, undefined);
   await h.click("view-board");
-  const stack = h.elements.get("cxt-stack").children;
+  const stack = h.elements.get("director-tickets-stack").children;
   assert.ok(stack.length && stack.every(g => g.flex === "flex_none" && g.width === undefined && g.minWidth === undefined));
   await h.open("board", "/other");
   await h.click("width-default");
@@ -449,7 +449,7 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   await h.open("board", "/other");
   assert.equal(h.part.view.boardWidth, "default");
   await h.click("view-list");
-  assert.equal(h.elements.get("cxt-board-list").maxWidth, 1060);
+  assert.equal(h.elements.get("director-tickets-board-list").maxWidth, 1060);
   await h.open("board");
   await h.resize({ width: 2400 });
   assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
@@ -481,16 +481,16 @@ test("Board width Auto fits 3, 5 and 7 columns in the window at 1280 and 900 px,
         h.part.setView({ columns: STATUSES.slice(0, count) }, { notify() {} });
         await h.render();
         if (editing) await h.click("new");
-        const body = h.elements.get("cxt-panel").children.at(-1);
+        const body = h.elements.get("director-tickets-panel").children.at(-1);
         const [viewport, drawer = 0] = rowWidths(body, window);
         assert.equal(viewport + drawer, window);
         await h.resize({ width: viewport });
         const where = `${count} columns at ${window} px${editing ? " with the drawer" : ""}`;
         if (viewport < 700) {
-          assert.ok(h.elements.has("cxt-stack"), where);
+          assert.ok(h.elements.has("director-tickets-stack"), where);
           assert.ok(!h.scroll.some(([, method]) => method === "overflow_x_scrollbar"), where);
         } else {
-          const board = h.elements.get("cxt-board");
+          const board = h.elements.get("director-tickets-board");
           assert.equal(board.overflowX, "overflow_hidden", where);
           assert.equal(board.children.length, count, where);
           const widths = rowWidths(board, viewport), sum = widths.reduce((a, b) => a + b, 0);
@@ -499,7 +499,7 @@ test("Board width Auto fits 3, 5 and 7 columns in the window at 1280 and 900 px,
           const titles = h.part.items.filter(item => h.cards().includes(item.id));
           assert.equal(titles.length, count, where);
           for (const item of titles) {
-            const title = h.elements.get(`cxt-card-${item.id}`).children[1];
+            const title = h.elements.get(`director-tickets-card-${item.id}`).children[1];
             assert.ok(title.children.length > 0 && title.children.length <= 2, where);
             assert.ok(title.children.every(line => line.truncate && line.minWidth === 0), where);
           }
@@ -511,7 +511,7 @@ test("Board width Auto fits 3, 5 and 7 columns in the window at 1280 and 900 px,
   // The same solver shows why Default overflows: fixed 300 px columns in a horizontal scroller.
   await h.click("width-default");
   await h.resize({ width: 1280 });
-  const board = h.elements.get("cxt-board");
+  const board = h.elements.get("director-tickets-board");
   assert.equal(board.overflowX, "overflow_x_scrollbar");
   assert.ok(rowWidths(board, 1280).reduce((a, b) => a + b, 0) > 1280);
 });
@@ -530,7 +530,7 @@ test("Board List shows timing alongside progress, comments, owners and dependenc
   await h.click("view-list");
   for (const width of [1200, 350]) {
     await h.resize({ width });
-    assert.equal(h.elements.get("cxt-T-1-edit").direction, width >= 700 ? "row" : "column");
+    assert.equal(h.elements.get("director-tickets-T-1-edit").direction, width >= 700 ? "row" : "column");
     for (const label of ["Task 1", "Dev 07", "Lead", "You", "Est. 20m", "0%", "💬 2", "waits T-1", "NOW", "Ⅱ"])
       assert.ok(h.labels.includes(label), label);
     assert.ok(h.styles.some(([s, color]) => s === "in doing 1h 05m" && color === "warning"));
@@ -550,16 +550,16 @@ test("Board List uses the same drawer and keeps an edit across mode switches", a
   await h.click("view-list");
   for (const action of ["new", "T-2-edit"]) {
     await h.click(action);
-    assert.equal(h.elements.get("cxt-drawer").width, 420);
+    assert.equal(h.elements.get("director-tickets-drawer").width, 420);
     assert.ok(h.labels.includes(action === "new" ? "New ticket" : "Edit T-2"));
-    assert.ok(!h.clicks.has("cxt-new") && !h.clicks.has("cxt-T-1-edit"));
+    assert.ok(!h.clicks.has("director-tickets-new") && !h.clicks.has("director-tickets-T-1-edit"));
     h.part.form.title.set_value("Draft");
     await h.click("view-board");
-    assert.ok(h.elements.has("cxt-stack"));
+    assert.ok(h.elements.has("director-tickets-stack"));
     await h.click("view-list");
     assert.equal(h.part.form.title.value(), "Draft");
     await h.click("cancel");
-    assert.ok(!h.elements.has("cxt-drawer") && h.clicks.has("cxt-T-1-edit"));
+    assert.ok(!h.elements.has("director-tickets-drawer") && h.clicks.has("director-tickets-T-1-edit"));
   }
 });
 
@@ -570,22 +570,22 @@ test("Board keeps cards to the left of the New and Edit drawer and adapts to the
     await h.resize({ width: 1100 });
     const cards = h.cards();
     await h.click(action);
-    const body = h.elements.get("cxt-panel").children.at(-1), drawer = h.elements.get("cxt-drawer");
+    const body = h.elements.get("director-tickets-panel").children.at(-1), drawer = h.elements.get("director-tickets-drawer");
     assert.equal(body.direction, "row");
-    assert.equal(body.children[0], h.elements.get("cxt-viewport"));
+    assert.equal(body.children[0], h.elements.get("director-tickets-viewport"));
     assert.equal(body.children[1], drawer);
     assert.equal(drawer.width, 420);
-    assert.equal(drawer.children[0], h.elements.get("cxt-form"));
-    assert.ok(h.elements.has("cxt-board") && h.elements.has("cxt-header"));
+    assert.equal(drawer.children[0], h.elements.get("director-tickets-form"));
+    assert.ok(h.elements.has("director-tickets-board") && h.elements.has("director-tickets-header"));
     assert.deepEqual(h.cards(), cards);
-    assert.ok(!h.clicks.has("cxt-new") && !h.clicks.has("cxt-card-T-1"));
+    assert.ok(!h.clicks.has("director-tickets-new") && !h.clicks.has("director-tickets-card-T-1"));
     h.part.form.title.set_value("Draft");
     await h.resize({ width: 680 });
-    assert.ok(h.elements.has("cxt-stack"));
+    assert.ok(h.elements.has("director-tickets-stack"));
     assert.deepEqual(h.cards(), cards);
     assert.equal(h.part.form.title.value(), "Draft");
     await h.click("cancel");
-    assert.ok(!h.elements.has("cxt-drawer") && h.clicks.has("cxt-card-T-1"));
+    assert.ok(!h.elements.has("director-tickets-drawer") && h.clicks.has("director-tickets-card-T-1"));
   }
 });
 
@@ -638,8 +638,8 @@ test("filters survive reload per project without changing the open count or list
   await h.open("panel");
   await h.click("done");
   await h.open();
-  assert.ok(h.clicks.has("cxt-T-1-edit"));
-  assert.ok(h.clicks.has("cxt-T-4-edit"));
+  assert.ok(h.clicks.has("director-tickets-T-1-edit"));
+  assert.ok(h.clicks.has("director-tickets-T-4-edit"));
   h.storage.set(h.part.viewKey, "{");
   await h.open();
   assert.ok(!h.labels.includes("T-4"));
@@ -654,7 +654,7 @@ test("the status menu responds to arrows and Enter without submitting the ticket
   assert.equal(h.part.form.status, "backlog");
   await h.statusKey("enter");
   assert.equal(h.part.form.status, "todo");
-  assert.ok(!h.clicks.has("cxt-form-review"));
+  assert.ok(!h.clicks.has("director-tickets-form-review"));
   await h.click("status-trigger");
   await h.statusKey("up");
   await h.statusKey("enter");
@@ -671,25 +671,25 @@ test("Board and List move only backlog tickets to todo without opening the drawe
     await h.click("done");
     for (const width of [400, 1200]) {
       await h.resize({ width });
-      assert.deepEqual([...h.elements.keys()].filter(k => /^cxt-T-\d+-todo$/.test(k)), ["cxt-T-5-todo", "cxt-T-1-todo"]);
+      assert.deepEqual([...h.elements.keys()].filter(k => /^director-tickets-T-\d+-todo$/.test(k)), ["director-tickets-T-5-todo", "director-tickets-T-1-todo"]);
       assert.equal(h.tips.filter(t => t === "Move to todo").length, 2);
     }
     await h.click("new");
-    assert.ok(!h.clicks.has("cxt-T-5-todo"));
+    assert.ok(!h.clicks.has("director-tickets-T-5-todo"));
     await h.click("cancel");
     let stopped = false;
     h.cx.stop_propagation = () => { stopped = true; };
     h.items = h.items.map(t => t.id === "T-5" ? { ...t, status: "todo" } : t);
-    h.clicks.get("cxt-T-5-todo")({}, h.cx);
+    h.clicks.get("director-tickets-T-5-todo")({}, h.cx);
     assert.ok(stopped);
     h.draw();
-    assert.ok(!h.elements.has("cxt-drawer") && !h.clicks.has("cxt-T-5-todo"));
+    assert.ok(!h.elements.has("director-tickets-drawer") && !h.clicks.has("director-tickets-T-5-todo"));
     await h.render();
     assert.deepEqual(h.commands[1], ["python3", "/app/mods/director/bin/director-ticket", "set", "T-5",
-      "--root", "/repo", "--by", "user", "--json", "--status=todo", "--queue", "/app/data/claudex/ticket-queue.json"]);
+      "--root", "/repo", "--by", "user", "--json", "--status=todo", "--queue", "/app/data/director/ticket-queue.json"]);
     assert.deepEqual(h.commands.map(cmd => cmd[2]), ["board", "set", "board"]);
-    assert.ok(!h.elements.has("cxt-drawer") && !h.elements.has("cxt-T-5-todo"));
-    assert.ok(h.clicks.has("cxt-T-1-todo"));
+    assert.ok(!h.elements.has("director-tickets-drawer") && !h.elements.has("director-tickets-T-5-todo"));
+    assert.ok(h.clicks.has("director-tickets-T-1-todo"));
   }
 });
 
@@ -699,7 +699,7 @@ test("a failed move shows the error and keeps the backlog shortcut available", a
   h.saveError = "Cannot save tickets";
   await h.click("T-1-todo");
   assert.ok(h.labels.includes(h.saveError));
-  assert.ok(h.clicks.has("cxt-T-1-todo") && !h.elements.has("cxt-drawer"));
+  assert.ok(h.clicks.has("director-tickets-T-1-todo") && !h.elements.has("director-tickets-drawer"));
 });
 
 test("a card opens the existing editor, offers backlog and saves a status-only change through the CLI", async () => {
@@ -707,9 +707,9 @@ test("a card opens the existing editor, offers backlog and saves a status-only c
   await h.open("board");
   await h.click("card-T-2");
   assert.ok(h.labels.includes("Edit T-2"));
-  assert.ok(!h.clicks.has("cxt-form-backlog"));
+  assert.ok(!h.clicks.has("director-tickets-form-backlog"));
   await h.click("status-trigger");
-  assert.ok(h.clicks.has("cxt-form-backlog"));
+  assert.ok(h.clicks.has("director-tickets-form-backlog"));
   await h.click("form-doing");
   await h.click("save");
   h.items = tickets.map(t => t.id === "T-2" ? { ...t, status: "doing" } : t);
@@ -717,7 +717,7 @@ test("a card opens the existing editor, offers backlog and saves a status-only c
   await h.render();
   assert.deepEqual(h.commands[1], ["python3", "/app/mods/director/bin/director-ticket", "set", "T-2",
     "--root", "/repo", "--by", "user", "--json", "--if-revision", "opaque-1", "--status=doing",
-    "--queue", "/app/data/claudex/ticket-queue.json"]);
+    "--queue", "/app/data/director/ticket-queue.json"]);
   assert.equal(h.commands[2][2], "board");
   assert.deepEqual(h.cards(), ["T-1", "T-3", "T-10", "T-11", "T-2", "T-12"]);
 });
@@ -812,7 +812,7 @@ test("canceled tickets are closed and independently filterable on the board", as
   await h.click("done");
   assert.ok(h.labels.includes("T-1"));
   assert.ok(h.tips.some(t => t.includes("Missing key")));
-  assert.ok(!h.clicks.has("cxt-T-1-pause") && !h.clicks.has("cxt-T-1-force"));
+  assert.ok(!h.clicks.has("director-tickets-T-1-pause") && !h.clicks.has("director-tickets-T-1-force"));
   await h.open("board");
   assert.deepEqual(h.cards(), ["T-2"]);
   await h.click("filters");
@@ -905,7 +905,7 @@ test("estimate is optional, uses integer minutes on add and clears explicitly on
   assert.equal(h.part.form.estimate.value(), "20");
   h.part.form.estimate.set_value("");
   await h.click("save");
-  assert.deepEqual(h.commands.at(-2).slice(-4), ["--estimate", "none", "--queue", "/app/data/claudex/ticket-queue.json"]);
+  assert.deepEqual(h.commands.at(-2).slice(-4), ["--estimate", "none", "--queue", "/app/data/director/ticket-queue.json"]);
 });
 
 test("a required reason gates both Save and Enter and goes with the status in one queued edit", async () => {
@@ -915,20 +915,20 @@ test("a required reason gates both Save and Enter and goes with the status in on
     await h.open();
     await h.click("T-1-edit");
     await h.status(status);
-    assert.ok(!h.clicks.has("cxt-save"));
+    assert.ok(!h.clicks.has("director-tickets-save"));
     assert.ok(h.tips.some(tip => tip.includes("comment") && tip.includes(status)));
     h.part.form.comment.set_value(" \n ");
     h.part.form.title.submit();
     await h.render();
     assert.equal(h.commands.length, 1);
-    assert.ok(!h.clicks.has("cxt-save"));
+    assert.ok(!h.clicks.has("director-tickets-save"));
     h.part.form.comment.set_value(" --reason\nmore ");
     h.part.form.estimate.set_value("12");
     await h.render();
     await h.click("save");
     assert.deepEqual(h.commands[1].slice(2), ["set", "T-1", "--root", "/repo", "--by", "user", "--json",
       "--if-revision", "opaque-1", "--estimate", "12", "--comment=--reason\nmore", "--status=" + status,
-      "--queue", "/app/data/claudex/ticket-queue.json"]);
+      "--queue", "/app/data/director/ticket-queue.json"]);
     assert.equal(h.commands.length, 3);
     assert.equal(h.part.form, null);
   }
@@ -940,9 +940,9 @@ test("posting a standalone comment refreshes the thread and preserves other edit
   h.items = [original];
   await h.open();
   await h.click("T-1-edit");
-  assert.ok(h.scroll.some(([id, method]) => id === "cxt-thread-T-1" && method === "overflow_y_scrollbar"));
+  assert.ok(h.scroll.some(([id, method]) => id === "director-tickets-thread-T-1" && method === "overflow_y_scrollbar"));
   assert.ok(h.labels.includes("5 min ago"));
-  assert.ok(!h.clicks.has("cxt-post"));
+  assert.ok(!h.clicks.has("director-tickets-post"));
   const form = h.part.form;
   form.title.set_value("Local edit");
   form.comment.set_value("  --hello\nworld  ");
@@ -955,7 +955,7 @@ test("posting a standalone comment refreshes the thread and preserves other edit
   h.items = [{ ...original, comments: [...thread, { by: "user", at: today, text: "--hello\nworld" }] }];
   await h.click("post");
   assert.deepEqual(h.commands.at(-2).slice(2), ["comment", "T-1", "--root", "/repo", "--by", "user", "--json",
-    "--queue", "/app/data/claudex/ticket-queue.json", "--", "--hello\nworld"]);
+    "--queue", "/app/data/director/ticket-queue.json", "--", "--hello\nworld"]);
   assert.equal(h.part.form, form);
   assert.equal(form.comment.value(), "");
   assert.equal(form.title.value(), "Local edit");
@@ -963,7 +963,7 @@ test("posting a standalone comment refreshes the thread and preserves other edit
   assert.deepEqual(h.labels.slice(start, start + 9), ["Lead", "1 d ago", "Check the build",
     "Dev", "5 min ago", "Missing key\nSee logs", "You", "5 min ago", "--hello\nworld"]);
   await h.click("save");
-  assert.deepEqual(h.commands.at(-2).slice(-3), ["--title=Local edit", "--queue", "/app/data/claudex/ticket-queue.json"]);
+  assert.deepEqual(h.commands.at(-2).slice(-3), ["--title=Local edit", "--queue", "/app/data/director/ticket-queue.json"]);
 });
 
 test("List only offers row clicks, Show done and New, and only flags undelivered Lead and Dev tickets", async () => {
@@ -973,8 +973,8 @@ test("List only offers row clicks, Show done and New, and only flags undelivered
   }));
   await h.open();
   assert.ok(h.labels.includes("Show done"));
-  assert.deepEqual([...h.clicks.keys()].filter(k => k.startsWith("cxt-T-")),
-    ["cxt-T-3-edit", "cxt-T-2-edit", "cxt-T-1-edit"]);
+  assert.deepEqual([...h.clicks.keys()].filter(k => k.startsWith("director-tickets-T-")),
+    ["director-tickets-T-3-edit", "director-tickets-T-2-edit", "director-tickets-T-1-edit"]);
   for (const board of [false, true]) {
     if (board) await h.open("board");
     assert.equal(h.labels.filter(s => s === "not sent").length, 2);
@@ -997,9 +997,9 @@ test("empty List and Board agree when all tickets are closed or none exist", asy
   }
 });
 
-const worker = { name: "cx-fix", state: "live", status: "working", address: "t2",
-  labels: { "claudex.role": "dev", "claudex.project": "/repo", "claudex.task": "Fix login",
-    "claudex.slug": "fix", "claudex.instance": "first" } };
+const worker = { name: "dr-fix", state: "live", status: "working", address: "t2",
+  labels: { "director.role": "dev", "director.project": "/repo", "director.task": "Fix login",
+    "director.slug": "fix", "director.instance": "first" } };
 
 test("Save and Enter both require explicit confirmation to close a live dev's ticket", async () => {
   for (const status of ["done", "canceled"]) {
@@ -1033,7 +1033,7 @@ test("Save and Enter both require explicit confirmation to close a live dev's ti
 test("a same-named dev in another project does not trigger a close prompt", async () => {
   const h = host();
   h.items = [ticket(1, "doing", { dev: "fix", assignee: "dev" })];
-  h.terminals.push({ ...worker, labels: { ...worker.labels, "claudex.project": "/other" } });
+  h.terminals.push({ ...worker, labels: { ...worker.labels, "director.project": "/other" } });
   await h.open();
   await h.click("T-1-edit");
   await h.status("done");
@@ -1075,7 +1075,7 @@ test("a failed interrupt reports the committed pause without offering to resend 
   await h.click("T-1-pause");
   await h.click("save");
   assert.ok(h.labels.some(label => label.includes("paused, but its dev could not be interrupted")));
-  assert.ok(!h.clicks.has("cxt-save"));
+  assert.ok(!h.clicks.has("director-tickets-save"));
   assert.equal(h.part.form, null);
   assert.ok(h.commands[3].includes("failed"));
 });
@@ -1092,7 +1092,7 @@ test("editor offers Resume for paused tickets, hides Force now on NOW, and can f
   assert.ok(!h.labels.includes("Pause"));
   await h.click("T-1-force");
   await h.click("save");
-  assert.deepEqual(h.commands.at(-2).slice(-4), ["--priority", "now", "--queue", "/app/data/claudex/ticket-queue.json"]);
+  assert.deepEqual(h.commands.at(-2).slice(-4), ["--priority", "now", "--queue", "/app/data/director/ticket-queue.json"]);
 });
 
 test("add without a status leaves the default to the CLI", () => {
@@ -1133,7 +1133,7 @@ test("New defaults to Dev and backlog, has dim hints and uses Detail for require
     assert.equal(h.fields.get("Title (required)"), "fg");
     if (status !== "backlog") await h.status(status);
     const reason = ["blocked", "canceled"].includes(status);
-    assert.equal(h.clicks.has("cxt-save"), !reason);
+    assert.equal(h.clicks.has("director-tickets-save"), !reason);
     if (reason) {
       form.title.submit();
       await h.render();
@@ -1177,7 +1177,7 @@ test("thread counts comments and offers a jump to the beginning only on overflow
   await h.click("earlier");
   assert.deepEqual(h.jumps, [0]);
   await h.resize({ height: 400 }, "thread-T-1");
-  assert.ok(!h.clicks.has("cxt-earlier"));
+  assert.ok(!h.clicks.has("director-tickets-earlier"));
 });
 
 const decision = { id: "D-1", question: "Which format?", kind: "user_choice", status: "open", revision: 3,
@@ -1190,7 +1190,7 @@ test("the decision header tracks letters inside words and lets the whole chip wr
   await h.open("board");
   await h.click("view-decisions");
   await h.resize({ width: 320 });
-  const header = h.elements.get("cxt-decision-D-1").children[0];
+  const header = h.elements.get("director-tickets-decision-D-1").children[0];
   const [label, chip] = header.children;
   assert.equal(label.accessibility_label, "Your decision / T-4");
   assert.equal(label.children.map(word => word.children.map(letter => letter.text).join("")).join(" "), "YOUR DECISION / T-4");
@@ -1212,7 +1212,7 @@ test("To decide bounds long text and grows answer buttons without changing the s
   await h.resize({ width: 320 });
   const descendants = node => [node, ...node.children.flatMap(descendants)];
   for (const id of ["D-1", "D-2"]) {
-    const texts = descendants(h.elements.get("cxt-decision-" + id)).filter(n => n.text?.includes(label) || n.text === cost);
+    const texts = descendants(h.elements.get("director-tickets-decision-" + id)).filter(n => n.text?.includes(label) || n.text === cost);
     assert.equal(texts.length, id === "D-1" ? 3 : 5); // Linked ticket, question, recommendation/choice, option, cost.
     for (const node of texts) {
       assert.equal(node.minWidth, 0);
@@ -1221,7 +1221,7 @@ test("To decide bounds long text and grows answer buttons without changing the s
     }
   }
   await h.click("D-1-make");
-  const button = h.elements.get("cxt-D-1-option-0");
+  const button = h.elements.get("director-tickets-D-1-option-0");
   assert.ok(descendants(button).some(node => node.text === label && node.wrap));
   assert.ok(descendants(button).some(node => node.text === cost && node.wrap));
   assert.equal(button.maxWidth, "100%");
@@ -1249,7 +1249,7 @@ test("To decide bypasses filters and sends a single revision-bound answer with e
   await h.click("answer-send");
   assert.ok(h.labels.includes("D-1 changed"));
   assert.deepEqual(h.commands[1].slice(2), ["decide", "answer", "--root", "/repo", "--json", "D-1",
-    "--revision", "3", "--queue", "/app/data/claudex/ticket-queue.json", "--text=   extra  detail ", "--option=CSV"]);
+    "--revision", "3", "--queue", "/app/data/director/ticket-queue.json", "--text=   extra  detail ", "--option=CSV"]);
   assert.equal(h.commands.filter(c => c[2] === "decide").length, 1);
   h.items[0].decisions = [{ ...decision, revision: 4 }];
   h.saveError = null;
@@ -1332,10 +1332,10 @@ test("investigation review opens the report and requires a separate go in the Bo
     await h.open(layout);
     if (layout === "panel") {
       await h.click("T-1-edit");
-      assert.ok(!h.clicks.has("cxt-kind-change"));
+      assert.ok(!h.clicks.has("director-tickets-kind-change"));
     }
     await h.click("T-1-report");
-    assert.deepEqual(h.editor, { path: "/repo/.claudex/runs/fix/audit.md", ctx: { root: "/repo", folder: "/repo", space: "s" } });
+    assert.deepEqual(h.editor, { path: "/repo/.director/runs/fix/audit.md", ctx: { root: "/repo", folder: "/repo", space: "s" } });
     await h.click("T-1-implement");
     assert.ok(h.labels.includes("Implement T-1 as a change?"));
     await h.click("T-1-cancel-implement");
@@ -1343,7 +1343,7 @@ test("investigation review opens the report and requires a separate go in the Bo
     await h.click("T-1-implement");
     await h.click("T-1-confirm-implement");
     assert.deepEqual(h.commands.filter(args => args[2] === "implement").map(args => args.slice(3)),
-      [["T-1", "--root", "/repo", "--confirm", "snapshot", "--queue", "/app/data/claudex/ticket-queue.json"]]);
+      [["T-1", "--root", "/repo", "--confirm", "snapshot", "--queue", "/app/data/director/ticket-queue.json"]]);
   }
 });
 
@@ -1354,10 +1354,10 @@ test("missing report cannot trigger implementation and a paused investigation st
   h.saveError = "Missing report";
   await h.click("T-1-implement");
   assert.ok(h.labels.includes("Missing report"));
-  assert.ok(!h.clicks.has("cxt-T-1-confirm-implement"));
+  assert.ok(!h.clicks.has("director-tickets-T-1-confirm-implement"));
   h.items[0].paused_at = today;
   await h.open("board");
-  assert.ok(!h.clicks.has("cxt-T-1-implement") && h.clicks.has("cxt-T-1-report"));
+  assert.ok(!h.clicks.has("director-tickets-T-1-implement") && h.clicks.has("director-tickets-T-1-report"));
 });
 
 test("Board names pending wake-ups and shows the age of the last delivery", () => {
@@ -1396,7 +1396,7 @@ test("CI targets save atomically with edits and GitHub failures stay linked in r
   assert.equal(h.part.form, null);
   await h.click("card-T-1");
   assert.ok(h.labels.includes("↗ Unit tests"));
-  assert.ok(!h.clicks.has("cxt-T-1-check-9"));
+  assert.ok(!h.clicks.has("director-tickets-T-1-check-9"));
   await h.click("T-1-check-8");
   assert.equal(h.commands.at(-1).at(-1), link);
   await h.click("cancel");
@@ -1412,7 +1412,7 @@ test("lead choices have read-only options, one-click OK and a revision-bound Rev
   await h.click("view-decisions");
   assert.ok(h.labels.includes("To decide · 0 · 1 by lead"));
   assert.ok(h.labels.includes("Decided by lead") && h.labels.includes("Chosen · CSV — Already supported"));
-  assert.ok(h.labels.includes("XLSX") && !h.clicks.has("cxt-D-1-option-1"));
+  assert.ok(h.labels.includes("XLSX") && !h.clicks.has("director-tickets-D-1-option-1"));
   await h.click("D-1-revert");
   assert.ok(h.labels.includes("Confirm revert"));
   await h.click("decision-cancel");
@@ -1422,13 +1422,13 @@ test("lead choices have read-only options, one-click OK and a revision-bound Rev
   assert.equal(h.commands.at(-2)[3], "ack");
   assert.ok(!h.labels.includes(decision.question));
   await h.click("all-decisions");
-  assert.ok(h.labels.includes("Acknowledged") && !h.clicks.has("cxt-D-1-ack"));
+  assert.ok(h.labels.includes("Acknowledged") && !h.clicks.has("director-tickets-D-1-ack"));
   await h.click("D-1-revert");
   h.items[0].decisions = [{ ...choice, status: "reverted", revision: 5, revert_ticket: "T-5" }];
   await h.click("D-1-confirm");
   assert.deepEqual(h.commands.at(-2).slice(2), ["decide", "revert", "--root", "/repo", "--json",
-    "D-1", "--revision", "4", "--queue", "/app/data/claudex/ticket-queue.json"]);
-  assert.ok(h.labels.includes("Reverted · Follow-up T-5") && !h.clicks.has("cxt-D-1-revert"));
+    "D-1", "--revision", "4", "--queue", "/app/data/director/ticket-queue.json"]);
+  assert.ok(h.labels.includes("Reverted · Follow-up T-5") && !h.clicks.has("director-tickets-D-1-revert"));
 });
 
 test("Board and List keep the lead flag visible after other comments", async () => {
@@ -1462,32 +1462,38 @@ test("a refreshed decision cannot silently retarget an open Revert confirmation"
 });
 
 test("Pause snapshots a verified full slug and launch, then rechecks both at the same address", async () => {
-  const { devTerminal, interruptPaused, TicketsPart } = load("tickets", "({ devTerminal, interruptPaused, TicketsPart })", { devEngine });
+  const { devTerminal, interruptPaused, TicketsPart } = load("tickets", "({ devTerminal, interruptPaused, TicketsPart })", { devEngine, devTerminalName, validDevSlug });
   const expected = devTerminal("fix", "/repo", [worker], "first");
   const calls = [];
   const pause = async (term, dev = "fix") => interruptPaused(expected, dev, ["/repo"], {
     list: () => [term], run: async (...args) => { calls.push(args); return { code: 0 }; },
   });
-  assert.equal(devTerminal("cx-fix", "/repo", [worker]), null);
+  assert.equal(devTerminal("dr-fix", "/repo", [worker]), null);
   assert.equal(devTerminal("fix", "/repo", [worker], "other"), null);
   assert.equal(devTerminal("fix", "/repo", [worker, { ...worker, address: "t3" }]), null);
-  for (const labels of [{ "claudex.slug": "cx-fix" }, { "claudex.slug": "" }, { "claudex.project": "" },
-    { "claudex.project": "/other" }, { "claudex.task": "" }, { "claudex.role": "lead" },
-    { "claudex.instance": "second" }, { "claudex.instance": undefined }]) {
+  for (const labels of [{ "director.slug": "dr-fix" }, { "director.slug": "" }, { "director.project": "" },
+    { "director.project": "/other" }, { "director.task": "" }, { "director.role": "lead" },
+    { "director.instance": "second" }, { "director.instance": undefined }]) {
     const changed = { ...worker, labels: { ...worker.labels, ...labels } };
     assert.equal(await pause(changed), "unverified");
   }
-  assert.equal(await pause(worker, "cx-fix"), "unverified");
+  assert.equal(await pause(worker, "dr-fix"), "unverified");
   assert.equal(await pause({ ...worker, status: "idle" }), "not-working");
   assert.equal(await pause({ ...worker, address: "t3" }), "not-running");
+  for (const invalid of ["-test", "test-", "x".repeat(30)]) {
+    const term = { ...worker, name: "dr-" + invalid, labels: { ...worker.labels, "director.slug": invalid } };
+    assert.equal(devTerminal(invalid, "/repo", [term]), null);
+  }
   const slug = "x".repeat(29);
-  const term = { ...worker, name: "cx-" + slug, labels: { ...worker.labels, "claudex.slug": slug } };
+  const term = { ...worker, name: "dr-" + slug, labels: { ...worker.labels, "director.slug": slug } };
   const live = TicketsPart.liveDevs("/repo", [term]);
   assert.equal(devTerminal(slug, "/repo", [term]).address, "t2");
   assert.equal(TicketsPart.matchDev({ dev: slug + "a" }, live), null);
   assert.equal(TicketsPart.matchDev({ dev: slug, dev_instance: "second" }, live), null);
-  const alias = { ...worker, labels: { ...worker.labels, "claudex.slug": "cx-fix" } };
-  assert.equal(devTerminal("cx-fix", "/repo", [alias]), null);
+  const alias = { ...worker, labels: { ...worker.labels, "director.slug": "dr-fix" } };
+  assert.equal(devTerminal("dr-fix", "/repo", [alias]), null);
+  const prefixed = { ...alias, name: "dr-dr-fix" };
+  assert.equal(devTerminal("dr-fix", "/repo", [prefixed]).address, "t2");
   assert.equal(calls.length, 0);
   assert.equal(await pause(worker), "interrupted");
   assert.deepEqual(calls, [["hc", ["interrupt", "t2"]]]);
@@ -1571,7 +1577,7 @@ test("an open draft follows every untouched field and live action while preservi
     await h.click("save");
     const set = h.commands.find(c => c[2] === "set");
     assert.deepEqual(set.slice(9), ["--if-revision", "opaque-1", "--comment=My local comment",
-      "--queue", "/app/data/claudex/ticket-queue.json"]);
+      "--queue", "/app/data/director/ticket-queue.json"]);
     assert.ok(!h.commands.some(c => c[0] === "hc"));
   }
 });
@@ -1682,7 +1688,7 @@ test("a reused slug at the same address during Pause cannot receive the interrup
   await h.click("T-1-edit");
   await h.click("T-1-pause");
   h.part.submit(h.cx);
-  h.terminals[0].labels["claudex.instance"] = "new";
+  h.terminals[0].labels["director.instance"] = "new";
   await h.render();
   assert.ok(!h.commands.some(c => c[0] === "hc"));
   assert.ok(h.commands.some(c => c[2] === "enqueue" && c.includes("unverified")));
@@ -1849,15 +1855,15 @@ test("column add selects its status, Esc returns and history is loaded only on d
   for (const status of ["todo", "backlog"]) {
     await h.click("add-" + status);
     assert.equal(h.part.form.status, status);
-    const drawer = h.elements.get("cxt-drawer");
+    const drawer = h.elements.get("director-tickets-drawer");
     assert.equal(drawer.transitions.left, 220);
     assert.equal(drawer.left, 420);
     h.timers.shift().fn(h.cx);
     h.draw();
-    assert.equal(h.elements.get("cxt-drawer").left, 0);
-    h.keys.get("cxt-form")({ key: "escape" }, h.cx);
+    assert.equal(h.elements.get("director-tickets-drawer").left, 0);
+    h.keys.get("director-tickets-form")({ key: "escape" }, h.cx);
     h.draw();
-    assert.ok(!h.part.form && h.elements.has("cxt-card-T-1"));
+    assert.ok(!h.part.form && h.elements.has("director-tickets-card-T-1"));
   }
   await h.click("T-1-more");
   await h.click("menu-comment");
@@ -1882,7 +1888,7 @@ test("only a saved move animates between scrolled columns, unless motion is redu
     handles.get("todo").offset = () => ({ x: 0, y: 40 });
     await h.resize({ height: 190 }, "card-T-2");
     await h.click("card-T-1");
-    assert.equal(Boolean(h.elements.get("cxt-drawer").transitions), !reduced);
+    assert.equal(Boolean(h.elements.get("director-tickets-drawer").transitions), !reduced);
     await h.status("todo");
     h.part.form.title.set_value("Edited");
     h.saveError = "Disk full";
@@ -1895,7 +1901,7 @@ test("only a saved move animates between scrolled columns, unless motion is redu
     await h.click("save");
     assert.equal(h.part.byId.get("T-1").status, "todo");
     for (const [key, handle] of handles) assert.equal(h.part.scroll.get(key), handle);
-    const key = "cxt-move-T-1";
+    const key = "director-tickets-move-T-1";
     if (reduced) {
       assert.ok(!h.elements.has(key) && !h.part.move);
       continue;
@@ -1910,7 +1916,7 @@ test("only a saved move animates between scrolled columns, unless motion is redu
     assert.equal(h.timers.at(-1).ms, 260);
     h.timers.at(-1).fn(h.cx);
     h.draw();
-    assert.ok(!h.elements.has(key) && h.elements.has("cxt-card-T-1"));
+    assert.ok(!h.elements.has(key) && h.elements.has("director-tickets-card-T-1"));
   }
 });
 
@@ -1925,17 +1931,17 @@ test("decision cards link other tickets, preserve a pending answer across a stal
   assert.equal(h.part.form.ticket.id, "T-4");
   await h.click("cancel");
   await h.click("D-1-make");
-  assert.ok(h.elements.get("cxt-D-1-option-0").checked);
+  assert.ok(h.elements.get("director-tickets-D-1-option-0").checked);
   assert.ok(h.labels.includes("This answers the product question only. No merge or push."));
   await h.click("D-1-option-1");
-  assert.ok(!h.elements.get("cxt-D-1-option-0").checked && h.elements.get("cxt-D-1-option-1").checked);
+  assert.ok(!h.elements.get("director-tickets-D-1-option-0").checked && h.elements.get("director-tickets-D-1-option-1").checked);
   h.part.decisionDraft.text.set_value("Still editing");
   h.items[0].decisions = [{ ...decision, revision: 4 }];
   h.part.refresh(h.cx);
   await h.render();
-  assert.ok(!h.clicks.has("cxt-answer-send"));
+  assert.ok(!h.clicks.has("director-tickets-answer-send"));
   assert.equal(h.part.decisionDraft.text.value(), "Still editing");
-  h.keys.get("cxt-answer")({ key: "escape" }, h.cx);
+  h.keys.get("director-tickets-answer")({ key: "escape" }, h.cx);
   assert.equal(h.part.decisionDraft, null);
   assert.ok(!h.commands.some(c => c[2] === "decide"));
 });
@@ -1947,14 +1953,14 @@ test("text-only answers omit the recommendation and confirm after success", asyn
   await h.click("view-decisions");
   await h.click("D-1-make");
   await h.click("answer-custom");
-  assert.ok(!h.clicks.has("cxt-answer-send"));
+  assert.ok(!h.clicks.has("director-tickets-answer-send"));
   h.part.decisionDraft.text.set_value("Neither");
   h.draw();
   h.items[0].decisions = [{ ...decision, status: "answered", answer: "Neither", revision: 4 }];
   await h.click("answer-send");
   const [cmd] = h.commands.filter(c => c[2] === "decide");
   assert.ok(cmd.includes("--text=Neither") && !cmd.some(s => s.startsWith("--option=")));
-  assert.equal(h.elements.get("cxt-sent").transitions.opacity, 320);
+  assert.equal(h.elements.get("director-tickets-sent").transitions.opacity, 320);
   assert.ok(h.labels.includes("To decide · 0") && h.labels.includes("Decision sent"));
 });
 

@@ -13,7 +13,7 @@ const theme = palette("dark");
 const five = { label: "5h", percent: 13.2, resets_at: 1893456000 };
 const week = { label: "week", percent: 54, resets_at: 1893459600 };
 const lead = { engine: "claude", limits: [five, week], model: "Opus", effort: "high", mode: "yolo",
-  cost_usd: 2, skill: "claudex", context: { percent: 42 }, account: { label: "long-account@example.org" } };
+  cost_usd: 2, skill: "director", context: { percent: 42 }, account: { label: "long-account@example.org" } };
 const dev = { ...lead, engine: "codex", limits: [week], model: "GPT", tokens: { total: 1234 } };
 
 function element(path) {
@@ -40,21 +40,30 @@ function render(slot, width, stacked, { zoom = 1, opened = false, status = lead,
   const h = { ...directorHost(element), ...terms, View: class {}, TicketsPart: { devNumber: (n) => /^[1-9]\d*$/.test(String(n ?? "")) ? Number(n) : null }, div: element, h_flex: element, v_flex: element, svg: element, image: element,
     props: () => ({ slot, space: "s", folder: "/repo" }), spaces: () => [{ id: "s" }], panes: () => [],
     settings: () => ({ zoom }),
-    terminals: () => [{ address: "t2", state: "live", cwd: "/repo", name: "cx-task", status: state,
-      labels: { "claudex.role": "dev", "claudex.task": "A long task title ".repeat(10), ...devLabels } }] };
-  const { Claudex, live, setPrograms } = vm.runInNewContext(source + "\n({ Claudex, live, setPrograms: (m) => { programs = m; } })", h);
+    terminals: () => [{ address: "t2", state: "live", cwd: "/repo", name: "dr-task", status: state,
+      labels: { "director.role": "dev", "director.slug": "task", "director.task": "A long task title ".repeat(10), ...devLabels } }] };
+  const { Director, live, setPrograms } = vm.runInNewContext(source + "\n({ Director, live, setPrograms: (m) => { programs = m; } })", h);
   if (agents) setPrograms(new Map(agents.map(a => [a.key, a])));
   live.set("s", { batch: { lead: "t1", status: { t1: status, t2: session }, profiles }, review: { cards: { progress: { task: progress } } } });
-  const view = Object.assign(new Claudex(), { ready: true, spaceId: "s", shownDev: () => opened ? "t2" : null,
+  const view = Object.assign(new Director(), { ready: true, spaceId: "s", shownDev: () => opened ? "t2" : null,
     roles: () => ({ lead, dev: { engine: "codex", account: "default", mode: "yolo", multi_account: { enabled: multi }, engines,
       agents: { claude: { account: "/claude-b", mode: "safe" }, codex: { account: "default", mode: "yolo" } }, ...devRole } }) });
-  const header = tree(view.renderHead(theme)).find(el => el.attrs.id === "claudex-head-" + slot);
+  const header = tree(view.renderHead(theme)).find(el => el.attrs.id === "director-head-" + slot);
   header.attrs.on_size_change({ width: width * zoom, height: (stacked ? 52 : 32) * zoom }, { notify() {} });
   const nodes = tree(view.renderHead(theme));
   return Object.assign(id => tree(nodes.find(el => el.attrs.id === id)), { view });
 }
 
 const labels = nodes => nodes.flatMap(el => el.kids.filter(child => typeof child === "string"));
+
+test("each compact pane heading has one Director mark and Dev team retains its glyph", () => {
+  for (const slot of ["lead", "feed"]) {
+    const header = render(slot, 300, true)("director-head-" + slot);
+    const marks = header.filter(el => el.path === "mods/director/brand/Director.svg");
+    assert.deepEqual(marks.map(mark => mark.attrs.size), [16]);
+    if (slot === "feed") assert.ok(header.some(el => el.path === "mods/director/brand/team.svg"));
+  }
+});
 
 test("the session or terminal engine identifies devs independently of their number and default role", () => {
   for (const [number, engine, label, symbol, color] of [
@@ -63,7 +72,7 @@ test("the session or terminal engine identifies devs independently of their numb
     [6, "custom", null, "grid", theme.review], [7, null, null, "grid", theme.review],
   ]) {
     const nodes = render("feed", 440, true, { session: engine && { ...dev, engine },
-      devLabels: { "claudex.number": String(number), "claudex.engine": label } })("claudex-dev-t2");
+      devLabels: { "director.number": String(number), "director.engine": label } })("director-dev-t2");
     assert.ok(labels(nodes).includes(`Dev 0${number}`));
     const icon = nodes.find(node => node.path === `mods/director/brand/${symbol}.svg`);
     assert.equal(icon?.attrs.text_color, color);
@@ -72,13 +81,13 @@ test("the session or terminal engine identifies devs independently of their numb
 
 for (const stacked of [true, false]) for (const width of [300, 380, 440]) {
   test(`usage at ${width}px, ${stacked ? "two lines" : "one line"}`, () => {
-    const header = render("lead", width, stacked)("claudex-head-lead");
+    const header = render("lead", width, stacked)("director-head-lead");
     assert.ok(labels(header).includes("5h 13%"));
     const feed = render("feed", width, stacked);
-    const opened = render("feed", width, stacked, { opened: true })("claudex-dev-t2");
+    const opened = render("feed", width, stacked, { opened: true })("director-dev-t2");
     assert.ok(labels(opened).includes("← Devs"));
-    assert.ok(!labels(feed("claudex-head-feed")).includes("wk 54%"));
-    for (const banner of [header, feed("claudex-dev-t2"), opened]) {
+    assert.ok(!labels(feed("director-head-feed")).includes("wk 54%"));
+    for (const banner of [header, feed("director-dev-t2"), opened]) {
       const chip = banner.find(el => el.kids.includes("wk 54%"));
       assert.ok(chip);
       assert.equal(chip.attrs.flex_none, true);
@@ -88,7 +97,7 @@ for (const stacked of [true, false]) for (const width of [300, 380, 440]) {
 }
 
 test("one compact limit outlasts all other figures, then disappears if even that cannot fit", () => {
-  const narrow = width => render("lead", width, true)("claudex-head-lead");
+  const narrow = width => render("lead", width, true)("director-head-lead");
   const one = narrow(90);
   assert.deepEqual(labels(tree(one[0].kids[1])), ["5h 13%"]);
   assert.ok(!labels(narrow(40)).includes("5h 13%"));
@@ -103,18 +112,18 @@ test("one compact limit outlasts all other figures, then disappears if even that
 
 test("missing and multi-account usage stay distinct from zero usage", () => {
   const status = { ...lead, limits: [{ ...five, percent: null }, { ...week, percent: 0 }] };
-  const header = render("lead", 300, true, { status })("claudex-head-lead");
+  const header = render("lead", 300, true, { status })("director-head-lead");
   assert.ok(labels(header).includes("wk 0%"));
   assert.ok(!labels(header).includes("5h 0%"));
   const feed = render("feed", 300, false, { multi: true });
-  assert.ok(!labels(feed("claudex-head-feed")).includes("wk 54%"));
-  assert.ok(labels(feed("claudex-dev-t2")).includes("wk 54%"));
+  assert.ok(!labels(feed("director-head-feed")).includes("wk 54%"));
+  assert.ok(labels(feed("director-dev-t2")).includes("wk 54%"));
 });
 
 test("lead and team share the title row, chip row, insets and bottom border", () => {
   assert.equal(paneHeader.height, 52);
   for (const width of [320, 960]) for (const slot of ["lead", "feed"]) {
-    const [header] = render(slot, width, true)("claudex-head-" + slot);
+    const [header] = render(slot, width, true)("director-head-" + slot);
     assert.equal(header.attrs.h, paneHeader.height);
     assert.equal(header.attrs.px, paneHeader.inset);
     assert.equal(header.attrs.pt, paneHeader.gap);
@@ -127,7 +136,7 @@ test("lead and team share the title row, chip row, insets and bottom border", ()
 
 test("the lead header stays compact and gives the place priority below 700px", () => {
   const status = { ...lead, place: { cwd: "/acme-shop", repo_name: "acme-shop", branch: "main" } };
-  const header = width => render("lead", width, true, { status })("claudex-head-lead");
+  const header = width => render("lead", width, true, { status })("director-head-lead");
   const narrow = header(620);
   assert.ok(labels(narrow).includes("Tech lead"));
   assert.ok(labels(narrow).includes("· Claude Code"));
@@ -139,17 +148,17 @@ test("the lead header stays compact and gives the place priority below 700px", (
   assert.ok(!labels(narrow).includes(lead.account.label));
   assert.ok(narrow.some(el => el.attrs.tooltip?.includes(lead.account.label)));
   assert.ok(labels(header(700)).includes(lead.account.label));
-  const team = render("feed", 620, true, { status })("claudex-head-feed");
+  const team = render("feed", 620, true, { status })("director-head-feed");
   assert.ok(!labels(team).includes("acme-shop · main"));
   assert.ok(labels(team).includes("1 · 1 working"));
 });
 
 test("limits stay dim below 70% in both compact and expanded form", () => {
   const status = { ...lead, limits: [{ ...five, percent: 69 }, { ...week, percent: 70 }] };
-  const compact = render("lead", 320, true, { status })("claudex-head-lead");
+  const compact = render("lead", 320, true, { status })("director-head-lead");
   assert.equal(compact.find(el => el.kids.includes("5h 69%")).attrs.text_color, theme.dim);
   assert.equal(compact.find(el => el.kids.includes("wk 70%")).attrs.text_color, theme.attention);
-  const expanded = render("lead", 900, true, { status })("claudex-head-lead");
+  const expanded = render("lead", 900, true, { status })("director-head-lead");
   const fill = label => tree(expanded.find(el => el.kids.includes(label))).find(el => el.attrs.h_full).attrs.bg;
   assert.equal(fill("5h"), theme.dim);
   assert.equal(fill("week"), theme.attention);
@@ -158,13 +167,13 @@ test("limits stay dim below 70% in both compact and expanded form", () => {
 test("dev title, state, slug, mode and progress have distinct space at 320px and on a wide screen", () => {
   for (const width of [320, 1000]) {
     const session = { engine: "gemini", engine_name: "Gemini" };
-    const card = render("feed", width, true, { state: "blocked", session, progress: { pct: 30 } })("claudex-dev-t2");
+    const card = render("feed", width, true, { state: "blocked", session, progress: { pct: 30 } })("director-dev-t2");
     for (const text of ["A long task title ".repeat(10), "Needs lead", "task", "Gemini · yolo", "30%"])
       assert.ok(labels(card).includes(text), text);
     assert.ok(card.some(el => el.attrs.tooltip?.includes("Configured mode")));
     assert.ok(card.some(el => el.attrs.w === "30%" && el.attrs.bg === theme.attention));
     assert.equal(card.find(el => el.kids.includes("30%")).attrs.text_color, theme.attention);
-    const full = render("feed", width, true, { state: "working" })("claudex-dev-t2");
+    const full = render("feed", width, true, { state: "working" })("director-dev-t2");
     assert.ok(labels(full).includes("Working"));
     assert.equal(full.filter(el => el.attrs.loop).length, 6);
   }
@@ -177,7 +186,7 @@ const claudeProfile = { engine: "claude", account: { label: "b@example.org", dir
 const codexProfile = { ...dev, account: { label: "c@example.org", dir: "/codex-c" }, limits: [{ ...week, percent: 30 }] };
 const team = (width, stacked, options = {}) => render("feed", width, stacked, { engines: ["agy", "pi", "claude", "codex"],
   agents: catalog, profiles: { codex: { profile: codexProfile, account: "default" }, claude: { profile: claudeProfile, account: "" } },
-  ...options })("claudex-head-feed");
+  ...options })("director-head-feed");
 const badge = (header, name) => header.find(el => el.attrs.tooltip?.startsWith(`${name} · `) && el.attrs.font_semibold);
 
 test("the team header shows every allowed agent, the default first, then the Settings order", () => {
@@ -317,7 +326,7 @@ test("each usage line shows how much of its window is gone", () => {
 test("a header limit chip on course to run out is coloured and says so on hover", () => {
   const nowSec = Date.now() / 1000;
   const burning = { label: "week", percent: 40, resets_at: Math.round(nowSec + 5 * 86400) };
-  const header = render("lead", 380, true, { status: { ...lead, limits: [burning] } })("claudex-head-lead");
+  const header = render("lead", 380, true, { status: { ...lead, limits: [burning] } })("director-head-lead");
   const chip = header.find(el => el.kids.includes("wk 40%"));
   assert.ok(chip);
   assert.notEqual(chip.attrs.text_color, theme.dim);
@@ -327,7 +336,7 @@ test("a header limit chip on course to run out is coloured and says so on hover"
 test("a badge tooltip names its devs, warns as usage climbs and says why usage is missing", () => {
   const high = { ...codexProfile, limits: [{ ...five, percent: 80 }, { ...week, percent: 40 }] };
   const tip = (options, name = "Codex") => badge(team(1200, true, options), name).attrs.tooltip;
-  const codex = tip({ devLabels: { "claudex.number": "3" }, profiles: { codex: { profile: high, account: "default" } } });
+  const codex = tip({ devLabels: { "director.number": "3" }, profiles: { codex: { profile: high, account: "default" } } });
   assert.match(codex, /\nRunning now: 1 dev \(Dev #3\)\n/);
   assert.match(codex, /\n5h ▓{8}░░ 80% used · resets .+\nWeek ▓{4}░{6} 40% used · resets .+\n5h: Getting high$/);
   const out = { ...codexProfile, limits: [{ ...week, percent: 95 }] };
@@ -363,12 +372,12 @@ test("an Antigravity dev and its team badge tooltip show its weekly limit, effor
   const agyWeek = { label: "week", percent: 40, resets_at: 1893459600, group: "Gemini Models" };
   const session = { engine: "agy", engine_name: "Antigravity", model: "model-a-low", model_label: "Model A (Low)",
     effort: "low", mode: "yolo", limits: [agyWeek], account: { label: "user@example.org", dir: "/home/u/.gemini/antigravity-cli", default: true } };
-  const card = render("feed", 900, true, { opened: true, session })("claudex-dev-t2");
+  const card = render("feed", 900, true, { opened: true, session })("director-dev-t2");
   const text = labels(card);
   for (const label of ["Model A (Low)", "effort: low", "Skip permissions", "week"]) assert.ok(text.includes(label), label);
   const chip = card.find(el => el.attrs.tooltip?.startsWith("Weekly usage limit · 40% used"));
   assert.ok(chip);
-  assert.ok(labels(render("feed", 400, true, { opened: true, session })("claudex-dev-t2")).includes("wk 40%"));
+  assert.ok(labels(render("feed", 400, true, { opened: true, session })("director-dev-t2")).includes("wk 40%"));
   assert.ok(!text.includes("limits: n/a"));
   const header = team(1200, true, { engines: ["agy"], agents: [...catalog.slice(0, 2), { key: "agy", name: "Antigravity", installed: true }],
     profiles: { codex: { profile: codexProfile, account: "default" },
@@ -393,11 +402,11 @@ test("an Antigravity dev and its team badge tooltip show its weekly limit, effor
 
 test("a live dev without agent status has a dim unknown state and no engine background", () => {
   for (const opened of [false, true]) {
-    const card = render("feed", 640, true, { state: null, opened, session: { ...dev, state: "live" } })("claudex-dev-t2");
+    const card = render("feed", 640, true, { state: null, opened, session: { ...dev, state: "live" } })("director-dev-t2");
     assert.equal(card[0].attrs.bg, theme.tile);
     assert.ok(card.some(el => el.attrs.text_color === theme.muted && labels(tree(el)).includes("Unknown")));
     assert.ok(!labels(card).includes("Idle"));
-    const idle = render("feed", 640, true, { state: "idle", opened })("claudex-dev-t2");
+    const idle = render("feed", 640, true, { state: "idle", opened })("director-dev-t2");
     assert.ok(labels(idle).includes("Idle"));
     assert.equal(idle[0].attrs.bg, theme.tile);
   }
@@ -412,17 +421,17 @@ test("only active work animates, including on the lead, and a quota warning alon
   ]) {
     const limits = [{ ...week, percent }];
     const session = { ...dev, state, limits };
-    const nodes = render("feed", 430, true, { session, state, progress: { pct: 42 } })("claudex-dev-t2");
+    const nodes = render("feed", 430, true, { session, state, progress: { pct: 42 } })("director-dev-t2");
     assert.ok(labels(nodes).includes(text), text);
     assert.ok(nodes.some(el => el.attrs.w === "42%" && el.attrs.bg === color));
-    for (const panel of [nodes, render("lead", 850, true, { status: { ...lead, state, limits } })("claudex-head-lead")])
+    for (const panel of [nodes, render("lead", 850, true, { status: { ...lead, state, limits } })("director-head-lead")])
       assert.equal(panel.filter(el => el.attrs.loop).length, state === "working" ? 6 : 0);
   }
 });
 
 test("engine filters toggle without changing the configured default or terminal selection", () => {
   const feed = render("feed", 600, true, { engines: ["claude", "codex"] });
-  const click = key => feed("claudex-head-feed").find(el => el.attrs.id === "claudex-filter-" + key).attrs.on_click({}, { notify() {} });
+  const click = key => feed("director-head-feed").find(el => el.attrs.id === "director-filter-" + key).attrs.on_click({}, { notify() {} });
   click("claude");
   assert.equal(feed.view.teamFilter, "claude");
   const filtered = labels(tree(feed.view.renderHead(theme)));
@@ -431,24 +440,24 @@ test("engine filters toggle without changing the configured default or terminal 
   assert.equal(feed.view.shownDev(), null);
   click("codex");
   assert.ok(labels(tree(feed.view.renderHead(theme))).includes("Working"));
-  const active = tree(feed.view.renderHead(theme)).find(el => el.attrs.id === "claudex-filter-codex");
+  const active = tree(feed.view.renderHead(theme)).find(el => el.attrs.id === "director-filter-codex");
   active.attrs.on_click({}, { notify() {} });
   assert.equal(feed.view.teamFilter, null);
 });
 
 test("zoomed headers use logical pixels for account, effort, skill and usage", () => {
   for (const zoom of [0.56, 1, 1.5]) {
-    const wide = render("lead", 840, true, { zoom })("claudex-head-lead");
-    for (const label of [lead.account.label, "effort: high", "skill: claudex", "week"])
+    const wide = render("lead", 840, true, { zoom })("director-head-lead");
+    for (const label of [lead.account.label, "effort: high", "skill: director", "week"])
       assert.ok(labels(wide).includes(label), label);
-    assert.ok(labels(render("lead", 380, true, { zoom })("claudex-head-lead")).includes("wk 54%"));
+    assert.ok(labels(render("lead", 380, true, { zoom })("director-head-lead")).includes("wk 54%"));
   }
 });
 
 test("selected detail keeps the dev symbol, notes and Back with an accent border", () => {
-  const devLabels = { "claudex.number": "5", "claudex.slug": "task", "claudex.project": "/repo" };
+  const devLabels = { "director.number": "5", "director.slug": "task", "director.project": "/repo" };
   for (const opened of [true, false]) {
-    const panel = render("feed", 430, true, { devLabels, opened, session: dev })("claudex-dev-t2");
+    const panel = render("feed", 430, true, { devLabels, opened, session: dev })("director-dev-t2");
     assert.equal(panel[0].attrs.border_color, opened ? theme.action : theme.stroke);
     assert.ok(labels(panel).includes("Dev 05") && labels(panel).includes("+ Note"));
     assert.ok(labels(panel).includes(opened ? "← Devs" : "Dev 05 terminal ↗"));

@@ -1,13 +1,13 @@
 // Director's editor: a window (overlay) opened by the Files column. Ported from an earlier editor mod.
-// openEditor(file, ctx) opens openOverlay({ kind: "window", key: "claudex-editor", mod: "claudex",
+// openEditor(file, ctx) opens openOverlay({ kind: "window", key: "director-editor", mod: "director",
 // props: { part: "editor", file, space, folder, root } }); while it is open, later files are handed to it through
-// globalThis[Symbol.for("claudex.editor")] (one VM for every mod copy) instead of opening another window.
-// Ctrl+S (keys.json "mod:claudex", or the window's own key handler) or the button saves. writeTextFile refuses when
+// globalThis[Symbol.for("director.editor")] (one VM for every mod copy) instead of opening another window.
+// Ctrl+S (keys.json "mod:director", or the window's own key handler) or the button saves. writeTextFile refuses when
 // the disk changed since the read (a dev or the lead may have edited the file): Reload / Overwrite banner. Without
 // local edits the file reloads silently. Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, Aa = match case), Ctrl+G
 // goes to a line ("42" or "42:7"), Esc closes the bar (the bar's on_key_down: the Editor keeps its own Esc).
 // Files over 1 MB and binary files are refused: readTextFile stops at 1 MiB and saving a cut file would lose data.
-import { badge, button, smallButton, data, initControls, releaseControls } from "./components.js";
+import { badge, button, smallButton, data, directorMark, initControls, releaseControls } from "./components.js";
 import { radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { div, svg } from "gpui-kit";
@@ -15,8 +15,8 @@ import { v_flex, h_flex, Editor, EditorState, Input, InputState } from "gpui-bas
 import { exec, props, readTextFile, writeTextFile, watchFolder, settings, shared, setShared, terminals, home, appHome, nextCommand, openOverlay, closeOverlay, window } from "herdr";
 import { READ, parseWorktrees, devWorktree } from "./gitstat.js";
 
-const REG = Symbol.for("claudex.editor");
-const WRAP = "claudex.editor.wrap"; // shared: soft wrap, kept across files and restarts
+const REG = Symbol.for("director.editor");
+const WRAP = "director.editor.wrap"; // shared: soft wrap, kept across files and restarts
 const MAX_BYTES = 1000000;
 const MAX_MATCHES = 10000;
 const REVEAL = 8; // lines of context kept above and below a match or a target line
@@ -44,7 +44,7 @@ const stateOf = (t) => (typeof t?.status === "string" ? t.status : t?.status?.st
 export function openEditor(file, ctx = {}) {
   const reg = globalThis[REG];
   if (reg?.request) { reg.request(file, ctx.root); return; }
-  openOverlay({ kind: "window", key: "claudex-editor", mod: "claudex", props: { part: "editor", file, ...ctx }, width: 1100, height: 760 });
+  openOverlay({ kind: "window", key: "director-editor", mod: "director", props: { part: "editor", file, ...ctx }, width: 1100, height: 760 });
 }
 
 // Language: extension, else file name (Dockerfile, Makefile), else shebang (scripts without an extension).
@@ -115,7 +115,7 @@ async function python(script, ...args) {
 }
 
 async function loadDraft(file) {
-  const folder = `${appHome()}/data/claudex/drafts`;
+  const folder = `${appHome()}/data/director/drafts`;
   const raw = await python(DRAFT, folder, file, "load", "0");
   const header = /^([a-f0-9]{64}\.)(\d+)\n/.exec(raw);
   if (!header) throw new Error("Cannot read draft header");
@@ -153,7 +153,7 @@ export class EditorPart {
 
   init(cx) {
     initControls(this, cx, ["save", "close", "recover", "discard", "reload", "force", "pend-save", "pend-drop", "pend-keep",
-      "case", "prev", "next", "find-close", "goto-close", "st-find", "st-goto", "st-wrap"].map(id => "cxe-" + id));
+      "case", "prev", "next", "find-close", "goto-close", "st-find", "st-goto", "st-wrap"].map(id => "director-editor-" + id));
     const P = props() || {};
     const overlay = P.overlay; // props() belongs to the calling copy: capture the id here
     this.root = norm(P.root || P.folder || "");
@@ -577,41 +577,41 @@ except FileNotFoundError:
     const n = this.matches.length, q = this.findInput.value();
     const at = this.idx >= 0 ? ` · line ${lineOf(this.starts, this.matches[this.idx].start) + 1}` : "";
     const count = !q ? "" : !n ? "No results" : `${this.idx >= 0 ? this.idx + 1 : "?"} / ${n >= MAX_MATCHES ? `${MAX_MATCHES}+` : n}${at}`;
-    return h_flex().id("cxe-find").h(48).flex_none().px(16).gap(8).items_center().bg(t.panel).border_b_1().border_color(t.divider)
+    return h_flex().id("director-editor-find").h(48).flex_none().px(16).gap(8).items_center().bg(t.panel).border_b_1().border_color(t.divider)
       .on_key_down((e, cx) => { if (e.key === "escape") { this.closeBars(); cx.stop_propagation(); cx.notify(); } })
-      .child(this.field(t, "cxe-find-field", this.findInput, 300))
-      .child(this.chip(t, "cxe-case", "Aa", (cx) => { this.caseSensitive = !this.caseSensitive; this.search(true, cx); }, this.caseSensitive, "Match case"))
+      .child(this.field(t, "director-editor-find-field", this.findInput, 300))
+      .child(this.chip(t, "director-editor-case", "Aa", (cx) => { this.caseSensitive = !this.caseSensitive; this.search(true, cx); }, this.caseSensitive, "Match case"))
       .child(div().min_w(150).text_size(11.5).text_color(q && !n ? t.danger : t.muted).child(count))
-      .child(this.chip(t, "cxe-prev", "↑", (cx) => this.step(-1, cx), false, "Previous (Shift+Enter)"))
-      .child(this.chip(t, "cxe-next", "↓", (cx) => this.step(1, cx), false, "Next (Enter)"))
+      .child(this.chip(t, "director-editor-prev", "↑", (cx) => this.step(-1, cx), false, "Previous (Shift+Enter)"))
+      .child(this.chip(t, "director-editor-next", "↓", (cx) => this.step(1, cx), false, "Next (Enter)"))
       .child(div().flex_1())
-      .child(this.chip(t, "cxe-find-close", "✕", () => this.closeBars(), false, "Close (Esc)"));
+      .child(this.chip(t, "director-editor-find-close", "✕", () => this.closeBars(), false, "Close (Esc)"));
   }
 
   gotoBar(t) {
-    return h_flex().id("cxe-goto").h(48).flex_none().px(16).gap(8).items_center().bg(t.panel).border_b_1().border_color(t.divider)
+    return h_flex().id("director-editor-goto").h(48).flex_none().px(16).gap(8).items_center().bg(t.panel).border_b_1().border_color(t.divider)
       .on_key_down((e, cx) => { if (e.key === "escape") { this.closeBars(); cx.stop_propagation(); cx.notify(); } })
       .child(div().text_size(12).text_color(t.muted).child("Go to line"))
-      .child(this.field(t, "cxe-goto-field", this.gotoInput, 160))
+      .child(this.field(t, "director-editor-goto-field", this.gotoInput, 160))
       .child(div().text_size(11.5).text_color(t.muted).child(`1 – ${this.starts.length}`))
       .child(div().flex_1())
-      .child(this.chip(t, "cxe-goto-close", "✕", () => this.closeBars(), false, "Close (Esc)"));
+      .child(this.chip(t, "director-editor-goto-close", "✕", () => this.closeBars(), false, "Close (Esc)"));
   }
 
   statusBar(t) {
     const r = this.sel ?? { start: 0, end: 0 }, line = lineOf(this.starts, r.start);
     const sep = () => div().text_color(t.border).child("│");
     const picked = r.end - r.start;
-    return h_flex().id("cxe-status").flex_none().flex_wrap().px(16).py(4).gap(8).items_center()
+    return h_flex().id("director-editor-status").flex_none().flex_wrap().px(16).py(4).gap(8).items_center()
       .border_t_1().border_color(t.divider).bg(t.panel).text_size(12).text_color(t.secondary)
       .child(data(t, `Ln ${line + 1}, Col ${r.start - this.starts[line] + 1}`, 12))
       .when(picked > 0, el => el.child(data(t, `(${picked} selected)`, 12).text_color(t.muted)))
       .child(sep()).child(div().child(label(this.file, this.lang)))
       .child(sep()).child(data(t, `${this.starts.length} line${this.starts.length === 1 ? "" : "s"}`, 12))
       .child(div().flex_1())
-      .child(this.chip(t, "cxe-st-find", "Find  Ctrl+F", (cx) => this.openFind(cx), this.findOpen))
-      .child(this.chip(t, "cxe-st-goto", "Line  Ctrl+G", (cx) => this.openGoto(cx), this.gotoOpen))
-      .child(this.chip(t, "cxe-st-wrap", "Wrap", () => this.toggleWrap(), shared(WRAP) === true, "Wrap long lines at the window width"));
+      .child(this.chip(t, "director-editor-st-find", "Find  Ctrl+F", (cx) => this.openFind(cx), this.findOpen))
+      .child(this.chip(t, "director-editor-st-goto", "Line  Ctrl+G", (cx) => this.openGoto(cx), this.gotoOpen))
+      .child(this.chip(t, "director-editor-st-wrap", "Wrap", () => this.toggleWrap(), shared(WRAP) === true, "Wrap long lines at the window width"));
   }
 
   // The file's folder: from the worktree root (prefixed with its name) when it is inside it, else from ~.
@@ -628,18 +628,18 @@ except FileNotFoundError:
     const paths = list.map((w) => w.path);
     const root = devWorktree(this.root, paths) || this.root;
     const isMain = root === list[0].path;
-    const devs = terminals().filter((x) => x.labels?.["claudex.role"] === "dev" && x.state === "live"
+    const devs = terminals().filter((x) => x.labels?.["director.role"] === "dev" && x.state === "live"
       && devWorktree(x.cwd || x.foreground?.cwd, paths) === root);
     const tags = [];
-    if (isMain) tags.push(this.tag(t, "cxe-tag-main", "main checkout", null, "The repository's main checkout"));
+    if (isMain) tags.push(this.tag(t, "director-editor-tag-main", "main checkout", null, "The repository's main checkout"));
     for (const d of devs) {
       const st = stateOf(d);
-      tags.push(this.tag(t, `cxe-tag-${d.address}`, cut(d.labels?.["claudex.task"] || d.name || d.address, 32), st === "working" ? t.working : st === "blocked" ? t.attention : t.muted,
-        `${d.name || d.address} · ${d.labels?.["claudex.engine"] || "dev"} · ${st || "no status"}`));
+      tags.push(this.tag(t, `director-editor-tag-${d.address}`, cut(d.labels?.["director.task"] || d.name || d.address, 32), st === "working" ? t.working : st === "blocked" ? t.attention : t.muted,
+        `${d.name || d.address} · ${d.labels?.["director.engine"] || "dev"} · ${st || "no status"}`));
     }
     if (!isMain && !devs.length) {
       const w = list.find((x) => x.path === root);
-      tags.push(this.tag(t, "cxe-tag-wt", w?.branch ? w.branch.replace(/^claudex\//, "") : root.split("/").pop(), null, root));
+      tags.push(this.tag(t, "director-editor-tag-wt", w?.branch ? w.branch.replace(/^director\//, "") : root.split("/").pop(), null, root));
     }
     return { tags, working: devs.some((d) => stateOf(d) === "working") };
   }
@@ -665,7 +665,7 @@ except FileNotFoundError:
     t = t || directorTheme();
     this.nextPalette = t;
     const s = settings();
-    const root = v_flex().id("cxe").size_full().min_h(0).overflow_hidden().rounded(radius.dialog).bg(t.backdrop).text_color(t.text)
+    const root = v_flex().id("director-editor").size_full().min_h(0).overflow_hidden().rounded(radius.dialog).bg(t.backdrop).text_color(t.text)
       .font_family(t.type.ui).border_1().border_color(t.stroke);
     if (!this.findInput) return root.child(div().p(12).text_size(12.5).text_color(t.muted).child("Loading…")); // not initialised
     const path = this.file ? this.folderOf() + this.file.split("/").pop() : "";
@@ -677,26 +677,27 @@ except FileNotFoundError:
       .on_key_down((e, cx) => { const c = KEYS[e.keystroke]; if (c) { cx.stop_propagation(); this.key(c, cx); cx.notify(); } })
       .child(h_flex().flex_none().px(16).py(12).gap(12).items_center().flex_wrap().border_b_1().border_color(t.divider).bg(t.panel)
         .child(h_flex().flex_1().min_w(160).gap(8).items_center().overflow_hidden()
+          .child(directorMark({ size: 20 }))
           .child(svg("mods/director/brand/file.svg").size(20).flex_none().text_color(t.secondary))
           .child(data(t, path, t.type.control).min_w(80).truncate().text_ellipsis_middle().tooltip(this.file || ""))
           .children(tags))
         .when(Boolean(this.code), el => el.child(this.saveState(t)))
-        .when(this.dirty && !this.recovery, el => el.child(this.btn(t, "cxe-save", this.saving ? "Saving…" : "Save  Ctrl+S", cx => this.save(cx), true)))
-        .child(this.btn(t, "cxe-close", armed ? "Close without saving?" : "Close", cx => this.closeEditor(cx), armed, true)))
+        .when(this.dirty && !this.recovery, el => el.child(this.btn(t, "director-editor-save", this.saving ? "Saving…" : "Save  Ctrl+S", cx => this.save(cx), true)))
+        .child(this.btn(t, "director-editor-close", armed ? "Close without saving?" : "Close", cx => this.closeEditor(cx), armed, true)))
       .when(working, el => el.child(div().flex_none().px(16).py(8).text_size(13).text_color(t.attention)
         .border_b_1().border_color(t.divider).child("A dev is working in this worktree and may change this file while you edit it.")))
       .when(Boolean(this.saveError), el => el.child(div().flex_none().px(16).py(8).text_size(13).text_color(t.danger).child(this.saveError)))
       .when(Boolean(this.draftError), (el) => el.child(div().flex_none().p(8).text_size(12).text_color(t.danger).child(this.draftError)))
       .when(this.recovery, (el) => el.child(banner(this.conflict ? "Unsaved draft. The file changed on disk." : "Unsaved draft for this file.",
-        this.btn(t, "cxe-recover", "Recover draft", (cx) => { this.recovery = false; cx.notify(); }, true),
-        this.btn(t, "cxe-discard", "Discard draft", (cx) => this.discard(cx, { file: this.file })))))
+        this.btn(t, "director-editor-recover", "Recover draft", (cx) => { this.recovery = false; cx.notify(); }, true),
+        this.btn(t, "director-editor-discard", "Discard draft", (cx) => this.discard(cx, { file: this.file })))))
       .when(this.conflict && !this.recovery, (el) => el.child(banner("The file changed on disk (a dev or the lead?) while you were editing it.",
-        this.btn(t, "cxe-reload", "Reload (discard my changes)", (cx) => this.discard(cx, { file: this.file })),
-        this.btn(t, "cxe-force", "Overwrite with my version", (cx) => this.save(cx, true), true, true))))
+        this.btn(t, "director-editor-reload", "Reload (discard my changes)", (cx) => this.discard(cx, { file: this.file })),
+        this.btn(t, "director-editor-force", "Overwrite with my version", (cx) => this.save(cx, true), true, true))))
       .when(Boolean(this.pending), (el) => el.child(banner(`Unsaved changes: ${this.pending?.file?.split("/").pop()} is waiting.`,
-        this.btn(t, "cxe-pend-save", "Save, then open", (cx) => this.save(cx, false, this.pending), true),
-        this.btn(t, "cxe-pend-drop", "Discard my changes", (cx) => this.discard(cx, this.pending)),
-        this.btn(t, "cxe-pend-keep", "Stay here", (cx) => { this.pending = null; cx.notify(); }))))
+        this.btn(t, "director-editor-pend-save", "Save, then open", (cx) => this.save(cx, false, this.pending), true),
+        this.btn(t, "director-editor-pend-drop", "Discard my changes", (cx) => this.discard(cx, this.pending)),
+        this.btn(t, "director-editor-pend-keep", "Stay here", (cx) => { this.pending = null; cx.notify(); }))))
       .when(Boolean(this.code && this.findOpen && this.findInput), (el) => el.child(this.findBar(t)))
       .when(Boolean(this.code && this.gotoOpen && this.gotoInput), (el) => el.child(this.gotoBar(t)))
       .child(this.recovery || this.discarding ? div().flex_1() : this.code

@@ -115,7 +115,7 @@ export function totals(lines) {
 }
 
 // The worktree a dev works in: the longest worktree path that is its cwd or a parent of it (a dev's worktree sits
-// inside the main checkout, under .claudex/worktrees/<slug>). worktrees: paths or { path }. null when none.
+// inside the main checkout, under .director/worktrees/<slug>). worktrees: paths or { path }. null when none.
 export function devWorktree(devCwd, worktrees) {
   const cwd = trim(devCwd);
   if (!cwd) return null;

@@ -15,14 +15,15 @@ function load(name, result, imports) {
 
 const ticket = { id: "T-1", title: "Add overview", dev: "readme-overview", assignee: "dev",
   status: "review", created_at: "2026-01-01T00:00:00Z" };
-const branch = "claudex/" + ticket.dev, path = "/repo/linked checkout";
+const branch = "director/" + ticket.dev, path = "/repo/linked checkout";
 const main = "worktree /repo\nbranch refs/heads/main\n\n";
 const linked = "worktree " + path + "\nbranch refs/heads/" + branch + "\n";
 
 function host() {
   const labels = [], clicks = new Map(), storage = new Map(), tasks = [], timers = [], shared = new Map();
-  const tips = [], fills = [];
-  function element() {
+  const tips = [], fills = [], images = [];
+  function element(path) {
+    if (typeof path === "string" && path.endsWith(".svg")) images.push(path);
     let id, width;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (method === "id") id = args[0];
@@ -41,7 +42,7 @@ function host() {
     timer: { every(ms, fn) { timers.push({ ms, fn }); } },
   };
   const h = {
-    terms: [], tickets: [{ ...ticket }], git: main + linked, commands: [], storage, shared, tips, fills, labels,
+    terms: [], tickets: [{ ...ticket }], git: main + linked, commands: [], storage, shared, tips, fills, labels, images,
     async drain() { while (tasks.length) await tasks.shift(); },
     async tick(ms) {
       for (const timer of timers) if (timer.ms === ms) timer.fn(cx);
@@ -53,7 +54,7 @@ function host() {
       h.feed.renderHead(palette("dark"));
       return labels.slice();
     },
-    click(id = "claudex-review-T-1") { assert.ok(clicks.has(id), id); clicks.get(id)({}, cx); },
+    click(id = "director-review-T-1") { assert.ok(clicks.has(id), id); clicks.get(id)({}, cx); },
     async openFiles() {
       const files = new FilesPart(newView());
       files.watch = () => {};
@@ -72,7 +73,7 @@ function host() {
     View: class {}, image: element, svg: element, div: element, h_flex: element, v_flex: element,
     props: () => h.dialogProps || ({ space: "s", folder: "/repo/sub", part: "head", slot: "feed" }),
     spaces: () => [{ id: "s", active: true, tabs: [{ id: "tab", active: true }] }],
-    panes: () => [{ mod: "claudex", tab: "tab", pane: "bar" }], terminals: () => h.terms,
+    panes: () => [{ mod: "director", tab: "tab", pane: "bar" }], terminals: () => h.terms,
     window: () => ({ visible: true }), checking: () => false, appHome: () => "/app",
     shared: key => shared.get(key), setShared: (key, value) => shared.set(key, value),
     localStorage: { getItem: key => storage.get(key), setItem: (key, val) => storage.set(key, val) },
@@ -80,7 +81,7 @@ function host() {
       h.commands.push([cmd, ...args]);
       if (args[0]?.endsWith("/director-dev")) return h.notesCommand?.(args) ?? { code: 0, stdout: "/private" };
       if (args[1] === "report") return { code: 0, stdout: JSON.stringify({
-        root: "/repo", report: "/repo/.claudex/runs/readme-overview/audit.md", token: "token"
+        root: "/repo", report: "/repo/.director/runs/readme-overview/audit.md", token: "token"
       }) };
       if (cmd === "env") return { code: 0, stdout: h.git };
       if (args[1] === "board" && !h.error) return { code: 0, stdout: JSON.stringify({ tickets: h.tickets }) };
@@ -89,9 +90,9 @@ function host() {
   };
   const tickets = load("tickets", "({ TicketsPart, ticketCommand })", imports);
   const FilesPart = load("files", "FilesPart", { ...imports, ...tickets, ...git });
-  const { Claudex, live, devCounts, ticketMessage } = load("main", "({ Claudex, live, devCounts, ticketMessage })",
+  const { Director, live, devCounts, ticketMessage } = load("main", "({ Director, live, devCounts, ticketMessage })",
     { ...imports, ...tickets, READ: git.READ, parseWorktrees: git.parseWorktrees, FilesPart });
-  const newView = () => Object.assign(new Claudex(), { spaceId: "s", project: "/repo", settingsError: true });
+  const newView = () => Object.assign(new Director(), { spaceId: "s", project: "/repo", settingsError: true });
   h.ticketMessage = ticketMessage;
   h.cx = cx;
   h.dialog = (input) => {
@@ -115,11 +116,11 @@ function host() {
 test("a live card takes precedence until exit, then only live teammates count", async () => {
   const h = host();
   const dev = liveDev(ticket.dev);
-  h.terms.push(dev, { ...dev, address: "t2", status: "blocked", labels: { ...dev.labels, "claudex.slug": "other" } });
+  h.terms.push(dev, { ...dev, address: "t2", status: "blocked", labels: { ...dev.labels, "director.slug": "other" } });
   await h.tick(2000);
   assert.ok(!h.render().includes("In review"));
-  h.click("claudex-dev-t1");
-  assert.equal(h.shared.get("claudex.pick").terminal, "t1");
+  h.click("director-dev-t1");
+  assert.equal(h.shared.get("director.pick").terminal, "t1");
   dev.state = "exited";
   const labels = h.render();
   for (const text of [ticket.id, ticket.title, branch, "In review", "1 · 1 waiting", "Needs lead"])
@@ -133,8 +134,8 @@ test("a live card takes precedence until exit, then only live teammates count", 
 
 test("dev numbers lead live, opened and review cards without changing counts or branch selection", async () => {
   const h = host(), dev = liveDev(ticket.dev);
-  dev.labels["claudex.task"] = "Update README";
-  dev.labels["claudex.number"] = "2";
+  dev.labels["director.task"] = "Update README";
+  dev.labels["director.number"] = "2";
   h.terms = [dev];
   h.tickets = [{ ...ticket, dev_number: 7 }];
   await h.tick(2000);
@@ -145,7 +146,7 @@ test("dev numbers lead live, opened and review cards without changing counts or 
   assert.ok(h.render().includes("Dev 02"));
   assert.ok(h.labels.includes("← Devs"));
   h.feed.shownDev = () => null;
-  delete dev.labels["claudex.number"];
+  delete dev.labels["director.number"];
   assert.ok(h.render().includes("Dev 07"));
   dev.state = "exited";
   assert.ok(h.render().includes("Last Dev 07"));
@@ -159,7 +160,7 @@ test("dev numbers lead live, opened and review cards without changing counts or 
   await h.tick(2000);
   assert.ok(h.render().includes(ticket.id));
   dev.state = "live";
-  dev.labels["claudex.number"] = "2x";
+  dev.labels["director.number"] = "2x";
   assert.ok(h.render().includes(ticket.title));
 });
 
@@ -194,20 +195,20 @@ test("the Board pill shares the Devs and Files polls and counts only open ticket
 test("hidden Files opens on the Git path, even if Tickets was saved and the feed is rebuilt", async () => {
   const h = host();
   h.main.setFilesWanted(false);
-  h.storage.set("claudex.files.tab.s", "tickets");
+  h.storage.set("director.files.tab.s", "tickets");
   await h.tick(2000);
   assert.ok(h.render().includes("In review"));
   assert.deepEqual(h.commands[0].slice(2), ["board", "--root", "/repo/sub", "--done", "0"]);
   h.click();
   assert.equal(h.main.chosen([]), undefined);
   assert.ok(h.main.filesWanted());
-  assert.equal(h.shared.has("claudex.pick"), false);
+  assert.equal(h.shared.has("director.pick"), false);
   await h.feed.close();
   const files = await h.openFiles();
   assert.equal(files.sel, path);
   assert.equal(files.showTickets, false);
   assert.equal(h.storage.get(files.tabKey), "files");
-  assert.equal(JSON.parse(h.storage.get("claudex.files.view"))["/repo/sub"].sel, path);
+  assert.equal(JSON.parse(h.storage.get("director.files.view"))["/repo/sub"].sel, path);
 });
 
 test("open Files supplies the board without duplicate reads and switches from Tickets just once", async () => {
@@ -271,8 +272,8 @@ test("only review tickets with a checked-out dev branch survive refresh", async 
 });
 
 function liveDev(slug, project = "/repo") {
-  return { address: "t1", state: "live", status: "working", name: "cx-short",
-    labels: { "claudex.role": "dev", "claudex.project": project, "claudex.task": "Test task", "claudex.slug": slug } };
+  return { address: "t1", state: "live", status: "working", name: "dr-short",
+    labels: { "director.role": "dev", "director.project": project, "director.task": "Test task", "director.slug": slug } };
 }
 
 test("the Devs board poll shows the latest report for a live project slug, including blocked work", async () => {
@@ -291,8 +292,8 @@ test("the Devs board poll shows the latest report for a live project slug, inclu
   assert.ok(labels.includes("T-1") && !labels.includes("T-4"));
   assert.deepEqual(h.fills, ["40%", "98%", "50%"]);
   assert.ok(h.tips.includes("Reported 5 min ago"));
-  h.click("claudex-dev-t1");
-  assert.equal(h.shared.get("claudex.pick").terminal, "t1");
+  h.click("director-dev-t1");
+  assert.equal(h.shared.get("director.pick").terminal, "t1");
 
   // Switching projects replaces the space's board before the new project's first poll.
   h.main.live.folder = h.feed.project = "/other";
@@ -353,7 +354,7 @@ test("the bar counts open decisions even on closed tickets and jumps to To decid
   h.main.decisionButton(palette("dark"));
   assert.deepEqual(h.labels.slice(-2), ["Decisions", "1"]);
   h.main.openBoard = decisions => { h.decisions = decisions; };
-  h.click("claudex-decisions");
+  h.click("director-decisions");
   assert.equal(h.decisions, true);
   h.tickets[0].decisions[0].status = "answered";
   await h.tick(2000);
@@ -375,9 +376,9 @@ test("report actions survive live devs, absent branches and hidden Files without
   assert.deepEqual(h.commands.map(args => args[2]), ["board"]);
   assert.ok(h.render().includes("Open report") && h.labels.includes("Implement"));
   assert.ok(!h.labels.includes(branch));
-  h.click("cxt-T-1-report");
+  h.click("director-tickets-T-1-report");
   await h.drain();
-  assert.equal(h.editor.path, "/repo/.claudex/runs/readme-overview/audit.md");
+  assert.equal(h.editor.path, "/repo/.director/runs/readme-overview/audit.md");
   assert.equal(h.editor.ctx.root, "/repo");
   h.terms = [];
   h.git = main + linked;
@@ -385,7 +386,7 @@ test("report actions survive live devs, absent branches and hidden Files without
   await h.tick(2000);
   assert.equal(h.render().filter(x => x === "In review").length, 1);
   assert.ok(!h.labels.includes(branch));
-  h.click("cxt-T-1-implement");
+  h.click("director-tickets-T-1-implement");
   await h.drain();
   assert.ok(h.render().includes("Confirm"));
   assert.ok(!h.commands.some(args => args[2] === "implement"));
@@ -401,8 +402,8 @@ test("the inbox count opens a private list, separate from the terminal click, an
     ({ id: index + 1, state, text: "instruction " + index, at: Date.now() }));
   h.main.live.inboxes = { root: "/repo", notes: new Map([[ticket.dev, h.notes]]) };
   assert.ok(h.render().includes("2 notes pending / 1 read"));
-  h.click("claudex-notes-t1");
-  assert.equal(h.shared.get("claudex.pick"), undefined);
+  h.click("director-notes-t1");
+  assert.equal(h.shared.get("director.pick"), undefined);
   assert.equal(h.overlay.props.slug, ticket.dev);
   assert.equal(h.overlay.props.folder, "/repo");
   h.dialogProps = h.overlay.props;
@@ -411,26 +412,26 @@ test("the inbox count opens a private list, separate from the terminal click, an
   const dialog = h.dialog({ value: () => value, set_value: v => { value = v; } });
   assert.ok(h.labels.includes("instruction 4"));
   assert.equal(h.commands.length, 0);
-  h.click("cx-note-add");
-  h.click("cx-note-add");
+  h.click("director-note-add");
+  h.click("director-note-add");
   await h.drain();
   assert.equal(value, "");
-  h.click("cx-note-cancel-4");
+  h.click("director-note-cancel-4");
   await h.drain();
-  h.click("cx-note-read-5");
+  h.click("director-note-read-5");
   await h.drain();
-  h.click("cx-note-done-3");
+  h.click("director-note-done-3");
   await h.drain();
   const changes = h.commands.filter(args => !args.includes("--path"));
   assert.deepEqual(changes.map(args => args.slice(2)), [
-    ["note", "--root", "/repo", "--data", "/app/data/claudex", ticket.dev, "--", "--a note\nwith two lines"],
-    ["note", "--root", "/repo", "--data", "/app/data/claudex", ticket.dev, "--cancel", "4"],
-    ["inbox", "--root", "/repo", "--data", "/app/data/claudex", ticket.dev, "--read", "5"],
-    ["inbox", "--root", "/repo", "--data", "/app/data/claudex", ticket.dev, "--done", "3"],
+    ["note", "--root", "/repo", "--data", "/app/data/director", ticket.dev, "--", "--a note\nwith two lines"],
+    ["note", "--root", "/repo", "--data", "/app/data/director", ticket.dev, "--cancel", "4"],
+    ["inbox", "--root", "/repo", "--data", "/app/data/director", ticket.dev, "--read", "5"],
+    ["inbox", "--root", "/repo", "--data", "/app/data/director", ticket.dev, "--done", "3"],
   ]);
   h.notesCommand = () => ({ code: 1, stderr: "write failed" });
   value = "keep this";
-  h.click("cx-note-add");
+  h.click("director-note-add");
   await h.drain();
   assert.equal(value, "keep this");
   assert.equal(dialog.noteError, "write failed");
@@ -441,8 +442,8 @@ test("inbox poll requires continuous idle on one local launch and turn, independ
   let time = 10000;
   t.mock.method(Date, "now", () => time);
   Object.assign(h.main, { ready: true, settingsError: false, mine: () => true, roles: () => ({ lead: { watch: false } }) });
-  const dev = { ...liveDev("one"), name: "cx-one", created_ms: 10, turn: 1, foreground: { pid: 80 } };
-  Object.assign(dev.labels, { "claudex.instance": "launch", "claudex.task": "One" });
+  const dev = { ...liveDev("one"), name: "dr-one", created_ms: 10, turn: 1, foreground: { pid: 80 } };
+  Object.assign(dev.labels, { "director.instance": "launch", "director.task": "One" });
   h.terms = [dev];
   h.files = { "/private/one.json": JSON.stringify({ root: "/repo", version: 1, slug: "one",
     notes: [{ id: 1, state: "pending", at: 20, text: "do not paste" }] }) };
@@ -459,7 +460,7 @@ test("inbox poll requires continuous idle on one local launch and turn, independ
   await poll(2);
   dev.turn++;
   await poll(2);
-  dev.labels["claudex.instance"] = "replacement";
+  dev.labels["director.instance"] = "replacement";
   await poll(2);
   dev.machine = "remote";
   await poll(4);
@@ -483,7 +484,7 @@ test("CI stays visible on review cards after worktree cleanup and links directly
   assert.ok(h.render().includes("CI failed"));
   assert.ok(h.tips.some(tip => tip.includes("Target aaaaaaa") && tip.includes("In review")));
   assert.ok(h.tips.includes("last: Dev #2 · readme-overview"));
-  h.click("cxt-T-1-ci-dev");
+  h.click("director-tickets-T-1-ci-dev");
   await h.drain();
   assert.equal(h.commands.at(-1).at(-1), link);
   h.tickets[0].ci = { state: "not_followed", revision: "b".repeat(40) };
@@ -507,7 +508,7 @@ test("the bar keeps unreviewed lead choices separate from open questions", async
 
 test("Board, List and Files share the verified live number and task and reject a reused instance", async () => {
   const h = host(), dev = liveDev(ticket.dev);
-  Object.assign(dev.labels, { "claudex.number": "7", "claudex.task": "Fix login", "claudex.instance": "first" });
+  Object.assign(dev.labels, { "director.number": "7", "director.task": "Fix login", "director.instance": "first" });
   h.terms = [dev];
   h.tickets = [{ ...ticket, dev_number: 2, dev_instance: "first" }];
   const files = await h.openFiles();
@@ -520,15 +521,18 @@ test("Board, List and Files share the verified live number and task and reject a
     h.labels.length = h.tips.length = 0;
     for (const boardView of ["board", "list"]) {
       board.view.boardView = boardView;
+      h.images.length = 0;
       h.main.renderBoard(palette("dark"));
+      assert.equal(h.images.filter(path => path === "mods/director/brand/Director.svg").length, 1);
     }
+    assert.equal(h.labels.filter(label => label === "Director Board").length, 2);
     files.render();
   };
   render();
   assert.equal(h.labels.filter(s => s === "Dev 07").length, 3);
   assert.equal(h.tips.filter(tip => tip.includes("Dev #7 · readme-overview · working\nFix login")).length, 3);
   const sig = files.devSig();
-  dev.labels["claudex.instance"] = "replacement";
+  dev.labels["director.instance"] = "replacement";
   assert.notEqual(files.devSig(), sig);
   render();
   assert.equal(h.labels.filter(s => s === "Last Dev #2").length, 3);
@@ -564,16 +568,16 @@ test("the team separates ticket waits, queued requests, startup and stopped work
 test("disconnection is scoped to the local launch and never offers to attach a stale terminal", async () => {
   const h = host(), lost = liveDev(ticket.dev);
   lost.state = "disconnected";
-  lost.labels["claudex.instance"] = "old";
+  lost.labels["director.instance"] = "old";
   h.terms = [lost];
   h.tickets = [{ ...ticket, dev_instance: "old", status: "doing" }];
   await h.tick(2000);
   assert.ok(h.render().includes("Disconnected"));
   assert.equal(h.counts(), "0 devs · 0 working · 0 waiting");
   assert.ok(!h.labels.some(label => label.includes("terminal")));
-  lost.labels["claudex.instance"] = "another";
+  lost.labels["director.instance"] = "another";
   assert.ok(h.render().includes("Stopped"));
-  lost.labels["claudex.instance"] = "old";
+  lost.labels["director.instance"] = "old";
   lost.machine = "remote";
   assert.ok(h.render().includes("Stopped"));
 });

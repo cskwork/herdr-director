@@ -12,17 +12,17 @@ const source = readFileSync(new URL("../mods/director/main.js", import.meta.url)
 function host({ files = true, detail = false } = {}) {
   const win = { visible: true }, viewport = { width: 1280, height: 820 };
   const tab = { id: "tab", active: true };
-  const mod = (pane, name) => ({ tab: tab.id, pane, name, mod: "claudex" });
+  const mod = (pane, name) => ({ tab: tab.id, pane, name, mod: "director" });
   const panes = [mod("bar"), mod("a", "🧑‍💼 Tech Lead Dev"), mod("b", "🧑‍💻 Dev Team"),
     { tab: tab.id, pane: "lead", terminal: "l" },
     { tab: tab.id, pane: "feed", terminal: "f", name: detail ? "Director · Task" : "Director" }];
   if (files) panes.push(mod("files", "Director files"));
   const terms = ["l", "f"].map((address) => ({ address, state: "live", created_ms: 1, argv: [address] }));
   if (detail) terms.push({ address: "d", state: "live", cwd: "/p",
-    labels: { "claudex.role": "dev", "claudex.task": "Task" } });
+    labels: { "director.role": "dev", "director.task": "Task" } });
   const storage = {
-    "claudex.layout": "claudex-8", "claudex.files": JSON.stringify({ "/p": files }),
-    "claudex.panes": JSON.stringify({ lead: { marker: "l", tab: tab.id }, feed: { marker: "f", tab: tab.id } }),
+    "director.layout": "director-8", "director.files": JSON.stringify({ "/p": files }),
+    "director.panes": JSON.stringify({ lead: { marker: "l", tab: tab.id }, feed: { marker: "f", tab: tab.id } }),
   };
   let now = 10000, onSize;
   const timers = [], calls = [], tasks = [], measured = [];
@@ -41,7 +41,7 @@ function host({ files = true, detail = false } = {}) {
     } });
     return el;
   }
-  const Claudex = vm.runInNewContext(source + "\nClaudex", {
+  const Director = vm.runInNewContext(source + "\nDirector", {
     View: class {}, checking: () => false, props: () => ({ space: "s", folder: "/p" }),
     spaces: () => [{ id: "s", active: true, tabs: [tab] }], focused: () => ({ pane: "lead" }),
     window: () => win, globalThis: { window: { viewport_size: () => viewport } },
@@ -56,7 +56,7 @@ function host({ files = true, detail = false } = {}) {
       return { stdout: JSON.stringify({ cols }) };
     },
   });
-  const view = new Claudex();
+  const view = new Director();
   view.init({}, cx);
   // Settings and feed are settled. Run the real balancing task during sizing.
   Object.assign(view, { ready: true, feedPane: "feed", feedSize: detail ? "detail" : "overview",

@@ -1,4 +1,5 @@
 {
+  "id": "director",
   "title": "Director",
   "description": "You direct. Your AI team delivers. Give one lead a goal, run dev agents in parallel and choose which product decisions and merges need your approval.",
   "place": "none",
@@ -6,8 +7,8 @@
     {
       "title": "Director",
       "command": "tab.new",
-      "args": { "mod": "claudex", "name": "Director" },
-      "words": "director claudex claude codex lead dev agents feed live pair"
+      "args": { "mod": "director", "name": "Director" },
+      "words": "director claude codex lead dev agents feed live pair"
     }
   ]
 }

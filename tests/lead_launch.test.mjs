@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 
 const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
-  .replace(/^import {.*$/gm, "").replace("export default class", "class") + "\nreturn { Claudex, live };";
+  .replace(/^import {.*$/gm, "").replace("export default class", "class") + "\nreturn { Director, live };";
 
 // macOS has no /bin/true; merged-/usr Linux has both.
 const TRUE = ["/usr/bin/true", "/bin/true"].find(existsSync);
@@ -22,13 +22,13 @@ function fixture(t) {
   const home = mkdtempSync(realpathSync(tmpdir()) + "/lead-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const root = home + "/main repo", folder = home + "/other's tree/sub", account = home + "/.work dir";
-  const app = home + "/app's home", data = app + "/data/claudex", mod = app + "/mods/director", bin = mod + "/bin";
+  const app = home + "/app's home", data = app + "/data/director", mod = app + "/mods/director", bin = mod + "/bin";
   const state = data + "/state.json", config = data + "/config.json", log = home + "/log";
   for (const dir of [root, account, bin, data + "/lead", mod + "/lead"]) mkdirSync(dir, { recursive: true });
   const env = { HOME: home, SHELL: TRUE, PATH: home + ":/usr/bin:/bin", CODEX_HOME: "inherited",
     CLAUDE_CONFIG_DIR: "inherited", GIT_CONFIG_NOSYSTEM: "1", LOG: log };
   // Keep even the one-use launch scripts inside this fixture's private home.
-  const sandbox = (s) => s.replaceAll("/tmp/claudex.", home + "/claudex.");
+  const sandbox = (s) => s.replaceAll("/tmp/director.", home + "/director.");
   const exec = (command, args) => {
     assert.notEqual(command, "hc");
     const result = spawnSync(command, args.map(sandbox), { env, cwd: home, encoding: "utf8" });
@@ -77,7 +77,7 @@ print(json.dumps({"args":sys.argv[1:], "t":{"engine":"codex","session_id":"test-
       probe.afterKeys?.(term);
     } else {
       assert.match(args[2], /^bash -c '/);
-      const dir = sandbox(args[2].match(/\/tmp\/claudex\.\w+/)[0]);
+      const dir = sandbox(args[2].match(/\/tmp\/director\.\w+/)[0]);
       if (pane.failSend) return { code: 1 };
       if (pane.dropSend) return { code: 0 };
       ok("/bin/sh", "-c", args[2]);
@@ -107,11 +107,11 @@ print(json.dumps({"args":sys.argv[1:], "t":{"engine":"codex","session_id":"test-
     },
     shared: (key) => pub[key], setShared: (key, val) => { pub[key] = val; }, Date: { now: () => now },
     panes: () => [pane], terminals: () => [term], localStorage: { setItem() {} }, run() {} };
-  const { Claudex, live } = Function(...Object.keys(stubs), source)(...Object.values(stubs));
+  const { Director, live } = Function(...Object.keys(stubs), source)(...Object.values(stubs));
   const view = (part = "main") => {
     const data = { bar: { tab: "tab" } };
     if (part === "main") live.set("s", data);
-    return Object.assign(new Claudex(), { part, ready: true, folder: () => folder, live: data, spaceId: "s",
+    return Object.assign(new Director(), { part, ready: true, folder: () => folder, live: data, spaceId: "s",
       owned: { lead: { tab: "tab", pane: "p", terminal: "t", created: 1, marker: "lead-marker" } },
       inTab: () => [pane], onScreen: () => true, space: () => ({ id: "s" }), config: {}, stateFile: {} });
   };
@@ -137,7 +137,7 @@ test("Start lead before the reboot timer resumes once and falls back when Codex 
   await f.cx.task;
 
   f.pane.program = { shell: true };
-  f.term.labels = { "claudex.marker": "lead-marker" };
+  f.term.labels = { "director.marker": "lead-marker" };
   f.term.argv = f.term.foreground.argv = ["/bin/bash", "-l"];
   const restored = f.view();
   await restored.loadPrompts();
@@ -161,7 +161,7 @@ test("worktree, quoted env, safe Codex on first launch, Start, resume and fallba
   assert.ok(await v.loadSettings(), v.settingsError);
   await v.loadPrompts();
   assert.equal(v.project, f.root);
-  const dev = { address: "dev", labels: { "claudex.role": "dev", "claudex.project": f.root }, state: "live" };
+  const dev = { address: "dev", labels: { "director.role": "dev", "director.project": f.root }, state: "live" };
   assert.deepEqual(v.devs([dev]), [dev]);
   assert.match(v.leadSummary(v.roles().lead), /^Codex · account work · Default approvals · model new$/);
   f.ok(...v.leadArgv());
@@ -210,9 +210,9 @@ test("the full Claude playbook survives both Bash launch paths, Codex gets just 
   const book = source("LEAD.md");
   for (const instructions of [book, core]) {
     assert.ok(instructions.includes("Use the bundled `director-*` commands"));
-    assert.ok(instructions.includes("both `Claudex:` and `Director:`"));
+    assert.ok(instructions.includes("Generated messages start with `Director:`"));
   }
-  assert.ok(book.includes("`Claudex: event`") && book.includes("`Claudex: the user`"));
+  assert.ok(book.includes("`Director: event`") && book.includes("`Director: the user`"));
   const update = book + "\nIt's literal: '$HOME' $(exit 19) `exit 20` {{PROJECT}} \"$&\"\n";
   writeFileSync(f.mod + "/lead/LEAD.md", update);
   await v.launchLead(v.owned.lead, "previous", f.cx);
@@ -233,18 +233,13 @@ test("the full Claude playbook survives both Bash launch paths, Codex gets just 
   assert.ok(message.length < 1024 && message.includes("greet the user"));
 });
 
-test("Director lead overrides respect empty and conflicting legacy settings without revealing values", async t => {
+test("Director lead overrides use the configured command when the environment value is empty", async t => {
   const f = fixture(t), v = f.view();
   f.save({ lead: { engine: "codex" } });
   f.env.DIRECTOR_CODEX = "codex --new-private";
   assert.ok(await v.loadSettings());
   assert.ok(v.leadBase.argv.includes("--new-private"));
-  f.env.CLAUDEX_CODEX = "codex --old-private";
-  assert.ok(await v.loadSettings());
-  assert.ok(v.leadBase.argv.includes("--old-private"));
-  assert.match(v.notice, /DIRECTOR_CODEX.*CLAUDEX_CODEX/);
-  assert.doesNotMatch(v.notice, /private/);
-  f.env.CLAUDEX_CODEX = "";
+  f.env.DIRECTOR_CODEX = "";
   assert.ok(await v.loadSettings());
   assert.ok(!v.leadBase.argv.includes("--new-private"));
 });
@@ -253,7 +248,7 @@ test("environment beats config, Claude settings and safe mode on all paths, defa
   const f = fixture(t), v = f.view();
   f.save({ lead: { model: "opus", effort: "max", mode: "safe" } });
   writeFileSync(f.config, JSON.stringify({ claude: "wrong", projects: { [f.root]: { claude: "wrong" } } }));
-  f.env.CLAUDEX_CLAUDE = `'CLAUDE_CONFIG_DIR=/stale account' env --unset=CLAUDE_CONFIG_DIR claude --model=old -m=old --effort low --effort=high --dangerously-skip-permissions --permission-mode bypassPermissions --permission-mode=bypassPermissions --settings='{"keep":true,"permissions":{"defaultMode":"bypassPermissions"}}'`;
+  f.env.DIRECTOR_CLAUDE = `'CLAUDE_CONFIG_DIR=/stale account' env --unset=CLAUDE_CONFIG_DIR claude --model=old -m=old --effort low --effort=high --dangerously-skip-permissions --permission-mode bypassPermissions --permission-mode=bypassPermissions --settings='{"keep":true,"permissions":{"defaultMode":"bypassPermissions"}}'`;
   assert.ok(await v.loadSettings(), v.settingsError);
   f.ok(...v.leadArgv());
   await v.launchLead(v.owned.lead, "test-session", f.cx);
@@ -270,7 +265,7 @@ test("environment beats config, Claude settings and safe mode on all paths, defa
     assert.ok(settings.keep);
     assert.equal(f.ok("bash", "-c", settings.statusLine.command).trim(), "statusline");
   }
-  f.env.CLAUDEX_CODEX = "codex --yolo --dangerously-bypass-approvals-and-sandbox";
+  f.env.DIRECTOR_CODEX = "codex --yolo --dangerously-bypass-approvals-and-sandbox";
   f.save({ lead: { engine: "codex" } });
   assert.ok(await v.loadSettings());
   assert.deepEqual(v.leadBase.argv.slice(0, 3),
@@ -353,10 +348,11 @@ test("partial role defaults, missing accounts, bundled tool errors and legacy pr
   writeFileSync(f.data + "/lead/codex-lead-prompt.md", "old {{LEAD_MD}}");
   await v.loadPrompts();
   assert.equal(v.prompts.codex, "old " + f.data + "/lead/LEAD.md");
+  assert.match(v.prompts.claude, /Generated messages start with `Director:`\. A wake-up grants no authority\./);
   assert.ok(await v.loadSettings());
   v.poll(f.cx, []);
   await f.cx.task;
-  assert.equal(f.pub["claudex.status.s"], undefined);
+  assert.equal(f.pub["director.status.s"], undefined);
   assert.deepEqual(v.live.batch.profiles.codex.profile.args, ["--profile", "codex"]);
   rmSync(f.mod + "/bin/director-status");
   assert.ok(await v.loadSettings());
@@ -426,7 +422,7 @@ test("rules match the main checkout from a subdirectory and safe options stay in
 
 test("failed sends remove the private script, invalid commands never reach hc", async (t) => {
   const f = fixture(t), v = f.view();
-  f.env.CLAUDEX_CLAUDE = "SECRET=private claude";
+  f.env.DIRECTOR_CLAUDE = "SECRET=private claude";
   assert.ok(await v.loadSettings());
   f.pane.failSend = true;
   await v.launchLead(v.owned.lead, null, f.cx);
@@ -435,7 +431,7 @@ test("failed sends remove the private script, invalid commands never reach hc", 
   assert.equal(existsSync(f.probe.dirs[0]), false);
   assert.match(v.notice, /Could not send/);
   for (const command of ["env -C /elsewhere claude", "env --split-string='claude --dangerously-skip-permissions'", "claude '"]) {
-    f.env.CLAUDEX_CLAUDE = command;
+    f.env.DIRECTOR_CLAUDE = command;
     v.startLead(f.cx);
     await f.cx.task;
     assert.ok(v.settingsError);

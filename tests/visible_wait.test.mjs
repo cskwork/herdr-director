@@ -10,7 +10,7 @@ const waiting = "Waiting for this window to be on screen to set up Director…";
 
 function host() {
   const win = { visible: false }, tab = { id: "tab", active: true };
-  const panes = [{ tab: tab.id, pane: "bar", mod: "claudex" }], terms = [];
+  const panes = [{ tab: tab.id, pane: "bar", mod: "director" }], terms = [];
   const timers = [], calls = [], labels = [];
   let now = 10000;
   const cx = {
@@ -29,7 +29,7 @@ function host() {
     } });
     return el;
   }
-  const Claudex = vm.runInNewContext(source + "\nClaudex", {
+  const Director = vm.runInNewContext(source + "\nDirector", {
     View: class {}, checking: () => false, props: () => ({ space: "s", folder: "/project" }),
     spaces: () => [{ id: "s", active: true, tabs: [tab] }], window: () => win,
     panes: () => panes, terminals: () => terms, Date: { now: () => now },
@@ -37,7 +37,7 @@ function host() {
     shared() {}, localStorage: { getItem() {}, setItem() {} },
     run(cmd, args) { calls.push([cmd, args]); },
   });
-  const view = new Claudex();
+  const view = new Director();
   view.init({}, cx);
   view.ready = true;
   return {
@@ -70,7 +70,7 @@ test("waiting also covers a partial tab without a lead, but leaves an existing l
   const bar = h.panes.pop();
   assert.ok(h.render().includes(waiting));
   h.panes.push(bar);
-  h.panes.push({ tab: "tab", pane: "files", mod: "claudex", name: "Claudex files" });
+  h.panes.push({ tab: "tab", pane: "files", mod: "director", name: "Director files" });
   assert.ok(h.render().includes(waiting));
   h.panes.push({ tab: "tab", pane: "lead", terminal: "t1" });
   h.terms.push({ address: "t1", state: "live", created_ms: 1, argv: ["lead-marker"] });

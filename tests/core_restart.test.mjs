@@ -10,7 +10,7 @@ const source = readFileSync(new URL("../mods/director/main.js", import.meta.url)
   .replace(/^import .*$/gm, "").replace("export default class", "class");
 const engine = { key: "claude", shell: false }, shell = { key: "shell", shell: true };
 const space = { space: "s", folder: "/project" };
-const data = "/app/data/claudex", script = "/tmp/claudex.0000000000/lead";
+const data = "/app/data/director", script = "/tmp/director.0000000000/lead";
 const session = { engine: "claude", account: { dir: "/home/test/.claude" }, session_id: "last-session" };
 
 // The mod types text as no terminal: env -u HC_TERMINAL_ID -u HC_SCOPE hc <args>, never with Herdr's inherited id.
@@ -25,7 +25,7 @@ function host() {
   const h = {
     now: 10000, calls, keys, execs, storage, timers, files, writes: [],
     spaces: [{ id: "s", active: true, folder: space.folder, tabs: [{ id: "tab", active: true }] }],
-    panes: [{ pane: "bar", tab: "tab", mod: "claudex" }], terms: [],
+    panes: [{ pane: "bar", tab: "tab", mod: "director" }], terms: [],
     async drain() { while (tasks.length) await tasks.shift(); },
     tick(ms) { for (const t of timers.filter((t) => t.ms === ms && !t.done)) t.fn(cx); },
     add(slot, program, argv) {
@@ -36,17 +36,17 @@ function host() {
       h.terms.push(term);
       return { pane, term };
     },
-    // A tab built by Claudex: both terminals still carry the marker their split was given.
+    // A tab built by Director: both terminals still carry the marker their split was given.
     async built() {
-      const lead = h.add("lead", engine, ["bash", "-c", "launch", "claudex-lead-1"]);
-      const feed = h.add("feed", shell, ["bash", "-c", "idle", "claudex-feed-1"]);
-      h.panes.push({ pane: "hl", tab: "tab", mod: "claudex", name: "Tech lead" },
-        { pane: "hf", tab: "tab", mod: "claudex", name: "Dev team" },
-        { pane: "files", tab: "tab", mod: "claudex", name: "Director files" });
-      storage["claudex.layout"] = "claudex-8";
-      storage["claudex.panes"] = JSON.stringify({
-        lead: { tab: "tab", marker: "claudex-lead-1", pane: "p-lead", terminal: "t-lead", created: h.now },
-        feed: { tab: "tab", marker: "claudex-feed-1", pane: "p-feed", terminal: "t-feed", created: h.now },
+      const lead = h.add("lead", engine, ["bash", "-c", "launch", "director-lead-1"]);
+      const feed = h.add("feed", shell, ["bash", "-c", "idle", "director-feed-1"]);
+      h.panes.push({ pane: "hl", tab: "tab", mod: "director", name: "Tech lead" },
+        { pane: "hf", tab: "tab", mod: "director", name: "Dev team" },
+        { pane: "files", tab: "tab", mod: "director", name: "Director files" });
+      storage["director.layout"] = "director-8";
+      storage["director.panes"] = JSON.stringify({
+        lead: { tab: "tab", marker: "director-lead-1", pane: "p-lead", terminal: "t-lead", created: h.now },
+        feed: { tab: "tab", marker: "director-feed-1", pane: "p-feed", terminal: "t-feed", created: h.now },
       });
       const view = h.init(space);
       await h.drain();
@@ -90,7 +90,7 @@ function host() {
     spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
     async sleep(ms) { h.now += ms; },
   };
-  const { Claudex } = vm.runInNewContext(source + "\n({ Claudex })", {
+  const { Director } = vm.runInNewContext(source + "\n({ Director })", {
     paneHeader, View: class {}, checking: () => false, props: () => h.props,
     spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => ({ pane: "bar", tab: "tab" }),
     window: () => ({ visible: true }), Date: { now: () => h.now },
@@ -109,7 +109,7 @@ function host() {
       if (cmd === "test" && args[1] === "-ef") return { code: (h.alias || args[0]) === args[2] ? 0 : 1 };
       if (cmd === "mktemp") {
         delete files[script]; // each launch gets a new empty directory
-        return { code: 0, stdout: "/tmp/claudex.0000000000" };
+        return { code: 0, stdout: "/tmp/director.0000000000" };
       }
       if (cmd === "hc" && args[0] === "label") {
         if (h.labelFails) return { code: 1 };
@@ -134,7 +134,7 @@ function host() {
   h.init = (props) => {
     for (const t of timers) t.done = true; // a reload replaces the previous copy
     h.props = props;
-    const view = new Claudex();
+    const view = new Director();
     view.init(props, h.cx);
     return view;
   };
@@ -173,10 +173,10 @@ test("after a reboot with empty storage the labelled login shells recover in pla
   for (let i = 0; i < 2; i++) {
     h.tick(1500);
     await h.drain();
-    const saved = JSON.parse(h.storage["claudex.panes"]);
+    const saved = JSON.parse(h.storage["director.panes"]);
     for (const [slot, { term, pane }] of Object.entries({ lead, feed })) {
       assert.deepEqual(saved[slot], { tab: "tab", pane: pane.pane, terminal: term.address, created: term.created_ms,
-        marker: term.labels["claudex.marker"], recovered: term.pid });
+        marker: term.labels["director.marker"], recovered: term.pid });
     }
     assert.equal(sends(h).length, 2);
     assert.match(sends(h).find((a) => a[1] === "t-lead")[2], /^bash -c .*source .*\/lead/);
@@ -220,7 +220,7 @@ test("changed settings, a replacement terminal or unreadable session data start 
       view.poll(h.cx);
       await h.drain();
       assert.equal(h.writes.length, 1);
-      if (change === "marker") lead.term.labels["claudex.marker"] = "claudex-lead-2";
+      if (change === "marker") lead.term.labels["director.marker"] = "director-lead-2";
       if (change === "created") lead.term.created_ms++;
       if (change === "corrupt") h.files[h.writes[0]] = "{";
       if (change === "engine" || change === "account") {
@@ -238,10 +238,10 @@ test("label adoption waits for a complete snapshot and refuses two matches even 
   for (const slot of ["lead", "feed"]) {
     const h = host(), { view } = await h.reboot();
     const other = h.add("other", shell, ["/bin/bash", "-l"]);
-    other.term.labels["claudex.marker"] = `claudex-${slot}-2`;
+    other.term.labels["director.marker"] = `director-${slot}-2`;
     h.terms.pop();
     view.ensure(false, h.cx);
-    assert.equal(h.storage["claudex.panes"], undefined);
+    assert.equal(h.storage["director.panes"], undefined);
     h.terms.push(other.term);
     view.ensure(true, h.cx);
     assert.match(view.notice, new RegExp(`Ambiguous ${slot}`));
@@ -263,15 +263,15 @@ test("the repair check copies each owned marker to a core label once, and retrie
   h.tick(1500);
   await h.drain();
   assert.deepEqual(labels(h).slice(2).map((c) => c.slice(2)),
-    [["t-lead", "claudex.marker=claudex-lead-1"], ["t-feed", "claudex.marker=claudex-feed-1"]]);
-  assert.equal(lead.term.labels["claudex.marker"], "claudex-lead-1");
-  assert.equal(feed.term.labels["claudex.marker"], "claudex-feed-1");
+    [["t-lead", "director.marker=director-lead-1"], ["t-feed", "director.marker=director-feed-1"]]);
+  assert.equal(lead.term.labels["director.marker"], "director-lead-1");
+  assert.equal(feed.term.labels["director.marker"], "director-feed-1");
   h.tick(1500);
   await h.drain();
   assert.equal(labels(h).length, 4);
 });
 
-test("after a core restart the labelled panes are still Claudex's: no Unverified notice, no new pane", async () => {
+test("after a core restart the labelled panes are still Director's: no Unverified notice, no new pane", async () => {
   const h = host(), { lead, feed } = await h.built();
   h.tick(1500);
   await h.drain();
@@ -315,12 +315,12 @@ test("an unlabelled shell, a reused address or a label alone cannot override a s
   // A label cannot claim a split still waiting for its pane: only the marker in argv does.
   const fresh = host();
   const user = fresh.add("user", shell, ["/bin/bash"]);
-  user.term.labels = { "claudex.marker": "claudex-lead-9" };
-  fresh.storage["claudex.panes"] = JSON.stringify({ lead: { tab: "tab", marker: "claudex-lead-9" } });
+  user.term.labels = { "director.marker": "director-lead-9" };
+  fresh.storage["director.panes"] = JSON.stringify({ lead: { tab: "tab", marker: "director-lead-9" } });
   const v = fresh.init(space);
   await fresh.drain();
   assert.equal(v.leadOf(v.inTab()), undefined);
-  assert.equal(JSON.parse(fresh.storage["claudex.panes"]).lead.pane, undefined);
+  assert.equal(JSON.parse(fresh.storage["director.panes"]).lead.pane, undefined);
 });
 
 test("a restarted lead shell starts the lead once per relaunched shell, with the verified send", async () => {
@@ -334,8 +334,8 @@ test("a restarted lead shell starts the lead once per relaunched shell, with the
   await h.drain();
   assert.equal(sends(h).length, 1);
   assert.equal(sends(h)[0][1], "t-lead");
-  assert.match(sends(h)[0][2], /^bash -c '\[\[ -O \/tmp\/claudex\.0000000000 && ! -L \/tmp\/claudex\.0000000000 \]\] && source /);
-  assert.equal(JSON.parse(h.storage["claudex.panes"]).lead.recovered, lead.term.pid);
+  assert.match(sends(h)[0][2], /^bash -c '\[\[ -O \/tmp\/director\.0000000000 && ! -L \/tmp\/director\.0000000000 \]\] && source /);
+  assert.equal(JSON.parse(h.storage["director.panes"]).lead.recovered, lead.term.pid);
   // The user quits the lead back to that same shell: no automatic start again, even after a reload.
   h.tick(1500);
   await h.drain();
