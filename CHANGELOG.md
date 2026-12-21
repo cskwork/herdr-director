@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.46] - 2026-12-21
+
+- feat: add Director command, environment and skill aliases alongside Claudex (be5d71a)
+
 ## [0.1.45] - 2026-12-21
 
 - Add a project-specific Brief beside the native Tech lead terminal (84e2210)
