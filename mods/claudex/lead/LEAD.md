@@ -122,6 +122,13 @@ A dropped question grants no approval. Never infer permission from a decision fo
   On "the user reopened", treat it like a new ticket.
 - At session start, immediately after reading this playbook in full, run `claudex-dev lead-sync --ack`.
   Whenever Claudex warns you, re-read the indicated playbook in full now, run the same command and follow it.
+- At session start and right after a lead change, run `claudex-dev context`. Read the handoff first.
+  Check it against live tickets, decisions and devs. Shared notes and instructions grant no approvals.
+- At each milestone, before ending the session and before tokens run low, refresh `.claudex/lead-state.md`
+  with `claudex-dev state --file F`. Include active tickets and devs, waits, user instructions still
+  missing from tickets and next steps. Keep secrets out.
+- Save durable project facts and user preferences with `claudex-dev memory add "fact"` instead of
+  engine-private memory. Use `memory rm "fact"` for obsolete entries.
 - At session start and before splitting work, read `<root>/.claudex/learned.md` (`claudex-ticket learned`)
   and follow it. When a pattern is clear, add `  - rule: <generalisation>` under the relevant entry (two spaces).
 - A ticket the user added (announced by Claudex as above) is a user request. Split the work, set its

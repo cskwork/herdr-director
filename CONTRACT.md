@@ -78,6 +78,7 @@ with Codex 0.178), hence off by default.
   (`claudex-status models --engine agy`, labels shown). Any other value pauses the lead with
   `Invalid model list in config.json`. The chosen name is passed as is (`--model <m>` / `-m <m>`).
 - `accounts`: extra account folders per engine, see Accounts.
+- `shared_instructions` optionally replaces the instruction paths in `claudex-dev context` (see Shared lead context).
 
 `state.json` holds the settings for each project's main checkout. A subdirectory and a linked worktree share
 the main checkout's settings, command overrides and dev list. Launch in the original folder while
@@ -431,6 +432,39 @@ the data directory and replace the file atomically with mode 0600. A typical ent
 - The mod sends one reminder per installed hash to its verified idle lead, independently of Wake on events.
   It shares the event turn guard. A successful send records `notified` (hash) and `notified_at`.
   **Tell it to re-read** requests another reminder when idle. A reminder grants no authorization.
+
+## Shared lead context
+
+Use the same main checkout as `claudex-ticket`. Outside Git use the current folder.
+`claudex-dev context [--engine KEY] [--json]` only reads local files. The engine is the explicit
+key, the active terminal's registered lead, the project's lead, `roles.lead`, then `claude`.
+This selection also stamps `state`. It doesn't change which engines can launch.
+
+Text headings and JSON fields follow this order. Each file has an absolute `path`, `text` (up to
+8192 bytes of UTF-8), `truncated` and an optional `error`. Missing optional files are skipped.
+
+1. `state` — `.claudex/lead-state.md`.
+2. `memory` — `.claudex/memory.md`, then `claude_memory` — the read-only indexes at
+   `projects/<encoded-root>/memory/MEMORY.md` under the selected Claude folder and `~/.claude`,
+   once each. Replace each character outside `[A-Za-z0-9]` in the absolute root with `-`.
+3. `instructions` — the other engines' global files. Use the project's account for that engine
+   (lead, or the saved dev after Swap), then `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, then the default.
+   Look for Claude's `CLAUDE.md`, Codex's `AGENTS.md` and
+   [Antigravity's standalone global files](https://antigravity.google/docs/rules/)
+   (`AGENTS.md` and `GEMINI.md` under `~/.gemini` and `~/.gemini/config`).
+   Include the root's `CLAUDE.md` except for Claude and `AGENTS.md` except for Codex and agy.
+   In `data/claudex/config.json`, `"shared_instructions": ["~/rules.md", "docs/preferences.md"]`
+   replaces this entire step for every engine. Paths may be absolute or relative to the main checkout.
+   An empty list disables this step. Read at most 12 paths and flag `instructions_truncated` for more.
+4. `reminder` — read `.claudex/learned.md`.
+
+`claudex-dev state --file F [--engine KEY]` replaces the handoff with a UTC `updated_at` and
+`engine` header and the supplied text. `state --show` prints it. `claudex-dev memory add "fact"`
+and `memory rm "fact"` operate on exact, trimmed single lines, preserving order without duplicates.
+`memory show` prints the facts. Both files are capped at 8192 bytes including metadata.
+Writes lock the directory and replace regular files atomically with mode 0600, as for `learned.md`.
+Keep both files out of Git. If needed, create a local self-ignoring `.claudex/.gitignore` for
+these two files only. Never edit existing ignore rules or write to a tracked or still visible path.
 
 ## CLI help
 

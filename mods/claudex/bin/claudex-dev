@@ -18,6 +18,9 @@ is the source of truth for settings, commands and labels.
     claudex-dev stop  <name> [--log LOG]
     claudex-dev engines [--json]            (known dev engines and project permissions)
     claudex-dev lead-sync [--ack] [--json] (check or acknowledge the installed lead playbook)
+    claudex-dev context [--engine KEY] [--json] (read the shared lead context)
+    claudex-dev state (--show | --file F) [--engine KEY] (read or replace the handoff)
+    claudex-dev memory add FACT | rm FACT | show (shared project preferences)
     claudex-dev integration [--json]        (lead integration level: ask, merge, push or auto)
     claudex-dev decisions [--json]          (what the lead decides alone in this project)
     claudex-dev ls    [--all]               (devs of the current repository; --all: every project)
@@ -1481,6 +1484,196 @@ def ticket_api() -> SimpleNamespace:
     return SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().with_name("claudex-ticket"))))
 
 
+# ---------------------------------------------------------------- shared lead context
+
+CONTEXT_BYTES = 8192
+INSTRUCTION_LIMIT = 12
+
+
+def context_engine(args, settings: DevSettings, entry: object) -> str:
+    active = entry.get("engine") if isinstance(entry, dict) and not entry.get("ended_at") else None
+    key = canon(args.engine or _text(active) or settings.lead_engine)
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", key):
+        raise ValueError("Invalid lead engine")
+    return key
+
+
+def context_account(settings: DevSettings, key: str) -> Path:
+    """Swap moves the previous lead's account to dev.agents."""
+    agents = settings.dev.get("agents")
+    saved = agents.get(key) if isinstance(agents, dict) else None
+    if settings.lead_engine == key:
+        saved = settings.lead
+    elif not isinstance(saved, dict) and settings.default == key:
+        saved = settings.dev
+    account = _text(saved.get("account")) if isinstance(saved, dict) else ""
+    account = account or os.environ.get(ACCOUNT_ENV[key], "")
+    if account and account != "default":
+        path = Path(account).expanduser()
+        if path.is_absolute() and path.is_dir():
+            return path
+    return Path.home() / ("." + key)
+
+
+def instruction_paths(root: Path, settings: DevSettings, engine: str, claude: Path) -> tuple[list[Path], bool]:
+    if "shared_instructions" in settings.cfg:
+        paths = settings.cfg["shared_instructions"]
+        if not isinstance(paths, list) or not all(_text(p) for p in paths[:INSTRUCTION_LIMIT]):
+            raise ValueError("shared_instructions must be a list of file paths")
+        return [root / Path(p).expanduser() for p in paths[:INSTRUCTION_LIMIT]], len(paths) > INSTRUCTION_LIMIT
+    paths = []
+    if engine != "claude":
+        paths.append(claude / "CLAUDE.md")
+    if engine != "codex":
+        paths.append(context_account(settings, "codex") / "AGENTS.md")
+    if engine != "agy":
+        gemini = Path.home() / ".gemini"
+        paths.extend(d / name for d in (gemini, gemini / "config") for name in ("AGENTS.md", "GEMINI.md"))
+    if engine != "claude":
+        paths.append(root / "CLAUDE.md")
+    if engine not in ("codex", "agy"):
+        paths.append(root / "AGENTS.md")
+    return paths, False
+
+
+def context_bytes(path: Path, directory: int | None = None) -> bytes:
+    """Bound the read itself, including on a file that grows while open."""
+    fd = os.open(path if directory is None else path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                 dir_fd=directory)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+        return f.read(CONTEXT_BYTES + 1)
+
+
+def context_file(path: Path, directory: int | None = None) -> dict | None:
+    if len(str(path)) > 4096:
+        return {"path": str(path)[:4096], "text": "", "truncated": True, "error": "path too long"}
+    part = {"path": str(path), "text": "", "truncated": False}
+    try:
+        data = context_bytes(path, directory)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        part["error"] = str(exc)
+    else:
+        part["truncated"] = len(data) > CONTEXT_BYTES
+        # A partial multibyte character at the boundary belongs to the omitted suffix.
+        part["text"] = data[:CONTEXT_BYTES].decode("utf-8", errors="ignore")
+    return part
+
+
+def lead_context(root: Path, settings: DevSettings, engine: str) -> dict:
+    meta = ticket_api().Folder.metadata(root, create=False)
+    try:
+        state = context_file(root / ".claudex/lead-state.md", meta.fd) if meta else None
+        memory = context_file(root / ".claudex/memory.md", meta.fd) if meta else None
+    finally:
+        if meta:
+            meta.close()
+    claude = context_account(settings, "claude")
+    encoded = re.sub(r"[^A-Za-z0-9]", "-", str(root))
+    indexes = [d / "projects" / encoded / "memory/MEMORY.md" for d in (claude, Path.home() / ".claude")]
+    paths, truncated = instruction_paths(root, settings, engine, claude)
+
+    def existing(files):
+        return [part for path in dict.fromkeys(files) if (part := context_file(path))]
+
+    return {"state": state, "memory": memory, "claude_memory": existing(indexes),
+            "instructions": existing(paths), "instructions_truncated": truncated,
+            "reminder": "Read .claudex/learned.md with claudex-ticket learned."}
+
+
+def print_context(data: dict) -> None:
+    def show(part):
+        if part:
+            print(f"### {part['path']}")
+            print(part["text"].rstrip() if "error" not in part else f"[unavailable: {part['error']}]")
+            if part["truncated"]:
+                print(f"[truncated at {CONTEXT_BYTES} bytes]")
+
+    print("## Handoff state")
+    show(data["state"])
+    print("## Project memory")
+    show(data["memory"])
+    if data["claude_memory"]:
+        print("## Claude memory index")
+        for part in data["claude_memory"]:
+            show(part)
+    print("## Other engines' instructions")
+    for part in data["instructions"]:
+        show(part)
+    if data["instructions_truncated"]:
+        print(f"[instruction list truncated at {INSTRUCTION_LIMIT} paths]")
+    print(data["reminder"])
+
+
+def ensure_private(root: Path, meta, name: str) -> None:
+    """A first handoff may precede the lead's worktree setup and info/exclude."""
+    if not (root / ".git").exists():
+        return
+
+    def ignored():
+        return subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", ".claudex/" + name],
+                              check=False).returncode == 0
+
+    if ignored():
+        return
+    try:
+        fd = os.open(".gitignore", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=meta.fd)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            # Include Folder.write's temporary snapshots in case the process is interrupted.
+            f.write("/.gitignore\n/lead-state.md\n/memory.md\n/.lead-state.md.*.tmp\n/.memory.md.*.tmp\n")
+    if not ignored():
+        raise ValueError(f"Refusing to write .claudex/{name}: ensure it is untracked and ignored by Git")
+
+
+def memory_update(old: str, action: str, value: str) -> str:
+    fact = value.strip()
+    if not fact or value.splitlines() != [value]:
+        raise ValueError("Expected one non-empty line per fact")
+    facts = dict.fromkeys(line.strip() for line in old.splitlines() if line.strip())
+    if action == "add":
+        facts[fact] = None
+    else:
+        facts.pop(fact, None)
+    return "".join(line + "\n" for line in facts)
+
+
+def edit_context(root: Path, args, entry: object) -> None:
+    api = ticket_api()
+    handoff = args.cmd == "state"
+    name = "lead-state.md" if handoff else "memory.md"
+    show = args.show if handoff else args.action == "show"
+    snapshot = None
+    if handoff and not show:
+        # Read the supplied file before taking the shared ticket lock.
+        engine = context_engine(args, DevSettings(str(root)), entry)
+        body = context_bytes(Path(args.file))
+        snapshot = f"updated_at: {api.now()}\nengine: {engine}\n\n" + body.decode("utf-8")
+    meta = api.Folder.metadata(root, create=not show)
+    if not meta:
+        return
+    try:
+        if not show:
+            meta.lock()
+        old = meta.read(name, limit=CONTEXT_BYTES) or ""
+        if show:
+            print(old, end="")
+            return
+        text = snapshot if snapshot is not None else memory_update(old, args.action, args.fact)
+        if len(text.encode("utf-8")) > CONTEXT_BYTES:
+            raise ValueError(f"{name} exceeds {CONTEXT_BYTES} bytes")
+        if text != old:
+            ensure_private(root, meta, name)
+            meta.write(name, text)
+    finally:
+        meta.close()
+
+
 # ---------------------------------------------------------------- lead playbook
 
 def installed_playbook(data: Path, cache: dict | None = None) -> dict:
@@ -2324,6 +2517,19 @@ def parser() -> argparse.ArgumentParser:
     sync = sub.add_parser("lead-sync", description="Check this lead's installed playbook.")
     sync.add_argument("--ack", action="store_true", help="acknowledge it after reading in full")
     sync.add_argument("--json", action="store_true")
+    context = sub.add_parser("context", description="Read the handoff, project memory and other engines' instructions.")
+    context.add_argument("--json", action="store_true")
+    handoff = sub.add_parser("state", description="Read or replace the shared lead handoff.")
+    action = handoff.add_mutually_exclusive_group(required=True)
+    action.add_argument("--show", action="store_true")
+    action.add_argument("--file", help="UTF-8 handoff file, 8192 bytes maximum including the generated header")
+    for p in (context, handoff):
+        p.add_argument("--engine", metavar="KEY", help="override the detected lead engine")
+    memory = sub.add_parser("memory", description="Manage shared project facts and preferences.")
+    actions = memory.add_subparsers(dest="action", required=True)
+    actions.add_parser("show")
+    for action in ("add", "rm"):
+        actions.add_parser(action).add_argument("fact", help="one line, matched exactly after trimming")
     sub.add_parser("integration", description="Print the lead's integration level (ask, merge, push or auto).").add_argument(
         "--json", action="store_true", help="include the source (project or default) as JSON")
     sub.add_parser("decisions", description="Print what the lead decides alone in this project.").add_argument(
@@ -2337,6 +2543,7 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
     """CLI."""
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     terminal = os.environ.get("HC_TERMINAL_ID")
+    entry = None
     if terminal:
         try:
             entry = _read_json(SETTINGS_DIR / "leads.json").get(terminal)
@@ -2392,6 +2599,18 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
             return 0
         if a.cmd == "lead-sync":
             return lead_sync(a.ack, a.json)
+        if a.cmd in ("context", "state", "memory"):
+            root = ticket_api().project_root(Path.cwd())
+            if a.cmd == "context":
+                settings = DevSettings(str(root))
+                data = lead_context(root, settings, context_engine(a, settings, entry))
+                if a.json:
+                    print(json.dumps(data, ensure_ascii=False))
+                else:
+                    print_context(data)
+            else:
+                edit_context(root, a, entry)
+            return 0
         if a.cmd == "integration":
             level, source = integration(project_root(os.getcwd()))
             print(json.dumps({"integration": level, "source": source}) if a.json else level)

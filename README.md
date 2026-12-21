@@ -343,6 +343,27 @@ Outside Git, click **Start anyway** to allow recovery.
 
 [CONTRACT.md](CONTRACT.md) covers account discovery, custom commands, model lists and `config.json` defaults.
 
+### What carries over when you switch leads
+
+At startup and after **⇄ Swap**, the lead runs `claudex-dev context`. It reads the same local files
+from the main checkout across all worktrees. Keep `.claudex/` out of Git and keep secrets out of these files.
+
+| File in `.claudex/` | What it holds |
+|---|---|
+| `lead-state.md` | Active tickets and devs, waits, recent requests and next steps, with a timestamp and the engine name |
+| `memory.md` | Project facts and preferences shared across engines, one per line |
+| `learned.md` | Lessons from reassignments, read separately with `claudex-ticket learned` |
+| `tickets.json` | Tickets and decisions on the Board |
+
+Use `claudex-dev state --show` to check the handoff or `claudex-dev state --file F` to replace it.
+Run `claudex-dev memory add "Reply in French"`, `claudex-dev memory show` or
+`claudex-dev memory rm "Reply in French"` to manage shared preferences.
+
+The read-only context also shows Claude's project memory index and the other engines' global and
+repository instructions, with paths. To choose the instruction files yourself, set
+`"shared_instructions": ["~/rules.md", "docs/preferences.md"]` in Herdr's `data/claudex/config.json`.
+This list replaces the defaults. Use `[]` to omit instructions. See the [limits and file selection](CONTRACT.md#shared-lead-context).
+
 ### Usage limits
 
 The bars in the lead header and on each dev card show how much of each plan limit is **used**: five
