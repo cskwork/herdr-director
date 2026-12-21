@@ -148,11 +148,12 @@ function host() {
     return vm.runInNewContext(code + "\n(" + exports + ")", { ...imports, ...extra });
   };
   const tickets = load("tickets", "{ TicketsPart, ticketCommand }", { TextareaState: imports.InputState });
+  const renderBrief = load("brief", "renderBrief", tickets);
   const FilesPart = load("files", "FilesPart", { ...tickets, ...git });
   // The update state lives on globalThis so that it outlives a module reload. Tests can reach it here.
   h.updatesStore = {};
   const { Claudex, FEED_ARGV } = vm.runInNewContext(source + "\n({ Claudex, FEED_ARGV })",
-    { ...imports, ...tickets, ...git, FilesPart, [Symbol.for("claudex.updates")]: h.updatesStore });
+    { ...imports, ...tickets, ...git, FilesPart, renderBrief, [Symbol.for("claudex.updates")]: h.updatesStore });
   h.feedArgv = FEED_ARGV;
   h.init = (props) => {
     h.props = props;
@@ -3556,4 +3557,164 @@ test("unchanged playbooks avoid new processes and edits in place still trigger a
   h.files[registry] = "acked";
   await tick(10);
   assert.ok(!render().includes("Lead outdated"));
+});
+
+async function briefHost() {
+  const { h, view, term, tick, events } = await watchHost();
+  h.visible = true;
+  events.length = 0;
+  h.panes.push({ tab: "tab", pane: "header", mod: "claudex", name: "Tech lead" });
+  const head = h.init({ ...space, part: "head", slot: "lead" });
+  await h.drain();
+  const render = () => {
+    h.labels.length = 0;
+    head.renderHead(ui, h.cx);
+    return [...h.labels];
+  };
+  const select = async id => {
+    h.clicks[id]({}, h.cx);
+    view.syncLeadView(h.cx);
+    await h.drain();
+    render();
+  };
+  view.syncLeadView(h.cx);
+  render();
+  return { h, view, head, term, tick, render, select };
+}
+
+test("Brief defaults to Terminal, remembers the project, and only resizes/refocuses the same pane", async () => {
+  const { h, view, render, select, term } = await briefHost();
+  assert.equal(h.controls["lead-terminal"].aria_selected, true);
+  assert.ok(!render().includes("Open terminal"));
+  const before = JSON.stringify(term);
+  h.calls.length = 0;
+  await select("lead-brief");
+  assert.ok(render().includes("Open terminal"));
+  assert.equal(h.storage["claudex.brief./project"], "1");
+  assert.equal(h.controls["lead-brief"].aria_selected, true);
+  const reopened = h.init(space);
+  await h.drain();
+  reopened.syncLeadView(h.cx);
+  assert.equal(reopened.live.brief.root, "/project");
+  reopened.project = "/second";
+  reopened.syncLeadView(h.cx);
+  assert.equal(reopened.live.brief, null);
+  reopened.project = "/project";
+  reopened.syncLeadView(h.cx);
+  assert.equal(reopened.live.brief.root, "/project");
+  h.clicks["lead-open"]({}, h.cx);
+  reopened.syncLeadView(h.cx);
+  reopened.syncLeadView(h.cx);
+  assert.equal(h.storage["claudex.brief./project"], "0");
+  assert.equal(h.calls.at(-1)[1].px, 62);
+  assert.ok(h.calls.some(([cmd]) => cmd === "pane.focus"));
+  assert.ok(h.calls.every(([cmd, args]) => ["pane.resize", "pane.focus"].includes(cmd) && args.pane === "lead"));
+  assert.equal(JSON.stringify(term), before);
+  assert.equal(view.owned.lead.terminal, term.address);
+  assert.deepEqual(h.keys, []);
+});
+
+test("Brief attributes evidence and opens the linked decision without assuming a merge or sending", async () => {
+  const { h, view, render, select } = await briefHost();
+  await select("lead-brief");
+  const decision = { id: "D-1", question: "Include headers?", status: "open", revision: 2,
+    linked_tickets: ["T-1"], recommended: "Yes", why: "Keeps columns", options: [] };
+  Object.assign(view.live.brief, { synced: h.now, transcriptEngine: "codex",
+    files: { turns: [{ role: "user", text: "Check CSV" }, { role: "assistant", text: "Checking" }],
+      checks: { slug: "csv", passed: 3, failed: 1, unknown: 0 }, handoff: { text: "Review next" } },
+    tickets: [{ id: "T-1", status: "review", title: "CSV", decisions: [decision], ci: { state: "passed", revision: "abcdef123" } },
+      { id: "T-2", title: "Docs", status: "blocked", waiting_on: ["T-1"] }, { id: "T-3", status: "done", title: "Tests" }] });
+  const text = render().join(" | ");
+  for (const token of ["Codex", "Check CSV", "Checking", "Last sync", "T-1 · CI abcdef1", "CI passed", "csv · report.json",
+    "3 passed · 1 failed", "lead-state.md", "Review next", "T-2 · Board", "Waiting for T-1", "Make decision"])
+    assert.ok(text.includes(token), token);
+  assert.doesNotMatch(text, /merged|approval/i);
+  view.live.brief.tickets[0].comments = [{ by: "lead", text: "Nothing merged. Waiting for your approval." }];
+  assert.match(render().join(" "), /T-1 · Lead comment .*Nothing merged/);
+  h.clicks["cxt-D-1-make"]({}, h.cx);
+  assert.equal(view.live.awayTarget.id, "D-1");
+  assert.equal(view.live.awayTarget.mode, "answer");
+  assert.equal(view.live.awayTarget.revision, 2);
+  h.git = () => ({ code: 0, stdout: "worktree /project\nbranch refs/heads/main\n\n" });
+  h.exec = (_, args) => args[1] === "board" ? { code: 0, stdout: JSON.stringify({ tickets: [
+    { ...view.live.brief.tickets[0], assignee: "dev", created_at: "2026-01-01" }] }) } : { code: 1 };
+  publishBoard(h);
+  const tab = h.init({ ...space, part: "board" });
+  await h.drain();
+  tab.syncBoard(h.cx);
+  assert.equal(tab.board.decisionDraft.mode, "answer");
+  assert.equal(tab.board.decisionDraft.d.id, "D-1");
+  assert.deepEqual(h.keys, []);
+});
+
+for (const submit of ["enter", "button"]) test("Brief " + submit + " queues verbatim, shares the idle guard and sends once", async () => {
+  const { h, head, view, select, tick, term, render } = await briefHost();
+  await select("lead-brief");
+  term.status = "working";
+  const message = "  Review 'CSV' & check é 🐈  ";
+  head.composer.type(message);
+  await tick(4);
+  assert.deepEqual(h.keys, []);
+  if (submit === "enter") head.composer.submit({}, h.cx);
+  else h.clicks["lead-send"]({}, h.cx);
+  assert.equal(head.composer.value(), "");
+  assert.ok(render().includes("Queued"));
+  await tick(5);
+  term.status = "idle";
+  await tick(3);
+  assert.deepEqual(h.keys, []);
+  await tick(4);
+  assert.equal(h.keys.length, 1);
+  assert.deepEqual([...h.keys[0]], ["send", term.address, message]);
+  assert.ok(render().includes("Sent"));
+  assert.ok(view.ticketSent);
+  assert.ok(!JSON.stringify([h.storage, h.published]).includes("Review"));
+});
+
+test("Brief drops queued input when the lead changes and never types into a shell", async () => {
+  const { h, term, head, select, tick, render } = await briefHost();
+  await select("lead-brief");
+  head.composer.type("hello");
+  head.composer.submit({}, h.cx);
+  term.foreground = { pid: 987 };
+  await tick(5);
+  assert.match(render().join(" "), /Not sent/);
+  term.program = shell;
+  head.composer.type("echo test");
+  head.composer.submit({}, h.cx);
+  await tick(6);
+  assert.equal(head.composer.value(), "echo test");
+  assert.deepEqual(h.keys, []);
+});
+
+test("Brief protects leading dashes and lets the user restore a failed send without retrying", async () => {
+  const { h, head, select, tick, term, render } = await briefHost();
+  await select("lead-brief");
+  h.hc = () => ({ code: 1 });
+  head.composer.type("--help");
+  head.composer.submit({}, h.cx);
+  await tick(12);
+  assert.equal(h.keys.length, 1);
+  assert.deepEqual([...h.keys[0]], ["send", term.address, "--", "--help"]);
+  assert.match(render().join(" "), /unconfirmed/);
+  h.clicks["lead-restore"]({}, h.cx);
+  assert.equal(head.composer.value(), "--help");
+  await tick(5);
+  assert.equal(h.keys.length, 1);
+});
+
+test("Brief composer clears drafts and drops pending messages when the lead changes project", async () => {
+  const { h, head, term, view, select, tick } = await briefHost();
+  await select("lead-brief");
+  head.composer.type("First project");
+  head.composer.submit({}, h.cx);
+  head.composer.type("Unfinished draft");
+  term.labels = { "claudex.project": "/another-project" };
+  assert.ok(view.followProject(h.cx));
+  await h.drain();
+  h.tick(500, 2);
+  await tick(6);
+  assert.equal(head.composer.value(), "");
+  assert.equal(view.live.message, null);
+  assert.deepEqual(h.keys, []);
 });

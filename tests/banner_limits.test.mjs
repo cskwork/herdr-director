@@ -103,7 +103,8 @@ test("the lead header stays compact and gives the place priority below 700px", (
   const narrow = header(620);
   assert.ok(labels(narrow).includes("Tech lead"));
   assert.ok(labels(narrow).includes("· Claude Code"));
-  assert.ok(!labels(narrow).includes("Brief"));
+  assert.ok(labels(narrow).includes("Brief"));
+  assert.ok(labels(narrow).includes("Terminal"));
   assert.equal(narrow[0].attrs.max_h, 52);
   assert.equal(narrow[0].attrs.justify_center, undefined);
   assert.ok(labels(narrow).includes("acme-shop · main"));

@@ -174,7 +174,14 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    120×5px progress bar. The phase reads "Starting…", "Creating panes…", "Sizing panes…" or "Balancing columns…".
    While the window is hidden it reads "Waiting for this window to be on screen to set up Director…".
 2. **Tech lead** (left half). The header pane named `Tech lead` sits above the native terminal.
-   The header uses up to 52px and fits two lines when space permits.
+   **Terminal** is the default. The segmented **Brief | Terminal** control remembers the view per project.
+   Brief expands this header above the still-attached terminal. Returning restores the terminal and its focus.
+   The header uses up to 52px for two lines when space permits.
+   - Brief shows recent plain-text exchanges, the latest report’s check totals, Board decisions,
+     CI, integration evidence, waits, live dev states and the handoff. Each update names its source.
+     **Make decision** opens the Board’s answer form. Empty projects offer **Open terminal**.
+     Keep the last sync and **Message your lead…** below the scrolling updates. Enter and **↑**
+     submit one message. **Queued** waits for an idle lead and **Sent** confirms delivery.
    - The first line shows the Director mark, **Tech lead**, engine, session status, account pill from 700px
      wide, repository and branch with a worktree tag when applicable, and the Settings gear.
      Hover over the heading for the account and over the repository for its path.

@@ -728,6 +728,26 @@ This permits resume across a changed terminal identity, still requiring a matchi
 account directory. A normal status sample for the new session replaces the marked record.
 Core restart recovery otherwise requires the pinned terminal, creation time and marker.
 
+The **Tech lead** header defaults to **Terminal**. The main copy remembers **Brief** per project root
+in its local storage. It resizes the shared horizontal border down to Herdr’s minimum terminal height.
+The lead remains attached to its pane and keeps running. Returning restores the header height and
+focuses the verified terminal. No terminal shortcut is bound by the Brief.
+
+While Brief is visible, the main copy reads the space’s saved lead session for the same folder and
+terminal identity. The local reader takes up to six messages (480 characters each) from the last MiB
+of Claude Code’s project transcript or the matching Codex rollout. It skips malformed and oversized
+records, tool and reasoning blocks, and likely credentials. It reads the handoff from
+`.claudex/lead-state.md` and counts numeric check exits in the latest `.claudex/runs/<slug>/report.json`.
+Board and Dev team data supply CI, waits, integration evidence and decisions. Closing a ticket does
+not prove a merge. The Brief reports source and sync times. It never writes excerpts to shared storage.
+
+Only Enter in the composer or its send button queues text. One message at a time stays in memory
+for that project and lead. The same 1.5 s idle/done observation, core identity and turn recheck,
+anonymous send and delivery lock used for lead events apply even with Wake on events off.
+A change of project or lead cancels pending delivery. Closing or reloading the tab drops the queue.
+An unconfirmed send requires checking the terminal before retrying. **Restore** copies the unsent
+text into an empty composer without submitting it.
+
 A feed switch can restore keyboard focus only within the call that changed it. Later clicks keep focus.
 
 The Files column maps each dev to a worktree: its terminal cwd (`cwd`, else `foreground.cwd`) under the longest

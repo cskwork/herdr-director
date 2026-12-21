@@ -41,6 +41,7 @@ import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, chec
 import { agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, hover, iconButton, initControls, navTab, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, statusPill, statusPillColor, toggle } from "./components.js";
 import { radius } from "./director.js";
 import { directorTheme } from "./theme.js";
+import { renderBrief } from "./brief.js";
 import { FilesPart } from "./files.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
 import { READ, parseWorktrees } from "./gitstat.js";
@@ -168,7 +169,7 @@ const tool = (name, args, timeout) => exec(interpreter(name), [toolPath(name), .
 // parse that, and an agent reads it as a peer's report. Text the mod types speaks for no terminal.
 const hcAnon = ["-u", "HC_TERMINAL_ID", "-u", "HC_SCOPE", "hc"];
 async function hcSend(terminal, text) {
-  const args = ["send", terminal, text];
+  const args = ["send", terminal, ...(text.startsWith("-") ? ["--"] : []), text];
   const r = await exec("env", [...hcAnon, ...args], { timeout: 120000 });
   return r.code === 127 ? hc(args) : r; // hc missing from PATH: Herdr's own hc still delivers it
 }
@@ -595,6 +596,7 @@ export default class Claudex extends View {
           "integration", "lead-decisions", "lead-decisions-all", "lead-decisions-none", "away", "dev-slots",
           "new-ticket", "files", "more", "settings", "swap", "layout", "exit",
           ...INTEGRATIONS.map(i => "integration-" + i.value)].map(key => "claudex-" + key)],
+        head: P.slot === "lead" ? ["lead-brief", "lead-terminal", "lead-open", "lead-send", "lead-restore"] : null,
         board: tabs,
         settings: ["s-settings", "s-changelog", "s-close", "s-cancel", "s-save", "s-apply", "claudex-check", "claudex-update"],
         away: ["close", "start", "stop", "resume", "new", "1h", "4h", "tomorrow", "custom"].map(key => "away-" + key),
@@ -693,6 +695,10 @@ export default class Claudex extends View {
         const rev = shared("claudex.settings.rev") || 0;
         if (rev === this.settingsRev && folder === this.folder()) return;
         folder = this.folder();
+        if (this.composer && this.composerFolder !== folder) {
+          this.composerFolder = folder;
+          this.composer.set_value("");
+        }
         this.settingsRev = rev;
         cx.spawn(async cx => {
           // Keep unsaved edits and their original conflict checks in an open Settings dialog.
@@ -717,6 +723,12 @@ export default class Claudex extends View {
     if (this.part === "settings") { this.draft = null; this.loadAccounts(cx); return; }
     if (this.part === "head") {
       if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollDevCards(cx));
+      else {
+        this.composerFolder = this.folder();
+        this.composer = InputState.new({ placeholder: "Message your lead…", value: "" });
+        this.composer.on("change", (_, cx) => cx.notify());
+        this.composer.on("submit", (_, cx) => this.submitMessage(cx));
+      }
       return;
     }
     // ── main ──
@@ -749,6 +761,7 @@ export default class Claudex extends View {
         this.restartAt = req.at;
         if (this.launching) this.settingsRev = rev; // Start lead already reloads the saved settings.
       }
+      this.syncLeadView(cx);
       this.checkResize(cx);
       if (rev === this.settingsRev) return;
       this.settingsRev = rev;
@@ -778,6 +791,7 @@ export default class Claudex extends View {
     cx.timer.every(500, (cx) => this.checkRestart(cx));
     cx.timer.every(500, (cx) => {
       this.pollAway(cx);
+      this.deliverMessage(cx);
       this.deliverTickets(cx);
       this.watchProject(cx);
       this.pollInboxes(cx);
@@ -843,6 +857,11 @@ export default class Claudex extends View {
   async close(cx) {
     this.closed = true;
     if (this.directorFocus) releaseControls(this);
+    if (this.composer) {
+      const current = live.get(this.spaceId);
+      if (current?.viewRequest?.composer === this.composer) current.viewRequest = null;
+      this.composer.release();
+    }
     if (this.live && live.get(this.spaceId) === this.live) {
       live.delete(this.spaceId);
       redraw();
@@ -1513,6 +1532,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     this.awayPending = this.returnPending = false;
     this.nextAway = 0;
     this.live.folder = folder;
+    this.leadViewRoot = null;
+    this.live.brief = this.live.message = this.live.viewRequest = null;
     this.openBarMenu = null;
     this.swapArmed = 0;
     this.live.batch = null;
@@ -1891,11 +1912,18 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         let files = state.files;
         if (!files) {
           // Share the Devs poll with the bar when Files is closed. Even --done 0 includes pending closures.
-          const { tickets, root } = JSON.parse(await ticketCommand(["board", "--root", folder, "--done", "0"]));
+          const done = live.get(this.spaceId)?.brief ? "10" : "0";
+          const { tickets, root } = JSON.parse(await ticketCommand(["board", "--root", folder, "--done", done]));
           const open = tickets.filter(t => t.status !== "done" && t.status !== "canceled");
           const worktrees = open.some(t => t.status === "review" && t.dev && t.kind !== "investigation")
             ? await projectWorktrees(folder).catch(() => []) : [];
           files = { tickets: { root, open, items: tickets }, worktrees };
+        }
+        const brief = live.get(this.spaceId)?.brief;
+        if (brief && state === this.reviewState() && files.tickets?.root === brief.root
+            && files.tickets.items && !files.tickets.reading && !files.tickets.error) {
+          brief.tickets = files.tickets.items;
+          brief.boardAt = files.tickets.lastAt || Date.now();
         }
         count = openCount(files.tickets);
         decisions = decisionCount(files.tickets);
@@ -2191,8 +2219,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
-  async sendIdleLead(idle, message, playbook = false) {
-    const ready = () => this.eventLead(playbook) === idle && !this.deliveringTickets && !this.deliveringEvents;
+  async sendIdleLead(idle, message, playbook = false, request = null) {
+    const ready = () => this.eventLead(playbook) === idle && !this.deliveringTickets && !this.deliveringEvents
+      && (!request || (this.live.message === request && this.onScreen() && !this.closed && !this.exiting));
     if (!ready()) return false;
     // The UI can briefly lag behind core. Verify the pinned live terminal once more at the source.
     const terminal = idle.target.terminal;
@@ -2203,6 +2232,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         || (idle.pid != null && term.foreground?.pid !== idle.pid)
         || (term.status?.app && engineIn({ app: term.status.app }) !== idle.engine)
         || this.leadFolder(term) !== this.folder() || !ready()) return false;
+    if (request) request.attempted = true;
     this.deliveringEvents = true;
     this.ticketSent = { at: Date.now(), turn: idle.turn };
     this.eventIdle = null;
@@ -2211,6 +2241,49 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (!sent) this.ticketSent = null;
       return sent;
     } finally { this.deliveringEvents = false; }
+  }
+
+  // Only an explicit submit can create a request. Pin it before waiting, never persist
+  // free text, never retry an ambiguous send, and share the ticket/event turn lock.
+  submitMessage(cx) {
+    const data = live.get(this.spaceId), text = this.composer.value();
+    if (!data?.brief || this.composerFolder !== data.folder || !text.trim() || data.message?.pending) return;
+    const { target, engine } = data.brief, term = terminals().find(t => t.address === target?.terminal);
+    if (!engine || !target || !localTerminal(term) || term.program?.shell || term.created_ms !== target.created
+        || term.labels?.[ROLE] === "dev" || /[\x00-\x1f\x7f]/.test(text)) {
+      data.message = { status: "Not sent · check terminal or input" };
+    } else {
+      data.message = { target, engine, pid: term.foreground?.pid, text, pending: true, status: "Queued" };
+      this.composer.set_value("");
+    }
+    cx.notify();
+  }
+
+  deliverMessage(cx) {
+    const req = this.live?.message;
+    if (!req?.pending || req.sending || this.closed || this.exiting) return;
+    const lead = this.leadOf(this.inTab());
+    const term = terminals().find(t => t.address === lead?.terminal);
+    if (req.target !== this.owned.lead || engineIn(lead) !== req.engine || !localTerminal(term) || term.program?.shell
+        || term.foreground?.pid !== req.pid || term.labels?.[ROLE] === "dev" || this.leadFolder(term) !== this.folder()) {
+      req.pending = false;
+      req.status = "Not sent · lead changed";
+      redraw();
+      return;
+    }
+    if (!this.onScreen() || this.deliveringTickets || this.deliveringEvents) return;
+    const idle = this.eventLead(true);
+    if (!idle) return;
+    req.sending = true;
+    cx.spawn(async () => {
+      const sent = await this.sendIdleLead(idle, req.text, true, req).catch(() => false);
+      req.sending = false;
+      if (!req.attempted) return; // lost idle or the turn lock during hc get
+      req.pending = false;
+      req.status = sent ? "Sent" : "Send unconfirmed · check terminal";
+      if (sent) delete req.text;
+      redraw();
+    });
   }
 
   watchProject(cx) {
@@ -2293,7 +2366,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return Date.now() - this.ticketIdleSince >= 1500 ? addr : null;
     };
     const terminal = idleLead();
-    if (!terminal || this.deliveringTickets || this.deliveringEvents) return;
+    if (!terminal || this.deliveringTickets || this.deliveringEvents || this.live?.message?.sending) return;
     this.deliveringTickets = true;
     cx.spawn(async () => {
       try {
@@ -2986,8 +3059,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       () => { if (this.mine()?.zoomed) run("pane.zoom", { pane: me.pane }); }, null,
       () => run("pane.resize", { pane: me.pane, direction: "up", px: 3000 }), null,
       () => run("pane.resize", { pane: me.pane, direction: "down", px: BAR }), null,
-      () => run("pane.resize", { pane: lead().pane, direction: "up", px: 3000 }), null,
-      () => run("pane.resize", { pane: lead().pane, direction: "down", px: HEADER_INSET + HEAD_H }), null,
+      () => run("pane.resize", { pane: lead().pane, direction: this.live.brief ? "down" : "up", px: 3000 }), null,
+      () => {
+        if (!this.live.brief) run("pane.resize", { pane: lead().pane, direction: "down", px: HEADER_INSET + HEAD_H });
+        this.leadSize = this.live.brief ? "brief" : "terminal";
+      }, null,
       // Files: its only vertical border is its left one (never resize it vertically: its top border is the bar's).
       ...(want ? [() => { const f = files(); if (f) run("pane.resize", { pane: f.pane, direction: "right", px: 3000 }); }, null,
         () => { const f = files(); if (f) run("pane.resize", { pane: f.pane, direction: "left", px: FILES_W }); }, null] : []),
@@ -2996,7 +3072,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       () => {
         localStorage.setItem("claudex.layout", LAYOUT);
         const l = lead(), current = focused()?.pane;
-        if (firstLayout && l && t().some((p) => p.pane === current && p.mod === MOD)) run("pane.focus", { pane: l.pane });
+        if (!this.live.brief && firstLayout && l && t().some((p) => p.pane === current && p.mod === MOD)) run("pane.focus", { pane: l.pane });
       }, null);
     const d = this.building = { at: Date.now(), i: 0, waiting: 0, n: steps.length, shownAt: steps.indexOf("shown") };
     this.publishBuild(d, cx);
@@ -3126,6 +3202,86 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
+  // Resize only the border already shared with the header. Unlike terminal.show
+  // or terminal.park this leaves the verified PTY attached to its original pane.
+  syncLeadView(cx) {
+    const root = this.project || this.folder(), data = this.live, request = data.viewRequest;
+    const key = "claudex.brief." + root;
+    if (request || this.leadViewRoot !== root) {
+      this.leadViewRoot = root;
+      data.viewRequest = null;
+      const selected = request?.folder === this.folder() ? request.brief : localStorage.getItem(key) === "1";
+      if (request) localStorage.setItem(key, selected ? "1" : "0");
+      const changed = selected || data.brief;
+      data.brief = selected ? { root } : null;
+      if (changed) redraw();
+    }
+    const brief = data.brief;
+    if (!brief && !request && (!this.leadSize || this.leadSize === "terminal")) return;
+    const tab = this.inTab(), lead = this.leadOf(tab);
+    if (!lead || !this.headOf(tab, "lead") || tab.some(p => p.zoomed)) return;
+    if (brief) {
+      brief.target = this.owned.lead;
+      brief.engine = engineIn(lead);
+      if (this.leadSize !== "brief") {
+        run("pane.resize", { pane: lead.pane, direction: "down", px: 3000 });
+        this.leadSize = "brief";
+      }
+      if (request?.composer) request.composer.focus();
+      if (!brief.reading && Date.now() >= (brief.next || 0)) this.readBrief(cx, brief);
+    } else if (this.leadSize === "brief") {
+      run("pane.resize", { pane: lead.pane, direction: "up", px: 3000 });
+      this.leadSize = "minimum";
+    } else if (this.leadSize === "minimum") {
+      run("pane.resize", { pane: lead.pane, direction: "down", px: HEADER_INSET + HEAD_H });
+      this.leadSize = "terminal";
+    }
+    if (request && !brief) run("pane.focus", { pane: lead.pane });
+  }
+
+  readBrief(cx, brief) {
+    const target = this.owned.lead, folder = this.folder();
+    brief.reading = true;
+    brief.next = Date.now() + POLL_MS;
+    cx.spawn(async () => {
+      try {
+        let saved;
+        try { saved = JSON.parse(await readTextFile(this.sessionPath())); } catch {}
+        if (this.closed || this.live.brief !== brief || target !== this.owned.lead) return;
+        const agent = engineIn(this.leadOf(this.inTab()));
+        const session = saved && saved.folder === folder && saved.terminal === target.terminal
+          && saved.marker === target.marker && saved.created === target.created && (!agent || agent === saved.engine)
+          && leadEngine(saved.engine) && validText(saved.account?.dir) && validText(saved.session_id)
+          ? { engine: saved.engine, session_id: saved.session_id, account: { dir: saved.account.dir } } : null;
+        const r = await exec("python3", ["-I", modDir() + "/brief.py", brief.root, folder, JSON.stringify(session)], { timeout: 3500 });
+        if (r.code !== 0 || this.live.brief !== brief || target !== this.owned.lead) return;
+        brief.files = JSON.parse(r.stdout);
+        brief.transcriptEngine = session?.engine;
+        brief.synced = Date.now();
+      } catch {} finally {
+        brief.reading = false;
+        if (this.live.brief === brief && !this.closed) redraw();
+      }
+    });
+  }
+
+  selectLead(brief) {
+    const data = live.get(this.spaceId);
+    if (!data || (brief && data.brief)) return;
+    if (!brief) this.composer?.blur();
+    data.viewRequest = { brief, folder: this.folder(), composer: this.composer };
+  }
+
+  leadTabs(t) {
+    const active = Boolean(live.get(this.spaceId)?.brief);
+    const segment = (brief, title) => button(t, this, "lead-" + title.toLowerCase(), title,
+      () => this.selectLead(brief), "ghost").role("tab").aria_selected(active === brief)
+      .px(6).h(20).text_size(12).rounded(6).text_color(active === brief ? t.text : t.muted)
+      .when(active === brief, el => el.bg(t.selected));
+    return h_flex().flex_none().bg(t.backdrop).rounded(8).p(2)
+      .child(segment(true, "Brief")).child(segment(false, "Terminal"));
+  }
+
   // ── Files column: shown unless hidden for this project (localStorage "claudex.files", shared by every tab) ──
   filesWanted() {
     try { return (JSON.parse(localStorage.getItem("claudex.files") || "{}") || {})[this.folder()] !== false; } catch { return true; }
@@ -3246,6 +3402,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (target.id.startsWith("D-")) {
         board.firstDecision = target.id;
         board.setView({ boardView: "decisions", showDecisions: true }, cx);
+        const decision = board.decisions?.find(d => d.id === target.id && d.status === "open");
+        if (target.mode && decision && decision.revision === target.revision) board.startDecision(target.mode, decision, cx);
       } else {
         const ticket = board.items.find(item => item.id === target.id);
         if (ticket) {
@@ -4241,12 +4399,29 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       ? { cwd: this.project } : st?.place;
     if (place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, place).flex_1());
     if (fullEngine(engine)) st = this.sessionLabels(cx, engine, st, roles?.lead.engine === engine ? roles.lead : null);
-    return this.finishBanner(t, root, row, slot, st);
+    const header = this.finishBanner(t, root, row, slot, st);
+    const data = live.get(this.spaceId), brief = data?.brief;
+    if (!brief) return header;
+    const navigate = (id, mode, revision) => {
+      if (data.brief !== brief) return;
+      data.awayTarget = { folder: this.folder(), id, mode, revision };
+      this.openBoard();
+    };
+    const cards = data.review?.cards, teamDevs = this.devs(terminals());
+    const running = cards?.root && TicketsPart.liveDevs(cards.root, teamDevs);
+    const teamStates = teamDevs.map(dev => {
+      const { ticket } = this.devWork(dev, cards, running), status = pub.status?.[dev.address];
+      return { label: devShort(dev, cards), state: paneStatus(stateOf(dev) || status?.state, status, ticket, dev.state) };
+    });
+    return v_flex().size_full().bg(t.panel).text_color(t.text).font_family(t.type.ui)
+      .child(header.flex_none().h(HEAD_H))
+      .child(renderBrief(t, this, brief, teamStates, data.message, navigate, commitDate));
   }
 
   // On one line the identity can shrink, but the limits and controls must stay in view.
   finishBanner(t, root, row, slot, st, width = this.headW ?? Infinity) {
-    if (!st) return root.child(row.child(div().flex_1()).child(this.gear(t, slot)));
+    const controls = line => line.when(slot === "lead", el => el.child(this.leadTabs(t))).child(this.gear(t, slot));
+    if (!st) return root.child(controls(row.child(div().flex_1())));
     const stacked = slot === "dev" || this.stacked !== false;
     const line = stacked ? row : bannerLine().child(row.overflow_hidden());
     const figures = stacked ? bannerLine() : line;
@@ -4285,7 +4460,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .when(codex && Boolean(tk?.total) && budget >= 640, (el) => el.child(div().flex_none().text_color(t.dim)
         .tooltip(`Session tokens: input ${tok(tk.input)} (cached ${tok(tk.cached)}), output ${tok(tk.output)}`).child(`${tok(tk.total)} tok`)))
       .when(engine === "claude" && Boolean(st.skill) && budget >= 640, (el) => el.child(this.skillPill(t, st.skill, st.state === "working")));
-    if (slot !== "dev") line.when(stacked && !st.place?.cwd, el => el.child(div().flex_1())).child(this.gear(t, slot));
+    if (slot !== "dev") controls(line.when(stacked && !st.place?.cwd, el => el.child(div().flex_1())));
     return root.child(line).when(stacked, (el) => el.child(figures));
   }
   gear(t, slot) {

@@ -127,7 +127,11 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
   The **Decisions** menu beside it sets what the lead may decide. Use **I'm away** to plan a work session
   or **New ticket** to open the Board’s ticket form.
 - **Tech lead** keeps the lead’s terminal ready for your first goal. Its header shows the engine, state,
-  account, model, effort, permissions, context and usage.
+  account, model, effort, permissions, context and usage. **Terminal** opens by default.
+  Select **Brief** for recent messages, dev activity, checks, decisions and the handoff, each with its
+  source. Director remembers the view per project and keeps the terminal running.
+  In **Message your lead…**, press Enter or click **↑**. **Queued** waits for an idle lead.
+  Keep the tab open until you see **Sent**. Switch back to **Terminal** for prompts and shortcuts.
 - **Dev team** lists the allowed engines, with the default outlined and missing ones dimmed. Click an
   engine to filter live devs, then click it again to clear the filter. Hover over a badge to see the devs running
   on that agent, its account, model and effort, plan usage per window (5h, day, week) with reset times, and a
