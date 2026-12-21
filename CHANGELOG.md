@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.34] - 2026-12-21
+
+- Read the shared lead handoff at startup and clarify same-version playbook changes (1880798)
+- Give leads their role at launch and flag missing playbook acknowledgements (a1e3788)
+
 ## [0.1.33] - 2026-12-21
 
 - Share lead handoffs, project memory and instructions across engines (7973bba)
