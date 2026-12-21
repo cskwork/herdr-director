@@ -104,8 +104,8 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
   On the right, **Integration** shows the project's current level and highlights **Full auto** when active.
   Open the menu and hover over a level for its meaning. Click to apply it immediately.
   Next come **I'm away**, **Board** with the open ticket count, **To decide** when needed, and **Side panel**.
-  Open **⋯** for **Settings**, **⇄ Swap** (click twice within four seconds to exchange roles and restart the lead)
-  and **Layout** (rebuild the panes).
+  Open **⋯** for **Settings**, **⇄ Swap** (click twice within four seconds to exchange roles and restart the lead),
+  **Layout** (rebuild the panes) and **Exit**.
 - **Lead**, on the left: a header with the engine, account, model, effort, permissions, context and usage,
   above the lead's own terminal. This is where you type.
 - **Devs**, in the middle: a header listing every agent allowed for new devs (the default ringed, missing ones
@@ -308,6 +308,19 @@ same ticket to `todo` as a change, keeping its discussion and dependencies. The 
 and reuses the idle dev if its worktree is clean and the base unchanged. Otherwise a fresh dev starts
 from the report. Turn on **Implement investigations** in [Decisions](#decisions) to let the lead
 act on its recommendation within your request.
+
+### Exit Claudex
+
+Choose **⋯ → Exit** in the bar. Check the lead and devs still running and the worktrees with
+uncommitted or unmerged changes. Choose **Cancel** to keep working or **Exit Claudex** to stop
+this project's agents and CI polling and close the Claudex tab. Other projects stay open.
+A warning lists anything that could not be closed.
+
+Worktrees, branches, tickets, decisions, runs, `learned.md` and settings stay in place.
+Active dev tickets normally move to **review** with a **Dev stopped** comment.
+Pending notifications wait for the next lead so requests are not lost.
+Reopen Claudex in the same space and folder. When a session was saved, click **Start lead**
+to resume it with the same engine and account. A failed resume starts a new conversation.
 
 ### Settings
 

@@ -707,6 +707,23 @@ must contain only Bash or the configured shell, alone (as a core restart relaunc
 five seconds after sending, Claudex removes the unused script and shows a notice. It never retries
 the send automatically.
 
+**⋯ → Exit** confirms in a dialog bound to the local bar, tab, project and verified lead.
+It checks each worktree with read-only Git status and tests whether its HEAD is an ancestor
+of the main checkout's HEAD. All worktrees and branches stay in place.
+
+Confirmation suspends repair, restart, polling and queue delivery. Each local live dev with an
+exact `claudex.project` label goes through `claudex-dev stop` from that root. The verified lead
+gets the same Ctrl+C pair as restart, with up to ten seconds to return to its shell. The mod also
+calls `_lead end` for that terminal. Closing the tab ends its watchers and CI polling. Pending
+notifications and private events remain for the next lead to recheck. If there are unrelated
+panes in the tab, close only Claudex's panes. A failure at one step does not skip later steps.
+
+Only an explicit Exit marks the verified session in `data/claudex/lead-sessions/<space>.json`
+with `reopen: true`. For the same folder the replacement pane waits at a shell for **Start lead**.
+This permits resume across a changed terminal identity, still requiring a matching engine and
+account directory. A normal status sample for the new session replaces the marked record.
+Core restart recovery otherwise requires the pinned terminal, creation time and marker.
+
 A feed switch can restore keyboard focus only within the call that changed it. Later clicks keep focus.
 
 The Files column maps each dev to a worktree: its terminal cwd (`cwd`, else `foreground.cwd`) under the longest

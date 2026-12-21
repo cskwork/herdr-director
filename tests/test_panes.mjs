@@ -90,6 +90,7 @@ function host() {
       type(text) { this.set_value(text); }, set_step() {}, focus() {}, blur() {}, release() { this.released = true; },
     }) },
     Input: { new(input) { h.input = input; return element(); } },
+    notify(n) { (h.notices ??= []).push(n); },
     closeOverlay() { h.closed = true; },
     knownAgents() { return h.agents?.() ?? Promise.reject(Error("offline")); },
     openOverlay(options) { h.overlay = options; },
@@ -128,7 +129,7 @@ function host() {
         if (!term) return { code: 1 };
         return { code: 0, stdout: JSON.stringify({ ...term, status: null, pid: 42, foreground: { pid: 42, argv: ["bash", "-i"] } }) };
       }
-      return h.exec?.(cmd, args) ?? { code: 0, stdout: "{}" };
+      return h.exec?.(cmd, args, opts) ?? { code: 0, stdout: "{}" };
     },
     async readTextFile(path) { reads.push(path); return h.read?.(path) ?? files[path] ?? null; },
     async writeTextFile(path, text, expected) {
@@ -1178,7 +1179,150 @@ test("Board renders the linked checkout's live devs, polls only while visible an
   assert.equal(board.board.form, null);
 });
 
-test("the bar shows Integration and groups Settings, Swap and Layout under More", async () => {
+async function exitDialog(h, view) {
+  view.openBarMenu = "claudex-actions";
+  view.barMenu({}, view.roles());
+  h.clicks["claudex-exit"]({}, h.cx);
+  assert.equal(h.overlay.props.part, "exit");
+  const dialog = h.init({ ...h.overlay.props, overlay: "confirm" });
+  await h.drain();
+  h.labels.length = 0;
+  dialog.renderExit({ ansi3: "yellow" });
+  h.props = space;
+  return dialog;
+}
+
+function exitDev(slug, root = "/project", number = "2") {
+  return { state: "live", status: "working", name: "cx-" + slug, address: "t-" + slug, cwd: "/project/sub",
+    labels: { "claudex.role": "dev", "claudex.task": "test", "claudex.slug": slug, "claudex.project": root,
+      "claudex.number": number, "claudex.instance": slug + "-1" } };
+}
+
+test("Exit lists live work and changed worktrees, stops only this project once, and leaves pending tickets", async () => {
+  const h = host(), { view, term, pane } = await h.main();
+  term.status = { state: "working", app: "claude-code" };
+  h.terms.push(exitDev("one"), exitDev("other", "/elsewhere"), exitDev("legacy", ""),
+    { ...exitDev("remote"), machine: "remote" });
+  h.panes.push({ tab: "board", pane: "board", mod: "claudex", name: "Claudex Board" });
+  h.spaces[0].tabs.push({ id: "board" });
+  const calls = [], queue = "/app/data/claudex/ticket-queue.json";
+  h.files[queue] = '{"events":[{"id":"T-1"}]}';
+  h.git = (args, opts) => {
+    assert.ok(args.includes("--no-optional-locks"));
+    if (args.includes("worktree")) return { code: 0, stdout: ["main", "one", "merged"].map((b, i) =>
+      `worktree /project/${b}\nHEAD ${i}\nbranch refs/heads/${b}\n`).join("\n") };
+    if (args.includes("status")) return { code: 0, stdout: opts.cwd.endsWith("one") ? " M a\n" : "" };
+    assert.deepEqual([...args.slice(-4, -2)], ["merge-base", "--is-ancestor"]);
+    return { code: args.at(-2) === "1" ? 1 : 0 };
+  };
+  await exitDialog(h, view);
+  assert.ok(h.labels.includes("Lead · working"));
+  assert.ok(h.labels.includes("Dev #2 · one · working"));
+  assert.ok(h.labels.includes("one · uncommitted and unmerged"));
+  assert.doesNotMatch(h.labels.join(" "), /other|legacy|remote|merged ·/);
+  assert.equal(h.controls["exit-confirm"].border_color, "yellow");
+  assert.deepEqual(h.labels.slice(-2), ["Cancel", "Exit Claudex"]);
+  h.exec = (cmd, args, opts) => {
+    if (args[1] === "stop") calls.push([args[1], args.at(-1), opts.cwd]);
+    if (args[0].endsWith("claudex-status")) return { code: 0, stdout: JSON.stringify({
+      [term.address]: { engine: "claude", session_id: "prior", account: { dir: "/home/test/.claude" } },
+    }) };
+    if (args[1] === "_lead") calls.push([...args.slice(1, 3), args[4], args[6]]);
+    return { code: 0 };
+  };
+  h.get = () => pane.program === engine ? { code: 0, stdout: JSON.stringify(term) } : undefined;
+  h.hc = args => {
+    calls.push([...args]);
+    h.terms.push(exitDev("late")); // dispatch already in progress when the user clicked Exit
+    pane.program = shell;
+    h.get = null;
+  };
+  view.reviewState().files = { cancelWatch: () => calls.push(["unwatch"]) };
+  h.run = (cmd, args) => calls.push([cmd, args.id]);
+  view.restartPending = { target: view.owned.lead };
+  for (let i = 0; i < 2; i++) h.clicks["exit-confirm"]({}, h.cx);
+  h.tick(150, 1);
+  h.tick(150, 1);
+  await h.drain();
+  assert.deepEqual(calls, [["stop", "one", "/project"], ["keys", "t-lead", "ctrl+c", "ctrl+c"],
+    ["_lead", "end", "/project", "t-lead"], ["stop", "late", "/project"], ["unwatch"], ["tab.close", "tab"]]);
+  assert.equal(view.restartPending, null);
+  assert.equal(h.notices, undefined);
+  assert.equal(h.files[queue], '{"events":[{"id":"T-1"}]}');
+  assert.deepEqual(h.writes.map(([path]) => path), ["/app/data/claudex/lead-sessions/s.json"]);
+  const saved = JSON.parse(h.writes[0][1]);
+  assert.equal(saved.session_id, "prior");
+  assert.equal(saved.reopen, true);
+});
+
+test("Exit confirms once even with a bare shell and no changes, and Cancel leaves everything running", async () => {
+  const h = host(), { view, pane } = await h.main();
+  pane.program = shell;
+  h.git = () => ({ code: 1, stderr: "not a git repository" });
+  await exitDialog(h, view);
+  assert.doesNotMatch(h.labels.join(" "), /Will stop|Worktrees kept/);
+  h.clicks["exit-cancel"]({}, h.cx);
+  assert.ok(h.closed);
+  assert.ok(view.ready);
+  assert.ok(!view.exitPending);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.keys, []);
+});
+
+test("Exit continues past individual failures and lists them after closing only owned panes", async () => {
+  const h = host(), { view, pane } = await h.main();
+  pane.program = shell;
+  h.terms.push(exitDev("bad"), exitDev("good"));
+  h.add("personal", editor);
+  h.panes.push({ tab: "tab", pane: "files", mod: "claudex", name: "Claudex files" });
+  const stops = [];
+  h.exec = (_, args) => {
+    if (args[1] === "stop") stops.push(args.at(-1));
+    return { code: args.at(-1) === "bad" || args[1] === "_lead" ? 1 : 0 };
+  };
+  await exitDialog(h, view);
+  h.clicks["exit-confirm"]({}, h.cx);
+  h.tick(150, 1);
+  await h.drain();
+  assert.deepEqual(stops.sort(), ["bad", "good"]);
+  assert.deepEqual(h.calls.map(([cmd, args]) => [cmd, args.pane]),
+    [["pane.close", "lead"], ["pane.close", "files"], ["pane.close", "bar"]]);
+  assert.match(h.notices[0].body, /bad.*lead registry/);
+  assert.deepEqual(h.keys, []);
+});
+
+test("Exit skips mismatched dev names and never interrupts a replacement lead, then reports failures", async () => {
+  const h = host(), { view, term } = await h.main();
+  h.terms.push({ ...exitDev("bad"), name: "cx-different" });
+  await exitDialog(h, view);
+  const calls = [];
+  h.exec = (_, args) => { calls.push(args[1]); return { code: 0, stdout: "{}" }; };
+  h.get = () => ({ code: 0, stdout: JSON.stringify({ ...term, created_ms: term.created_ms + 1,
+    status: { state: "working", app: "claude-code" } }) });
+  h.clicks["exit-confirm"]({}, h.cx);
+  h.tick(150, 1);
+  await h.drain();
+  assert.ok(!calls.includes("stop"));
+  assert.deepEqual(h.keys, []);
+  assert.ok(!calls.includes("_lead"));
+  assert.deepEqual(h.calls, []);
+  assert.ok(view.ready);
+  assert.match(h.notices[0].body, /bad.*graceful lead shutdown.*Claudex tab/);
+});
+
+test("an Exit confirmation cannot transfer to another project or replacement bar", async () => {
+  for (const change of ["project", "bar"]) {
+    const h = host(), { view, term } = await h.main();
+    await exitDialog(h, view);
+    if (change === "project") term.labels = { "claudex.project": "/new" };
+    else h.panes[0].pane = "another";
+    h.clicks["exit-confirm"]({}, h.cx);
+    assert.ok(!view.exitPending);
+    assert.ok(view.ready);
+  }
+});
+
+test("the bar shows Integration and groups Settings, Swap, Layout and Exit under More", async () => {
   const h = host();
   h.files["/app/mods/claudex/lead/LEAD.md"] = "playbook";
   h.files["/app/data/claudex/install.json"] = JSON.stringify({ version: "1.2.3", commit: "abcdef0", dirty: true });
@@ -1194,7 +1338,7 @@ test("the bar shows Integration and groups Settings, Swap and Layout under More"
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
   assert.equal(h.clicks["claudex-swap"], undefined);
   assert.equal(h.tips["claudex-board"], "Open Claudex Board");
-  assert.equal(h.tips["claudex-more"], "Settings, Swap and Layout");
+  assert.equal(h.tips["claudex-more"], "Settings, Swap, Layout and Exit");
   for (const id of ["integration", "lead-decisions", "board", "files", "more"]) {
     const button = h.controls["claudex-" + id];
     assert.equal(button.flex_none, true);
@@ -1205,9 +1349,10 @@ test("the bar shows Integration and groups Settings, Swap and Layout under More"
   assert.equal(h.controls["claudex-more"].border_color, "gray");
   assert.equal(h.controls["claudex-files"].bg, "filled");
   const open = value => h.controls["claudex-actions"].on_open_change(value, h.cx);
-  const actions = [...bar, "Settings", "⇄ Swap", "Layout"];
+  const actions = [...bar, "Settings", "⇄ Swap", "Layout", "Exit"];
   open(true);
   assert.deepEqual(render(), actions);
+  assert.equal(h.tips["claudex-exit"], "Close the lead, devs and panes of this project. Keeps worktrees, tickets and settings.");
   assert.match(h.tips["claudex-swap"], /Claude leads · Codex devs/);
   h.clicks["claudex-swap"]({}, h.cx);
   open(true);

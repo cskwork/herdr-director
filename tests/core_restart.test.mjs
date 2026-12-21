@@ -418,3 +418,34 @@ test("Start lead accepts a restarted shell but still refuses a bash -c wrapper",
   lead.term.foreground = { pid: lead.term.pid, argv: ["python3"] };
   assert.equal(await view.interactiveLeadShell(target), false);
 });
+
+test("only explicit Exit transfers a session to Start lead in a new tab in the same folder and account", async () => {
+  for (const change of ["none", "codex", "ordinary", "folder", "account", "engine"]) {
+    const h = host(), key = change === "codex" ? "codex" : "claude";
+    h.files[data + "/lead-sessions/s.json"] = JSON.stringify({ ...session, engine: key,
+      account: { dir: change === "account" ? "/old" : "/home/test/." + key },
+      folder: change === "folder" ? "/elsewhere" : space.folder, reopen: change !== "ordinary",
+      terminal: "old-lead", marker: "old-marker", created: 1 });
+    h.files[data + "/state.json"] = JSON.stringify({ projects: { "/project": { lead: {
+      engine: change === "engine" ? "codex" : key,
+    } } } });
+    const view = h.init(space);
+    await h.drain();
+    h.tick(150);
+    h.tick(150);
+    const argv = splits(h)[0][1].argv;
+    if (change === "ordinary" || change === "folder") {
+      assert.match(argv[2], /--append-system-prompt/);
+      continue;
+    }
+    assert.equal(argv[2], 'exec "${SHELL:-bash}" -i');
+    const lead = h.add("lead", shell, argv);
+    lead.term.foreground.argv = ["/bin/bash", "-i"];
+    view.building = null;
+    view.startLead(h.cx);
+    await h.drain();
+    if (change === "none") assert.match(h.files[script], /'--resume' 'last-session'/);
+    else if (change === "codex") assert.match(h.files[script], /'resume' 'last-session'/);
+    else assert.doesNotMatch(h.files[script], /last-session/);
+  }
+});

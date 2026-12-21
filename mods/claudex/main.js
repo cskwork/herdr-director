@@ -36,7 +36,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Switch, Textarea, TextareaState } from "gpui-base";
 import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
-import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay } from "herdr";
+import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, theme, checking, focused, panes, spaces, terminals, run, props, window, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
 import { FilesPart } from "./files.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
 import { READ, parseWorktrees } from "./gitstat.js";
@@ -583,6 +583,10 @@ export default class Claudex extends View {
       const space = this.space();
       if (!space) { this.unavailable = localOnly; return; }
       this.spaceId = space.id;
+      if (this.part === "exit") {
+        this.initExit(cx, P);
+        return;
+      }
       if (this.part === "inbox") {
         this.noteInput = TextareaState.new({ placeholder: "Leave an instruction for this dev…", value: "", rows: 3 });
         this.refreshNotes(cx);
@@ -631,6 +635,10 @@ export default class Claudex extends View {
       }
       if (this.part === "main") {
         this.spaceRoot = this.project;
+        try {
+          const saved = JSON.parse(await readTextFile(this.sessionPath()));
+          if (saved?.reopen === true && saved.folder === this.folder()) this.afterExit = saved;
+        } catch {}
         await this.loadPrompts();
       }
       this.ready = true;
@@ -755,6 +763,13 @@ export default class Claudex extends View {
     });
     // Respond to picks promptly. Only scan the terminals once a second when the feed is settled.
     cx.timer.every(150, (cx) => {
+      // The dialog can close immediately. Only the main copy can own its teardown task.
+      if (this.exitPending) {
+        const req = this.exitPending;
+        this.exitPending = null;
+        cx.spawn(cx => this.exitProject(req, cx));
+        return;
+      }
       if (!this.ready || this.building) return;
       const now = Date.now(), last = this.feedCheck || 0;
       if (now - last < 1000 && (shared("claudex.pick")?.at || 0) < last) return;
@@ -1961,7 +1976,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         };
         const [got, ...profiles] = await Promise.all([addrs.length ? ask(addrs) : {}, ...team.map(profile)]);
         if (got === null) throw new Error("claudex-status failed");
-        if (live.get(this.spaceId) !== this.live || this.folder() !== folder) return;
+        if (this.exiting || live.get(this.spaceId) !== this.live || this.folder() !== folder) return;
         const current = this.leadOf(this.inTab());
         if (current?.terminal !== lead?.terminal) return;
         this.live.batch = { lead: lead?.terminal, status: got, profiles: Object.fromEntries(profiles) };
@@ -2137,7 +2152,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       try {
         const batch = await call("scan", "--devs", JSON.stringify(devs), ...(idle ? ["--claim"] : []));
         if (this.notice === warning) { this.notice = null; cx.notify(); }
-        if (batch.ci_due && !this.pollingCI && this.project === root && this.roles().lead.follow_ci === true) {
+        if (batch.ci_due && this.ready && !this.closed && !this.pollingCI && this.project === root && this.roles().lead.follow_ci === true) {
           this.pollingCI = true;
           cx.spawn(async cx => {
             try {
@@ -2315,7 +2330,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       try {
         if (!await this.loadSettings()) return;
         const prepared = this.leadBase;
-        const resume = recover ? await this.savedLeadSession(target) : null;
+        const resume = this.afterExit?.folder === this.folder()
+          ? await this.matchingSession(this.afterExit, this.roles().lead.engine)
+          : recover ? await this.savedLeadSession(target) : null;
         await this.launchLead(target, prepared === this.leadBase ? resume : null, cx);
       } finally { this.launching = false; cx.notify(); }
     });
@@ -2357,17 +2374,20 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   // One private record per space, independent of Herdr's props-based localStorage key.
   sessionPath() { return `${settingsDir()}/lead-sessions/${encodeURIComponent(this.spaceId)}.json`; }
-  async saveLeadSession({ terminal, marker, created }, st) {
+  async saveLeadSession({ terminal, marker, created }, st, reopen = false) {
     if (!leadEngine(st?.engine) || !validText(st.session_id) || !validText(st.account?.dir)) return;
     const text = JSON.stringify({ folder: this.folder(), terminal, marker, created,
-      engine: st.engine, account: { dir: st.account.dir }, session_id: st.session_id }) + "\n";
+      engine: st.engine, account: { dir: st.account.dir }, session_id: st.session_id, reopen: reopen || undefined }) + "\n";
     if (text === this.lastSessionText) return;
     try {
       const path = this.sessionPath(), old = await readTextFile(path);
       if (old === null) await exec("mkdir", ["-p", "-m", "700", `${settingsDir()}/lead-sessions`]);
       if (old !== text) await writeTextFile(path, text, old);
       this.lastSessionText = text;
-    } catch {} // Keep the header working and retry on the next status poll.
+      this.afterExit = null;
+    } catch (error) {
+      if (reopen) throw error; // Exit reports failures. The header just retries on the next poll.
+    }
   }
   async savedLeadSession(target) {
     try {
@@ -2384,19 +2404,22 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const same = await exec("test", [dir, "-ef", st.account.dir], { timeout: 500 });
     return same.code === 0 ? st.session_id : null;
   }
-  async leadSession(terminal, roles) {
+  async leadStatus(terminal) {
     // The header can still describe a previous process in this same pane. Sample before quitting.
     try {
       const r = await tool("claudex-status", [terminal], 1200);
-      if (r.code !== 0) return null;
-      return await this.matchingSession(JSON.parse(r.stdout)[terminal], roles.lead.engine);
+      return r.code === 0 ? JSON.parse(r.stdout)[terminal] : null;
     } catch { return null; }
+  }
+  async leadSession(terminal, roles) {
+    return this.matchingSession(await this.leadStatus(terminal), roles.lead.engine).catch(() => null);
   }
   currentLead(target) {
     if (!target || target !== this.owned.lead || this.building || !this.onScreen()) return;
     return this.leadOf(this.inTab());
   }
   restartLead(cx, why) {
+    if (this.exiting) return false;
     const target = this.owned.lead, pane = this.currentLead(target);
     if (!pane || (!engineIn(pane) && !this.paneShell(pane))) return false;
     if (this.needsConsent()) {
@@ -2816,7 +2839,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const split = (slot, anchor, direction) => {
       steps.push(() => {
         const pane = anchor(), marker = `claudex-${slot}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        const argv = slot === "lead" ? this.leadArgv() : FEED_ARGV;
+        // An explicit Exit leaves the replacement shell waiting for Start lead.
+        const argv = slot === "feed" ? FEED_ARGV : this.afterExit?.folder === this.folder()
+          ? ["bash", "-c", 'exec "${SHELL:-bash}" -i'] : this.leadArgv();
         // bash -c takes the following argument as $0. It survives in the core's original argv.
         this.owned[slot] = { tab: me.tab, marker };
         localStorage.setItem("claudex.panes", JSON.stringify(this.owned));
@@ -3290,6 +3315,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     }
     if (this.part === "head") return this.renderHead(t, cx);
     if (this.part === "inbox") return this.renderInbox(t);
+    if (this.part === "exit") return this.renderExit(t);
     if (this.part === "away") return this.renderAway(t);
     if (this.part === "board") return this.renderBoard(t);
     if (this.filesFolder && this.filesFolder !== this.panelFolder() && this.sub.tickets?.form) {
@@ -3460,8 +3486,199 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       })));
   }
 
+  // ── Exit: the dialog owns the preview, the pinned main copy owns shutdown ──
+  openExit() {
+    const bar = this.mine();
+    if (!bar || this.exiting) return;
+    this.live.exit = { main: this, tab: bar.tab, pane: bar.pane, root: this.project, folder: this.folder(),
+      target: this.leadOf(this.inTab()) && this.owned.lead };
+    openOverlay({ mod: MOD, kind: "dialog", width: this.viewport?.width < 620 ? 0.9 : 560, height: 0.6,
+      props: { part: "exit", space: this.spaceId, pane: bar.pane } });
+  }
+  initExit(cx, P) {
+    const request = live.get(this.spaceId)?.exit;
+    if (!request || request.pane !== P.pane) return;
+    this.exitRequest = request;
+    cx.spawn(async cx => {
+      try {
+        const trees = await projectWorktrees(request.root);
+        this.exitTrees = await Promise.all(trees.map(async w => {
+          const git = (...args) => exec("env", ["LC_ALL=C", "git", ...READ, ...args], { cwd: w.path, timeout: 5000 });
+          const changes = [];
+          try {
+            const status = await git("status", "--porcelain", "--untracked-files=normal");
+            if (status.code !== 0) throw new Error();
+            if (status.stdout) changes.push("uncommitted");
+            if (w !== trees[0] && w.head !== trees[0].head) {
+              const merged = await git("merge-base", "--is-ancestor", w.head, trees[0].head);
+              if (merged.code === 1) changes.push("unmerged");
+              else if (merged.code !== 0) throw new Error();
+            }
+          } catch { changes.push("could not check changes"); }
+          return changes.length ? `${w.branch || w.path} · ${changes.join(" and ")}` : null;
+        }));
+        this.exitTrees = this.exitTrees.filter(Boolean);
+      } catch { this.exitTrees = ["Could not check worktrees"]; }
+      cx.notify();
+    });
+  }
+  exitDevs(root) {
+    // Display heuristics may use cwd for legacy cards. Shutdown requires an exact project label.
+    return this.devs(terminals()).filter(d => d.labels[PROJECT] === root);
+  }
+  exitCurrent(req) {
+    const bar = this.mine();
+    if (req.changed || !bar || bar.tab !== req.tab || bar.pane !== req.pane || this.live.exit !== req
+        || !req.root || this.project !== req.root || this.folder() !== req.folder) return false;
+    const lead = this.leadOf(this.inTab());
+    if (!lead) return !req.target;
+    const term = terminals().find(t => t.address === lead.terminal);
+    return req.target === this.owned.lead && term?.labels?.[ROLE] !== "dev" && this.leadFolder(term) === req.folder;
+  }
+  renderExit(t) {
+    const req = this.exitRequest, main = req?.main, current = main?.exitCurrent(req);
+    const overlay = props().overlay;
+    const root = v_flex().size_full().min_h(0).bg(t.popover ?? t.background).text_color(t.foreground).text_size(13);
+    const body = v_flex().id("exit-scroll").flex_1().min_h(0).overflow_y_scrollbar();
+    const list = v_flex().flex_none().p(18).gap(8);
+    const heading = label => list.child(div().font_semibold().child(label));
+    const line = label => list.child(div().whitespace_normal().child(label));
+    root.child(h_flex().flex_none().items_center().gap(8).px(18).h(48).border_b_1().border_color(t.border)
+      .child(image("mods/claudex/claudex.svg").size(18))
+      .child(div().font_semibold().text_size(15).child("Exit Claudex?"))
+      .child(div().min_w(0).truncate().text_color(t.dim).tooltip(req?.root || "").child(base(req?.root || ""))));
+    const busy = () => !main.ready || main.launching || main.restarting || main.recovering || main.building;
+    if (!current) line("Project or panes changed. Cancel and open Exit again.");
+    else {
+      const term = terminals().find(t => t.address === req.target?.terminal);
+      const devs = main.exitDevs(req.root);
+      const running = term && !main.paneShell(main.leadOf(main.inTab()));
+      if (running || devs.length) heading("Will stop");
+      if (running) line(`Lead · ${stateOf(term) || "unknown"}`);
+      for (const dev of devs) line(numberedTitle(devNumber(dev, main.live.review?.cards),
+        `${devSlug(dev) || dev.address} · ${stateOf(dev) || "starting"}`));
+      if (!this.exitTrees) line("Checking worktrees…");
+      else if (this.exitTrees.length) {
+        heading("Worktrees kept");
+        for (const label of this.exitTrees) line(label);
+      }
+      if (busy()) line("Waiting for the lead or layout to finish starting…");
+      line("Close this project’s panes? Worktrees, tickets and settings stay.");
+    }
+    const confirm = () => {
+      if (busy() || !main.exitCurrent(req)) return;
+      main.exiting = true;
+      main.ready = false; // suspend repairs, restarts, scans and delivery, including in-flight readiness checks
+      main.restartPending = null;
+      main.exitPending = req;
+      closeOverlay(overlay);
+    };
+    return root.child(body.child(list)).child(h_flex().flex_none().items_center().gap(8).px(18).py(12)
+      .border_t_1().border_color(t.border).child(div().flex_1())
+      .child(this.btn(t, "exit-cancel", "Cancel", "Keep Claudex open", () => closeOverlay(overlay)))
+      .child(this.btn(t, "exit-confirm", "Exit Claudex", "Stop this project and close its panes",
+        current && !busy() && this.exitTrees ? confirm : null, t.ansi3)));
+  }
+  async rememberExit(req, engine) {
+    const { target } = req;
+    let st = engine && await this.leadStatus(target.terminal);
+    if (!st?.session_id || st.engine !== engine || !st.account?.dir) {
+      // The agent may already be back at the shell. Only transfer its own last pinned record.
+      st = JSON.parse(await readTextFile(this.sessionPath()));
+      if (st?.terminal !== target.terminal || st.created !== target.created || st.marker !== target.marker
+          || st.folder !== req.folder || (engine && engine !== st.engine)) return;
+    }
+    if (this.exitCurrent(req)) await this.saveLeadSession(target, st, true);
+  }
+  async quitLead(req, engine, cx) {
+    const { target } = req;
+    const get = async () => {
+      const r = await exec("hc", ["get", target.terminal, "--json"], { timeout: 1000 });
+      if (r.code !== 0) throw new Error();
+      const term = JSON.parse(r.stdout);
+      if (!localTerminal(term) || term.address !== target.terminal || term.created_ms !== target.created
+          || term.labels?.[ROLE] === "dev" || this.leadFolder(term) !== req.folder) {
+        // Core can know about a replacement before panes() does. Do not close its tab or end its registry entry.
+        req.changed = true;
+        throw new Error();
+      }
+      return term;
+    };
+    const term = await get();
+    if (!this.exitCurrent(req) || engineIn(this.leadOf(this.inTab())) !== engine
+        || engineIn({ app: term.status?.app }) !== engine) throw new Error();
+    // Same single interrupt as restart. Never send text or retry against a replacement process.
+    const result = await hc(["keys", target.terminal, "ctrl+c", "ctrl+c"]);
+    if (result.code !== 0) throw new Error();
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      await cx.sleep(100);
+      if (this.verifiedShell(target, await get())) return;
+    }
+    throw new Error();
+  }
+  async exitProject(req, cx) {
+    const failures = [];
+    const attempt = async (label, action) => {
+      try { await action(); } catch { failures.push(label); }
+    };
+    const { root, target } = req;
+    const stopped = new Set();
+    const stopDevs = () => Promise.all(this.exitDevs(root).map(dev => {
+      if (stopped.has(dev.address)) return;
+      stopped.add(dev.address);
+      return attempt(devSlug(dev) || dev.address, async () => {
+        const slug = dev.labels["claudex.slug"];
+        if (!slug || !dev.labels[TASK] || dev.name !== `cx-${slug}`) throw new Error();
+        // stop rechecks role, project and full slug, addresses the verified terminal and updates doing tickets.
+        const r = await exec("python3", [toolPath("claudex-dev"), "stop", "--", slug], { cwd: root, timeout: 15000 });
+        if (r.code !== 0) throw new Error();
+      });
+    }));
+    if (this.exitCurrent(req)) await stopDevs();
+    if (target && this.exitCurrent(req)) {
+      const engine = engineIn(this.leadOf(this.inTab()));
+      await attempt("lead session", () => this.rememberExit(req, engine));
+      if (engine) await attempt("graceful lead shutdown", () => this.quitLead(req, engine, cx));
+      await attempt("lead registry", async () => {
+        if (!this.exitCurrent(req)) throw new Error();
+        const r = await tool("claudex-dev", ["_lead", "end", settingsDir(), root, engine || this.roles().lead.engine,
+          target.terminal, String(target.created)], 5000);
+        if (r.code !== 0) throw new Error();
+      });
+      if (this.exitCurrent(req)) await stopDevs(); // a busy lead may have launched one more while stopping
+    }
+    // No persistent CI daemon. The main copy owns the scan and CI timers. Preserve pending queue entries.
+    if (this.exitCurrent(req)) await attempt("Files watcher", () => this.live.review?.files?.cancelWatch());
+    await attempt("Claudex tab", async () => {
+      if (!this.exitCurrent(req)) throw new Error();
+      const tab = this.inTab(), lead = this.leadOf(tab), feed = this.feedOf(tab);
+      const ours = tab.filter(p => p.pane === req.pane || p === lead || p === feed || isHead(p) || isFiles(p));
+      if (ours.length === tab.length) run("tab.close", { id: req.tab, confirmed: true });
+      else {
+        // Never let tab.close end a terminal the user split in alongside Claudex.
+        for (const p of ours) if (p.pane !== req.pane) {
+          await attempt(p.name || p.pane, () => {
+            if (this.inTab().some(q => q.pane === p.pane && q.terminal === p.terminal))
+              run("pane.close", { pane: p.pane });
+          });
+          await cx.sleep(100);
+        }
+        if (this.mine()?.pane !== req.pane) throw new Error();
+        run("pane.close", { pane: req.pane });
+      }
+    });
+    if (failures.includes("Claudex tab")) {
+      this.exiting = false;
+      this.ready = true;
+      cx.notify();
+    }
+    if (failures.length) notify({ title: "Claudex exit incomplete", level: "warning", timeout: 12000,
+      body: `Could not finish: ${failures.join(", ")}` });
+  }
+
   barMenu(t, roles) {
-    const trigger = this.buttonFrame(t, "claudex-more", "Settings, Swap and Layout", true).text_size(16).child("⋯");
+    const trigger = this.buttonFrame(t, "claudex-more", "Settings, Swap, Layout and Exit", true).text_size(16).child("⋯");
     return this.barPopover(t, "claudex-actions", trigger, (panel, close) => panel
       .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", cx => {
         close(cx);
@@ -3471,10 +3688,16 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(this.btn(t, "claudex-layout", "Layout", "Recreate missing panes and set the sizes again.", cx => {
         close(cx);
         this.ensure(true, cx);
-      })));
+      }))
+      .child(this.btn(t, "claudex-exit", "Exit",
+        "Close the lead, devs and panes of this project. Keeps worktrees, tickets and settings.", cx => {
+          close(cx);
+          this.openExit();
+        }, t.ansi3)));
   }
 
   renderBar(t, cx) {
+    if (this.exiting) return h_flex().size_full().items_center().px(12).text_color(t.ansi3).child("Exiting Claudex…");
     if (this.building ? !this.building.expired : this.barAlone()) return this.renderLoader(t);
     const tab = this.inTab(), lead = this.leadOf(tab);
     // The pane list can still be incomplete while the window is hidden.

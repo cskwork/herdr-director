@@ -40,7 +40,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    unchecked. A checkbox or preset overrides its defaults until changed. Choices stay within your request
    and the lead records each one on the Board or in a `Flagged:` ticket comment.
    Next come **I'm away**, **Board** with its open ticket count, **To decide** when needed and **Side panel**
-   filled while open. The **⋯** menu holds **Settings**, **⇄ Swap** (hover to see the roles) and **Layout**.
+   filled while open. The **⋯** menu holds **Settings**, **⇄ Swap** (hover to see the roles), **Layout** and **Exit**.
    During setup the bar shows a loader with
    `claudex.svg` 40px, "Setting up Claudex…" 15px, a dim 12px phase and a 240×5px progress bar in the theme
    accent. Below 140px high it switches to a row with a 16px icon, "Claudex" 13px, the same phase and a
@@ -240,6 +240,11 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   dev exiting brings the list back. A dev already open in a pane of its own is not clickable.
 - **⋯ → ⇄ Swap** changes to `Click again: swap` (`ansi3`) for 4 s. Closing the menu cancels confirmation.
   A second click exchanges the lead and dev roles (engine, account, model, effort, mode) and restarts the lead.
+- **⋯ → Exit** opens a confirmation even with no agents running. It lists the lead and live devs
+  (number, slug, state) and marks uncommitted and unmerged worktrees under **Worktrees kept**.
+  **Cancel** leaves everything running. **Exit Claudex** (`ansi3`) stops this project's devs and lead,
+  ends polling and closes its panes. A warning toast lists failures. After reopening the same space
+  and folder, **Start lead** tries the saved session with the same engine and account.
 - **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
   1.5 s, resuming its conversation (`claude --resume` / `codex resume`) when the engine and account folder are
   unchanged, else starting a new one. Devs take new settings at their next start.
