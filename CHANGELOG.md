@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.33] - 2026-12-21
+
+- Share lead handoffs, project memory and instructions across engines (7973bba)
+
 ## [0.1.32] - 2026-12-21
 
 - Wrap long decision text and let answer buttons grow to fit (fcc754d)
