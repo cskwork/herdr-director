@@ -1,7 +1,8 @@
 // Director — two AIs at full speed, one in charge. A Herdr mod.
 //
 // One cockpit per space, plus an optional Board tab:
-//   [ bar: Director · version · updates · project · status · Start lead · Integration · Decisions · I'm away · Board · To decide · Side panel · ⋯ (Settings, Swap, Layout) ]
+//   [ Director · project · Overview / Board / Decisions · updates · Side panel · Settings · ⋯ ]
+//   [ branch · Integration · lead decisions · I'm away · status · Start lead · devs · New ticket ]
 //   [ lead header  | Dev Team header               ]
 //   [ LEAD session | dev list or dev header + feed ]
 // · The LEAD (Claude Code or Codex, your choice) is the only one you talk to. It splits the work, briefs devs,
@@ -34,10 +35,11 @@
 // the bar (top), the lead and the feed (their top border = their header) and the lead's right border are resized;
 // missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
 import { View, div, image, svg } from "gpui-kit";
-import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Switch, Textarea, TextareaState } from "gpui-base";
+import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
-import { agentTile, card, chip, countPill, data, emptyState, hover, panelHeader, progressBar, statusPillColor, statusPill } from "./components.js";
+import { agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, hover, iconButton, initControls, navTab, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, statusPill, statusPillColor, toggle } from "./components.js";
+import { radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { FilesPart } from "./files.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
@@ -102,8 +104,8 @@ const ROLE = "claudex.role", TASK = "claudex.task", PROJECT = "claudex.project",
 // The lead and feed terminals also carry their split marker as a core label. Labels, the address and the creation time
 // survive a core restart (the core relaunches a lost terminal as a plain shell); the marker in argv does not.
 const MARKER = "claudex.marker";
-const LAYOUT = "claudex-7";                 // stamp of the applied layout: change it to re-apply on every tab
-const BAR = 46, HEADER_INSET = 10;          // Herdr's pane title extends ~10px below its minimum pane height
+const LAYOUT = "claudex-8";                 // stamp of the applied layout: change it to re-apply on every tab
+const BAR = 110, HEADER_INSET = 10;          // Herdr's pane title extends ~10px below its minimum pane height
 const HEAD_H = 52, CARD_W = 640, CARD_H = 148;
 const FILES_W = 320;                        // px added to the Files column's minimum width
 const FEED_LIFT = 12;                       // px the idle feed's title bar sits above the window's bottom edge
@@ -586,6 +588,20 @@ export default class Claudex extends View {
   init(_props, cx) {
     const P = props() || {};
     this.part = P.part || (!P.space && !P.folder ? "launcher" : "main");
+    if (cx.focus_handle && !checking()) {
+      const tabs = ["overview", "board", "decisions", "preferences"].map(key => "claudex-" + key);
+      const ids = {
+        main: [...tabs, ...["check", "update", "update-restart", "start", "outdated", "reread", "lead-restart",
+          "integration", "lead-decisions", "lead-decisions-all", "lead-decisions-none", "away", "dev-slots",
+          "new-ticket", "files", "more", "settings", "swap", "layout", "exit",
+          ...INTEGRATIONS.map(i => "integration-" + i.value)].map(key => "claudex-" + key)],
+        board: tabs,
+        settings: ["s-settings", "s-changelog", "s-close", "s-cancel", "s-save", "s-apply", "claudex-check", "claudex-update"],
+        away: ["close", "start", "stop", "resume", "new", "1h", "4h", "tomorrow", "custom"].map(key => "away-" + key),
+        exit: ["exit-cancel", "exit-confirm"],
+      };
+      if (ids[this.part]) initControls(this, cx, ids[this.part]);
+    }
     this.config = {};
     this.stateFile = { projects: {} };
     this.pick = null;
@@ -826,6 +842,7 @@ export default class Claudex extends View {
   // Herdr calls close() when this copy goes (reload, pane or overlay closed): bounded cleanup per part.
   async close(cx) {
     this.closed = true;
+    if (this.directorFocus) releaseControls(this);
     if (this.live && live.get(this.spaceId) === this.live) {
       live.delete(this.spaceId);
       redraw();
@@ -1492,6 +1509,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (this.restarting) this.restarting.cancelled = true;
       this.notice = "Restart cancelled. The lead changed projects.";
     }
+    this.live.newTicketFolder = null;
     this.live.away = this.live.awayTarget = this.awayStamp = null;
     this.awayPending = this.returnPending = false;
     this.nextAway = 0;
@@ -2646,16 +2664,18 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
-  awayButton(t) {
+  awayButton(t, compact) {
     const m = this.live?.away, active = awayActive(m), count = m?.tickets.length;
     const label = active ? `Away until ${awayTime(m.until)} · ${count} ticket${count === 1 ? "" : "s"}`
       : m && !m.returned_at ? "Return summary" : "I'm away";
-    return this.btn(t, "claudex-away", label, active ? `${m.id} · Review or stop this mandate`
-      : "Choose tickets and a deadline, or view the last return summary", () => {
+    const color = active ? t.attention : m && !m.returned_at ? t.action : t.secondary;
+    const hint = active ? `${m.id} · Review or stop this mandate` : "Choose tickets and a deadline, or view the last return summary";
+    return this.actionButton(t, "claudex-away", compact ? "" : label, `${label} · ${hint}`, () => {
       this.measureWindow();
       openOverlay({ mod: MOD, kind: "dialog", width: this.viewport?.width * 0.9 > 620 ? 620 : 0.9,
         height: active ? 0.62 : 0.72, props: { part: "away", space: this.spaceId, folder: this.folder() } });
-    }, active ? t.ansi3 : m && !m.returned_at ? t.accent : null);
+    }, "ghost", directorIcon(t, "moon", color)).text_color(color).accessibility_label(label)
+      .when(compact, el => el.w(36).gap(0).px(0)).when(active, el => el.border_color(color));
   }
 
   async awayCall(...args) {
@@ -2760,16 +2780,16 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   returnCard(t, m) {
-    const card = v_flex().flex_none().min_w(0).gap(8).p(12).rounded(8).border_1().border_color(t.border).bg(t.chrome)
+    const summary = card(t).flex_none()
       .child(div().font_semibold().child(`Return summary · ${m.id} · ${m.stopped_at ? "Stopped" : "Expired"} ${commitDate((m.stopped_at || m.until) * 1000)}`));
-    if (!m.summary) card.child(div().text_color(t.dim).child("Waiting for the lead to report verified results."));
+    if (!m.summary) summary.child(div().text_color(t.dim).child("Waiting for the lead to report verified results."));
     else for (const [key, title] of [["verified", "Done and verified"], ["integrated", "Merged / pushed"],
       ["failed", "Failed or unfinished"], ["decisions", "Open decisions"], ["flagged", "Flagged for review"]]) {
       if (!m.summary[key]) continue;
-      card.child(v_flex().gap(2).child(div().text_size(11.5).text_color(t.dim).child(title))
+      summary.child(v_flex().gap(2).child(div().text_size(13).text_color(key === "failed" ? t.danger : key === "decisions" ? t.action : t.secondary).child(title))
         .child(div().child(m.summary[key])));
     }
-    return card.child(this.awayLinks(t, m));
+    return summary.child(this.awayLinks(t, m));
   }
 
   renderAway(t) {
@@ -2778,21 +2798,20 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const hint = text => div().text_color(t.dim).text_size(12).child(text);
     const heading = active ? `Away until ${awayTime(m.until)} · ${m.id}`
       : m && !m.returned_at && !this.newAway ? "Welcome back" : "I'm away";
-    const root = v_flex().size_full().min_h(0).bg(t.popover ?? t.background).text_color(t.foreground).text_size(13)
-      .child(row().px(18).h(48).border_b_1().border_color(t.border)
-        .child(image("mods/claudex/brand/Director.svg").size(18))
-        .child(div().font_semibold().text_size(15).child(heading))
-        .child(hint(base(this.folder()))).child(div().flex_1())
-        .child(this.btn(t, "away-close", "Close", "Close the dialog", () => closeOverlay(props().overlay))));
+    const root = v_flex().size_full().min_h(0).bg(t.panel).text_color(t.text).text_size(14)
+      .child(panelHeader(t, heading, { icon: directorIcon(t, "moon", active ? t.attention : t.action, 24),
+        subtitle: base(this.folder()), actions: [this.actionButton(t, "away-close", "Close", "Close the dialog",
+          () => closeOverlay(props().overlay), "ghost")] }));
     const body = v_flex().id("away-scroll").flex_1().min_h(0).overflow_y_scrollbar();
-    const content = v_flex().flex_none().p(18).gap(14);
-    const footer = row().px(18).py(12).border_t_1().border_color(t.border);
-    const action = (key, label, tip, color) => footer.child(this.btn(t, "away-" + key, label, tip,
-      this.awaySaving || (key === "start" && this.settingsError) ? null : cx => this.changeAway(key, m, cx), color));
-    if (this.awayError) root.child(div().px(18).py(8).text_color(t.ansi1).child(this.awayError));
+    const content = v_flex().flex_none().p(16).gap(16);
+    const footer = row().px(16).py(12).border_t_1().border_color(t.divider);
+    const action = (key, label, tip) => footer.child(this.actionButton(t, "away-" + key, label, tip,
+      this.awaySaving || (key === "start" && this.settingsError) ? null : cx => this.changeAway(key, m, cx),
+      key === "stop" ? "danger" : "primary"));
+    if (this.awayError) root.child(div().px(16).py(8).text_color(t.danger).child(this.awayError));
     if (!this.awayFields) return this.awayError ? root : root.child(hint("Loading tickets…"));
     const { lead, dev } = this.roles(), integration = INTEGRATIONS.find(i => i.value === lead.integration) || INTEGRATIONS[0];
-    const policy = v_flex().gap(5).p(12).rounded(8).bg(t.chrome)
+    const policy = card(t).gap(8)
       .child(div().font_semibold().child(`Integration · ${integration.label}`))
       .child(hint(integration.tip))
       .child(hint(AUTO_NEVER))
@@ -2806,7 +2825,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           .child(`On hold after changes · ${m.changed.join(", ")}`)))
         .when(Boolean(m.note), el => el.child(div().child(m.note)));
       footer.child(hint("Stopping prevents new starts. Current turns can finish.")).child(div().flex_1());
-      action("stop", "Stop", "End this mandate now", t.ansi3);
+      action("stop", "Stop", "End this mandate now");
     } else {
       const summaries = () => {
         for (const record of [...this.mandates].reverse()) content.child(this.returnCard(t, record));
@@ -2814,20 +2833,20 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (m && !m.returned_at && !this.newAway) {
         summaries();
         content.child(hint("New dispatches are on hold. Resume to allow ordinary requests again."));
-        footer.child(this.btn(t, "away-new", "New mandate", "Choose another set of tickets", cx => {
+        footer.child(this.actionButton(t, "away-new", "New mandate", "Choose another set of tickets", cx => {
           this.newAway = true; cx.notify();
         })).child(div().flex_1());
-        action("resume", "Resume normal dispatch", "End the hold without authorizing any new tickets", t.accent);
+        action("resume", "Resume normal dispatch", "End the hold without authorizing any new tickets");
       } else {
         const { limit, custom, note } = this.awayFields;
-        const field = (state, width) => div().h(30).px(8).rounded(5).border_1().border_color(t.input).bg(t.background)
+        const field = (state, width) => div().h(36).px(8).rounded(radius.action).border_1().border_color(t.input).bg(t.background)
           .when(Boolean(width), el => el.w(width)).cursor_text().on_mouse_down("left", (_, cx) => cx.stop_propagation())
           .child(Input.new(state).h_full().w_full().text_size(13).text_color(t.foreground));
         const presets = row();
         for (const [key, label] of [["1h", "1h"], ["4h", "4h"], ["tomorrow", "Tomorrow 09:00"], ["custom", "Custom"]])
-          presets.child(this.btn(t, "away-" + key, label, label, cx => {
+          presets.child(this.actionButton(t, "away-" + key, label, label, cx => {
             this.preset = key; this.awayError = null; cx.notify();
-          }, this.preset === key ? t.accent : null));
+          }).when(this.preset === key, el => el.text_color(t.action).border_color(t.action)));
         const end = awayDeadline(this.preset, custom.value().trim());
         content.child(policy).child(v_flex().gap(8).child(div().font_semibold().child("End time")).child(presets)
           .when(this.preset === "custom", el => el.child(field(custom)))
@@ -2846,7 +2865,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         content.child(list);
         summaries();
         footer.child(hint("Only selected tickets. Keep the Director tab open.")).child(div().flex_1());
-        action("start", "Start", "Authorize this mandate", t.accent);
+        action("start", "Start", "Authorize this mandate");
       }
     }
     return root.child(body.child(content)).child(footer);
@@ -2859,8 +2878,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     let size;
     try { size = globalThis.window?.viewport_size?.(); } catch { return; } // no GPUI window in this callback
     if (!size || !(size.width > 0 && size.height > 0)) return;
-    if (size.width === this.viewport?.width && size.height === this.viewport.height) return;
-    this.viewport = { width: size.width, height: size.height };
+    // A zoom change can leave the window bounds unchanged while the controls double in height.
+    const zoom = settings().zoom || 1;
+    if (size.width === this.viewport?.width && size.height === this.viewport.height && zoom === this.viewport.zoom) return;
+    this.viewport = { width: size.width, height: size.height, zoom };
     this.sizedFor ??= this.viewport;
     this.resizedAt = Date.now();
   }
@@ -2869,7 +2890,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     this.measureWindow();
     const size = this.viewport, base = this.sizedFor;
     if (!size || Date.now() - this.resizedAt < RESIZE_WAIT) return;
-    if (Math.abs(size.width - base.width) < RESIZE_PX && Math.abs(size.height - base.height) < RESIZE_PX) return;
+    if (size.zoom === base.zoom && Math.abs(size.width - base.width) < RESIZE_PX && Math.abs(size.height - base.height) < RESIZE_PX) return;
     this.ensure(false, cx, true);
   }
   ensure(force, cx, resizeOnly = false) {
@@ -3124,12 +3145,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   // ── Board is its own tab. Only the cockpit owns the layout and the lead. ──
-  openBoard(decisions = false) {
+  openBoard(decisions = false, newTicket = false) {
     const space = this.space();
     if (!space || this.closed) return;
     const data = live.get(this.spaceId);
     if (!data) return;
     data.showDecisions = decisions;
+    data.newTicketFolder = newTicket ? this.folder() : null;
     const pane = boardIn(space);
     if (pane) {
       data.openingBoard = null;
@@ -3235,6 +3257,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         }
       }
     }
+    // Consume this once, even when switching to an existing draft. Never queue a second edit behind it.
+    if (data?.newTicketFolder) {
+      const folder = data.newTicketFolder;
+      data.newTicketFolder = null;
+      if (folder === this.boardFolder && folder === this.panelFolder() && !board.form && !board.decisionDraft && !board.saving) {
+        if (board.view.boardView === "decisions") board.setView({ boardView: "board" }, cx);
+        board.startForm(null, cx);
+      }
+    }
     if (data?.showDecisions) {
       data.showDecisions = false;
       this.board.setView({ boardView: "decisions", showDecisions: false }, cx);
@@ -3251,21 +3282,81 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     this.board.limit = awayLimit(this.board.projectLimit, live.get(this.spaceId)?.away);
     this.board.used = devs.length;
     const liveDevs = TicketsPart.liveDevs(this.board.root, devs, engine => this.engineTint(t, engine));
-    return this.board.render(t, FilesPart.prototype.seg.bind(this.board), liveDevs);
-  }
-  boardButton(t) {
-    const state = this.reviewState(), files = state?.files;
-    const count = files ? openCount(files.tickets) : state?.count ?? "…";
-    return this.btn(t, "claudex-board", "Board", "Open Director Board", () => this.openBoard())
-      .gap(5).child(div().flex_none().text_size(10.5).font_family(t.type?.data).px(5).rounded(5).border_1().border_color(t.dim).child(String(count)));
+    const content = this.board.render(t, FilesPart.prototype.seg.bind(this.board), liveDevs);
+    return v_flex().size_full().min_h(0).on_size_change((size, cx) => this.measureBar(size, cx))
+      .child(this.navigation(t)).child(div().flex_1().min_h(0).child(content));
   }
 
-  decisionButton(t) {
-    const state = this.reviewState();
-    const count = state?.files ? decisionCount(state.files.tickets) : state?.decisions;
-    if (!count) return null;
-    return this.btn(t, "claudex-decisions", `To decide · ${count}`, "Open questions and unreviewed lead decisions on the Board",
-      () => this.openBoard(true)).text_color(t.action).border_color(t.action);
+  measureBar({ width }, cx) {
+    this.measureWindow();
+    if (width !== this.barWidth) { this.barWidth = width; cx.notify(); }
+  }
+  barSpace() {
+    return this.barWidth ? this.barWidth / (settings().zoom || 1) : this.viewport?.width || 1440;
+  }
+
+  boardButton(t, compact) {
+    const state = this.reviewState(), tickets = this.board || state?.files?.tickets;
+    const count = tickets ? openCount(tickets) : state?.count ?? "…";
+    const active = Boolean(this.board && this.board.view.boardView !== "decisions");
+    const open = (_event, cx) => {
+      if (!this.board) this.openBoard();
+      else if (!active) this.board.setView({ boardView: "board" }, cx);
+    };
+    return navTab(t, this, "claudex-board", "Board", active, open, count,
+      { icon: directorIcon(t, "board", active ? t.text : t.secondary), compact })
+      .tooltip(count === "!" ? "Cannot read tickets. Open Director Board" : "Open Director Board");
+  }
+  decisionButton(t, compact) {
+    const state = this.reviewState(), tickets = this.board || state?.files?.tickets;
+    const count = tickets ? decisionCount(tickets) : state?.decisions ?? 0;
+    const active = this.board?.view.boardView === "decisions";
+    const open = (_event, cx) => {
+      if (!this.board) this.openBoard(true);
+      else if (!active) this.board.setView({ boardView: "decisions", showDecisions: false }, cx);
+    };
+    return navTab(t, this, "claudex-decisions", "Decisions", active, open, count,
+      { icon: directorIcon(t, "choice", active ? t.text : t.secondary), compact, waiting: Boolean(count) })
+      .tooltip(`To decide · ${count}\nOpen questions and unreviewed lead decisions on the Board`);
+  }
+
+  navigation(t, roles) {
+    const width = this.barSpace(), compact = width < 960, small = width < 720;
+    const folder = this.boardFolder || this.folder(), version = this.versionInfo();
+    const title = h_flex().id("claudex-title").gap(8).items_center().flex_none()
+      .tooltip(version?.tip || "Director")
+      .child(image("mods/claudex/brand/Director.svg").size(small ? 24 : 32).flex_none())
+      .when(!small, el => el.child(div().text_size(24).font_bold().child("Director")))
+      .when(Boolean(version && width >= 1200), el => el.child(data(t, version.short, 11).text_color(t.muted)));
+    const left = h_flex().flex_1().min_w(0).gap(12).items_center().overflow_hidden().child(title)
+      .when(width >= 560, el => el.child(h_flex().id("claudex-project").min_w(0).gap(8).items_center()
+        .border_l_1().border_color(t.stroke).pl(12).tooltip(folder)
+        .child(directorIcon(t, "folder")).child(div().min_w(0).truncate().text_size(16).child(base(folder)))));
+    const space = this.space(), overview = space && this.barIn(space);
+    const tabs = h_flex().role("tab_list").flex_none().items_center()
+      .child(navTab(t, this, "claudex-overview", "Overview", !this.board,
+        overview ? () => run("tab.select", { id: overview.tab }) : null, null,
+        { icon: directorIcon(t, "overview", this.board ? t.secondary : t.text), compact }).tooltip("Overview · Lead terminal"))
+      .child(this.boardButton(t, compact)).child(this.decisionButton(t, compact));
+    const actions = h_flex().flex_1().min_w(0).gap(4).items_center().justify_end();
+    if (!this.board) {
+      actions.child(this.updateButton(t))
+        .child(iconButton(t, this, "claudex-files", directorIcon(t, "panel", this.filesWanted() ? t.action : t.secondary),
+          "Side panel · Show or hide files, tickets and usage", (_event, cx) => this.toggleFiles(cx))
+          .when(this.filesWanted(), el => el.bg(t.selected).border_color(t.action)));
+    }
+    actions.child(iconButton(t, this, "claudex-preferences", directorIcon(t, "settings", t.text, 22),
+      "Settings", () => this.openSettings()));
+    if (!this.board) actions.child(this.barMenu(t, roles));
+    return h_flex().id("claudex-navigation").flex_none().h(52).items_center().px(small ? 8 : 20)
+      .gap(8).bg(t.panel).text_color(t.text).border_b_1().border_color(t.stroke)
+      .child(left).child(tabs).child(actions.when(width < 1100, el => el.flex_none()))
+      .when(width < 560, el => el.overflow_x_scrollbar());
+  }
+
+  // Keep the existing cx-only actions while using Director controls.
+  actionButton(t, id, label, tip, action, variant = "secondary", icon) {
+    return button(t, this, id, label, action && ((_event, cx) => action(cx)), variant, icon).tooltip(tip);
   }
 
   // ── Drawing ──
@@ -3396,20 +3487,23 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   updateButton(t) {
-    if (updates.busy) return div().flex_none().text_size(12).text_color(t.dim).child("Updating…");
+    const compact = this.part !== "settings" && this.barSpace() < 1200;
+    if (updates.busy) return badge(t, "Updating…", t.doing);
     const version = updates.latest;
     if (!version) {
-      if (updates.checking) return this.btn(t, "claudex-check", "Checking…", "Looking for a newer Director release");
+      if (updates.checking) return badge(t, "Checking…", t.doing).tooltip("Looking for a newer Director release");
       const result = updates.result && Date.now() - updates.result.at < CHECK_SHOWN_MS ? updates.result : null;
-      if (result) return div().id("claudex-check").flex_none().text_size(12).text_color(t.dim).tooltip(result.tip)
-        .child(result.ok ? "✓ Up to date" : "Check failed");
-      const compact = this.part !== "settings" && this.viewport?.width < 1200;
-      return this.btn(t, "claudex-check", compact ? "↻" : "Check for updates", "Check for updates", (cx) => checkNow(cx));
+      if (result) return badge(t, result.ok ? "✓ Up to date" : "Check failed", result.ok ? t.working : t.danger)
+        .id("claudex-check").tooltip(result.tip);
+      return this.actionButton(t, "claudex-check", compact ? "↻" : "Check for updates", "Check for updates",
+        cx => checkNow(cx), "ghost").accessibility_label("Check for updates").text_size(compact ? 18 : 13).text_color(t.secondary);
     }
     const tip = (updates.releases || []).filter(r => r.new && r.entries.length)
       .map(r => [`v${r.version}`, ...r.entries.map(entry => `• ${entry}`)].join("\n")).join("\n\n");
-    return this.btn(t, "claudex-update", `Update to v${version}`, tip || "Pull and reinstall Director",
-      (cx) => applyUpdate(cx, this.spaceId, version), t.accent);
+    const label = `Update to v${version}`;
+    return this.actionButton(t, "claudex-update", compact ? "↑" : label,
+      [compact && label, tip || "Pull and reinstall Director"].filter(Boolean).join("\n"),
+      cx => applyUpdate(cx, this.spaceId, version)).accessibility_label(label).border_color(t.action).text_color(t.action);
   }
 
   versionInfo() {
@@ -3431,11 +3525,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const tip = canSwap ? "Swap the lead and dev settings and restart the lead."
       : review ? "Engine review is for devs only. Change the default dev's permissions in Settings → Devs to swap."
       : "Only Claude Code or Codex can lead. Choose one as the default in Settings → Devs to swap.";
-    return this.btn(t, "claudex-swap", armed ? "Click again: swap" : "⇄ Swap", roleText + tip,
-      canSwap ? cx => this.swapRoles(cx) : null, armed ? t.ansi3 : null);
+    return this.actionButton(t, "claudex-swap", armed ? "Click again: swap" : "⇄ Swap", roleText + tip,
+      canSwap ? cx => this.swapRoles(cx) : null, "ghost")
+      .when(armed, el => el.border_color(t.attention).text_color(t.attention));
   }
 
-  barPopover(t, id, trigger, content) {
+  barPopover(t, id, makeTrigger, content) {
     const setOpen = (open, cx) => {
       if (!open && this.openBarMenu !== id) return;
       this.openBarMenu = open ? id : null;
@@ -3443,10 +3538,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       cx.notify();
     };
     const open = this.openBarMenu === id;
-    const menu = Popover.new(id).anchor("top_right").trigger(trigger).open(open).on_open_change(setOpen);
+    const trigger = makeTrigger((_event, cx) => setOpen(!open, cx)).when(open, el => el.bg(t.selected));
+    const menu = Popover.new(id).anchor(id === "claudex-actions" ? "top_right" : "top_left")
+      .trigger(trigger).open(open).on_open_change(setOpen);
     if (!open) return menu;
-    const panel = v_flex().w(156).gap(4).p(5).rounded(8).shadow_md().bg(t.popover ?? t.background)
-      .border_1().border_color(t.border);
+    const panel = v_flex().w(208).gap(4).p(8).rounded(radius.panel).shadow_md().bg(t.panel)
+      .font_family(t.type.ui).text_size(14).text_color(t.text).border_1().border_color(t.stroke);
     return menu.content(content(panel, cx => setOpen(false, cx)));
   }
 
@@ -3470,25 +3567,31 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
-  integrationMenu(t, roles) {
+  integrationMenu(t, roles, compact) {
     const current = INTEGRATIONS.find(i => i.value === roles?.lead.integration);
-    if (!current) return this.btn(t, "claudex-integration", "Integration", this.settingsError || "Loading settings…");
-    const trigger = this.buttonFrame(t, "claudex-integration", current.tip, true, current.value === "auto" ? t.ansi3 : null)
-      .child(`Integration · ${current.label} ▾`);
+    const auto = current?.value === "auto", icon = directorIcon(t, "shield", auto ? t.attention : t.working);
+    if (!current) return this.actionButton(t, "claudex-integration", compact ? "" : "Integration",
+      this.settingsError || "Loading settings…", null, "ghost", icon);
+    const label = `Integration · ${current.label} ▾`;
+    const trigger = toggle => popoverTrigger(t, this, "claudex-integration",
+      compact ? label + "\n" + current.tip : current.tip, toggle, icon, compact ? null : label)
+      .when(auto, el => el.text_color(t.attention).border_color(t.attention));
     const folder = this.folder();
     return this.barPopover(t, "claudex-integrations", trigger, (panel, close) => {
+      panel.child(sectionLabel(t, "Integration").p(8));
       for (const { value, label, tip } of INTEGRATIONS) {
         const selected = current.value === value;
-        panel.child(this.btn(t, `claudex-integration-${value}`, selected ? `✓ ${label}` : label, tip, cx => {
+        panel.child(this.actionButton(t, `claudex-integration-${value}`, selected ? `✓ ${label}` : label, tip, cx => {
           close(cx);
           if (!selected) this.saveBarEdit(cx, folder, roles, { integration: value });
-        }, selected ? t.accent : null));
+        }, "ghost").justify_start().when(selected, el => el.bg(t.tile).text_color(t.action))
+          .when(value === "auto", el => el.text_color(t.attention)));
       }
       return panel;
     });
   }
 
-  decisionsMenu(t, roles) {
+  decisionsMenu(t, roles, compact) {
     const id = "claudex-lead-decisions";
     const width = Math.max(0, Math.min(288, (this.viewport?.width || 800) - 24));
     // Herdr takes plain strings for tooltips. Estimate a line in the padded panel,
@@ -3496,36 +3599,40 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const columns = Math.max(1, Math.floor((width - 22) / 7));
     const line = new RegExp(`.{1,${columns}}(?:\\s|$)|.{${columns}}`, "gmu");
     const tip = text => (text.match(line) || []).map(s => s.trimEnd()).join("\n");
-    if (!roles) return this.btn(t, id, "Decisions", tip(this.settingsError || "Loading settings…"));
+    const icon = directorIcon(t, "layers");
+    if (!roles) return this.actionButton(t, id, compact ? "" : "Decisions", tip(this.settingsError || "Loading settings…"), null, "ghost", icon);
     const checked = LEAD_DECISIONS.filter(d => decisionEnabled(roles.lead, d.key));
     const total = LEAD_DECISIONS.length;
     const summary = !checked.length ? "None" : checked.length === total ? "All" : `${checked.length}/${total}`;
     const summaryTip = checked.map(d => tip(`${d.label} (${d.key})`)).join("\n") || tip("No decisions delegated to the lead.");
-    const trigger = this.buttonFrame(t, id, summaryTip, true, checked.some(d => d.sensitive) ? t.ansi3 : null)
-      .child(`Decisions · ${summary} ▾`);
+    const label = `Decisions · ${summary} ▾`;
+    const trigger = toggle => popoverTrigger(t, this, id, compact ? tip(label) + "\n" + summaryTip : summaryTip,
+      toggle, icon, compact ? null : label)
+      .when(checked.some(d => d.sensitive), el => el.text_color(t.attention).border_color(t.attention));
     const folder = this.folder();
     return this.barPopover(t, id + "-menu", trigger, panel => {
       const save = (cx, decisions) => this.saveBarEdit(cx, folder, roles, { decisions });
       const preset = enabled => cx => save(cx, Object.fromEntries(LEAD_DECISIONS.map(d => [d.key, enabled])));
       const presetButton = (key, label, help, enabled) =>
-        this.btn(t, id + key, div().min_w(0).whitespace_normal().child(label), tip(help), preset(enabled), enabled ? t.ansi3 : null)
-          .min_w(0).max_w("100%").h_auto().min_h(24);
-      panel.w(width).min_w(0).p(10).gap(4).text_size(12).text_color(t.foreground)
+        this.actionButton(t, id + key, div().min_w(0).whitespace_normal().child(label), tip(help), preset(enabled))
+          .min_w(0).max_w("100%").h_auto().min_h(32).text_size(13)
+          .when(enabled, el => el.text_color(t.attention).border_color(t.attention));
+      panel.w(width).min_w(0).p(12).gap(8).text_size(13)
         .child(h_flex().gap(6).flex_none().min_w(0).flex_wrap()
           .child(presetButton("-all", "Everything — 100% autonomous", "Enable all decisions, including sensitive actions.", true))
           .child(presetButton("-none", "None", "Turn off all decisions.", false)));
       const list = v_flex().id(id + "-list").min_w(0).gap(2)
-        .max_h(Math.max(120, (this.viewport?.height || 800) - 190)).overflow_y_scrollbar();
+        .max_h(Math.max(120, (this.viewport?.height || 800) - 280)).overflow_y_scrollbar();
       for (const sensitive of [false, true]) {
         list.child(div().flex_none().min_w(0).whitespace_normal().pt(6).pb(2)
-          .font_semibold().text_color(sensitive ? t.ansi3 : t.foreground)
+          .font_semibold().text_color(sensitive ? t.attention : t.text)
           .child(sensitive ? "Sensitive" : "The lead decides alone"));
         for (const d of LEAD_DECISIONS) {
           if (Boolean(d.sensitive) !== sensitive) continue;
           const row = id + "-" + d.key;
           list.child(div().id(row + "-row").flex_none().min_w(0).whitespace_normal()
-            .py(2).px(4).rounded(4).hover(s => s.bg(t.hover)).tooltip(tip(d.tip))
-            .child(this.devCheckbox(t, row, d.label, checked.includes(d), (value, cx) => save(cx, { [d.key]: value }))));
+            .py(4).px(4).rounded(radius.action).hover(s => s.bg(t.hover)).tooltip(tip(d.tip))
+            .child(toggle(t, row, d.label, checked.includes(d), (value, cx) => save(cx, { [d.key]: value }))));
         }
       }
       return panel.child(list).child(div().flex_none().min_w(0).whitespace_normal().pt(4).text_size(11).text_color(t.dim)
@@ -3533,21 +3640,23 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
-  playbookMenu(t) {
+  playbookMenu(t, compact) {
     const state = this.outdated;
     const version = v => v ? "v" + v : "unknown";
     const last = state.notified_at ? new Date(state.notified_at).toLocaleString() : "never";
     const reason = state.current ? "No acknowledgement for the installed playbook"
       : changedPlaybookCopy(state) || `Lead ${version(state.version)} → installed ${version(state.current_version)}`;
-    const trigger = this.buttonFrame(t, "claudex-outdated", `${reason}\nLast notified: ${last}`, true, t.ansi3)
-      .child(state.current ? "Lead hasn't read the playbook" : "Lead outdated");
+    const label = state.current ? "Lead hasn't read the playbook" : "Lead outdated";
+    const tip = `${reason}\nLast notified: ${last}`;
+    const trigger = toggle => popoverTrigger(t, this, "claudex-outdated", compact ? label + "\n" + tip : tip,
+      toggle, directorIcon(t, "choice", t.attention), compact ? null : label).text_color(t.attention).border_color(t.attention);
     return this.barPopover(t, "claudex-playbook", trigger, (panel, close) => panel
-      .child(this.btn(t, "claudex-reread", "Tell it to re-read", "Remind the lead when idle.", cx => {
+      .child(this.actionButton(t, "claudex-reread", "Tell it to re-read", "Remind the lead when idle.", cx => {
         close(cx);
         this.remindLead = state;
         this.nextLeadSync = 0;
       }))
-      .child(this.btn(t, "claudex-lead-restart", "Restart lead", "Restart when the lead is idle.", cx => {
+      .child(this.actionButton(t, "claudex-lead-restart", "Restart lead", "Restart when the lead is idle.", cx => {
         close(cx);
         if (this.currentLead(state.target)) this.restartLead(cx, "Director updated");
       })));
@@ -3605,22 +3714,20 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   renderExit(t) {
     const req = this.exitRequest, main = req?.main, current = main?.exitCurrent(req);
     const overlay = props().overlay;
-    const root = v_flex().size_full().min_h(0).bg(t.popover ?? t.background).text_color(t.foreground).text_size(13);
+    const root = v_flex().size_full().min_h(0).bg(t.panel).text_color(t.text).text_size(14);
     const body = v_flex().id("exit-scroll").flex_1().min_h(0).overflow_y_scrollbar();
-    const list = v_flex().flex_none().p(18).gap(8);
-    const heading = label => list.child(div().font_semibold().child(label));
+    const list = v_flex().flex_none().p(16).gap(8);
+    const heading = (label, color = t.secondary) => list.child(div().font_semibold().text_color(color).child(label));
     const line = label => list.child(div().whitespace_normal().child(label));
-    root.child(h_flex().flex_none().items_center().gap(8).px(18).h(48).border_b_1().border_color(t.border)
-      .child(image("mods/claudex/brand/Director.svg").size(18))
-      .child(div().font_semibold().text_size(15).child("Exit Director?"))
-      .child(div().min_w(0).truncate().text_color(t.dim).tooltip(req?.root || "").child(base(req?.root || ""))));
+    root.child(panelHeader(t, "Exit Director?", { icon: image("mods/claudex/brand/Director.svg").size(28),
+      subtitle: req?.root || "" }));
     const busy = () => !main.ready || main.launching || main.restarting || main.recovering || main.building;
     if (!current) line("Project or panes changed. Cancel and open Exit again.");
     else {
       const term = terminals().find(t => t.address === req.target?.terminal);
       const devs = main.exitDevs(req.root);
       const running = term && !main.paneShell(main.leadOf(main.inTab()));
-      if (running || devs.length) heading("Will stop");
+      if (running || devs.length) heading("Will stop", t.danger);
       if (running) line(`Lead · ${stateOf(term) || "unknown"}`);
       for (const dev of devs) line(numberedTitle(devNumber(dev, main.live.review?.cards),
         `${devSlug(dev) || dev.address} · ${stateOf(dev) || "starting"}`));
@@ -3640,11 +3747,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       main.exitPending = req;
       closeOverlay(overlay);
     };
-    return root.child(body.child(list)).child(h_flex().flex_none().items_center().gap(8).px(18).py(12)
+    return root.child(body.child(list)).child(h_flex().flex_none().items_center().gap(8).px(16).py(12)
       .border_t_1().border_color(t.border).child(div().flex_1())
-      .child(this.btn(t, "exit-cancel", "Cancel", "Keep Director open", () => closeOverlay(overlay)))
-      .child(this.btn(t, "exit-confirm", "Exit Director", "Stop this project and close its panes",
-        current && !busy() && this.exitTrees ? confirm : null, t.ansi3)));
+      .child(this.actionButton(t, "exit-cancel", "Cancel", "Keep Director open", () => closeOverlay(overlay)))
+      .child(this.actionButton(t, "exit-confirm", "Exit Director", "Stop this project and close its panes",
+        current && !busy() && this.exitTrees ? confirm : null, "danger")));
   }
   async rememberExit(req, engine) {
     const { target } = req;
@@ -3745,22 +3852,23 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
 
   barMenu(t, roles) {
-    const trigger = this.buttonFrame(t, "claudex-more", "Settings, Swap, Layout and Exit", true).text_size(16).child("⋯");
+    const trigger = toggle => popoverTrigger(t, this, "claudex-more", "Settings, Swap, Layout and Exit",
+      toggle, div().text_size(20).child("⋯"));
     return this.barPopover(t, "claudex-actions", trigger, (panel, close) => panel
-      .child(this.btn(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", cx => {
+      .child(this.actionButton(t, "claudex-settings", "Settings", "Engines, models, effort, mode and changelog.", cx => {
         close(cx);
         this.openSettings();
-      }))
+      }, "ghost"))
       .child(this.swapButton(t, roles))
-      .child(this.btn(t, "claudex-layout", "Layout", "Recreate missing panes and set the sizes again.", cx => {
+      .child(this.actionButton(t, "claudex-layout", "Layout", "Recreate missing panes and set the sizes again.", cx => {
         close(cx);
         this.ensure(true, cx);
-      }))
-      .child(this.btn(t, "claudex-exit", "Exit",
+      }, "ghost"))
+      .child(this.actionButton(t, "claudex-exit", "Exit",
         "Close the lead, devs and panes of this project. Keeps worktrees, tickets and settings.", cx => {
           close(cx);
           this.openExit();
-        }, t.ansi3)));
+        }, "danger")));
   }
 
   renderBar(t, cx) {
@@ -3771,56 +3879,56 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!this.building && !this.builtAt && !lead && !this.legacyIssue && window()?.visible === false)
       return this.renderLoader(t);
     // No bottom border: Herdr's pane divider is already the line under the bar (two lines 2 px apart otherwise).
-    const root = h_flex().id("claudex-bar").size_full().px(12).gap(8).items_center().bg(t.background).text_color(t.foreground)
-      .on_size_change(() => this.measureWindow());
+    const root = v_flex().id("claudex-bar").size_full().bg(t.backdrop).text_color(t.text)
+      .on_size_change((size, cx) => this.measureBar(size, cx));
     const roles = this.ready && !this.settingsError ? this.roles() : null;
-    const title = h_flex().id("claudex-title").gap(7).items_center().flex_none()
-      .child(image("mods/claudex/brand/Director.svg").size(16).flex_none())
-      .child(div().text_size(13.5).font_semibold().child("Director"));
-    const version = this.versionInfo();
-    if (version) title.tooltip(version.tip).child(div().text_size(11.5).text_color(t.dim).child(version.short));
+    root.child(this.navigation(t, roles));
     const issue = this.settingsError || this.toolError || (this.statusMissing && `Cannot run claudex-status. Check python3 and ${toolPath("claudex-status")}`);
     const guarded = this.needsConsent() && lead?.program?.shell;
     const updateNotice = updates.space === this.spaceId && updates.notice;
     const folder = this.folder(), notice = updateNotice || issue || (guarded ? outsideGit : this.notice);
-    const noticeColor = updateNotice ? (updates.failed ? t.ansi1 : t.ansi2) : issue ? t.ansi1 : t.ansi3;
+    const noticeColor = updateNotice ? (updates.failed ? t.danger : t.working) : issue ? t.danger : t.attention;
     const limit = awayLimit(roles?.dev.max_concurrent, this.live?.away);
-    const decisions = this.decisionButton(t);
+    const used = this.devs(terminals()).length;
+    const connected = `${used} dev${used === 1 ? "" : "s"} connected`;
+    const capacity = limit ? `${slotLabel(used, limit)} · ${freeSlots(used, limit)}` : connected;
     const label = notice === unverified ? "Panes not verified · ⋯ → Layout" : notice;
-    return root
-      .child(title)
-      .child(this.updateButton(t))
-      .when(Boolean(this.outdated && this.outdated.target === this.owned.lead && engineIn(lead)),
-        el => el.child(this.playbookMenu(t)))
-      .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).tooltip(folder).child(base(folder)))
-      .when(Boolean(limit), el => {
-        const used = this.devs(terminals()).length;
-        return el.child(this.btn(t, "claudex-dev-slots", slotLabel(used, limit),
-          `${freeSlots(used, limit)} · Change Max concurrent devs in Settings`, () => this.openSettings()));
-      })
-      // Give the notice only the space left after the project and controls.
-      .child(h_flex().flex_1().min_w(0).items_center().justify_end()
+    const width = this.barSpace(), narrow = width < 720;
+    const outdated = this.outdated && this.outdated.target === this.owned.lead && engineIn(lead);
+    const compact = width < 960 || (width < 1280 && Boolean(notice || lead?.program?.shell));
+    const place = this.live?.batch?.status?.[lead?.terminal]?.place;
+    const branch = place?.repo && place.repo === this.project && place.branch;
+    const controls = h_flex().id("claudex-toolbar").flex_1().min_h(0).items_center().gap(narrow ? 4 : 8)
+      .px(narrow ? 8 : 20).overflow_x_scrollbar();
+    if (branch) controls.child(h_flex().id("claudex-branch").min_w(0).max_w(width >= 1280 ? 180 : 108)
+      .gap(8).pr(12).items_center().border_r_1().border_color(t.stroke).tooltip(branch)
+      .child(directorIcon(t, "git")).when(!narrow, el => el.child(data(t, branch).min_w(0).truncate().text_color(t.secondary))));
+    controls.child(this.integrationMenu(t, roles, narrow || (compact && Boolean(notice || lead?.program?.shell))))
+      .child(this.decisionsMenu(t, roles, compact))
+      .child(this.awayButton(t, compact))
+      .when(Boolean(outdated), el => el.child(this.playbookMenu(t, width < 1280)))
+      .child(h_flex().flex_1().min_w(notice ? 48 : 0).items_center().justify_end()
         .when(Boolean(notice), el => el.child(div().id("claudex-notice").min_w(0).max_w(540).truncate()
-          .text_size(11.5).text_color(noticeColor).tooltip(notice).cursor_pointer().on_click((_e, cx) => {
+          .text_size(13).text_color(noticeColor).tooltip(notice).cursor_pointer().on_click((_e, cx) => {
             if (updateNotice) { updates.notice = null; redraw(); }
             else { this.notice = null; cx.notify(); }
           }).child(label))))
-      .when(Boolean(updateNotice && !updates.failed && !issue && engineIn(lead)), (el) =>
-        el.child(this.btn(t, "claudex-update-restart", "Restart lead", "Restart when the lead is idle", (cx) => {
+      .when(Boolean(updateNotice && !updates.failed && !issue && engineIn(lead)), el =>
+        el.child(this.actionButton(t, "claudex-update-restart", "Restart lead", "Restart when the lead is idle", cx => {
           if (this.restartLead(cx, "Director updated")) { updates.notice = null; redraw(); }
         })))
-      .when(Boolean(this.building), (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Setting up…")))
-      .when(Boolean(lead?.program?.shell), (el) => el.child(this.btn(t, "claudex-start", guarded ? "Start anyway" : "Start lead",
+      .when(Boolean(this.building), el => el.child(badge(t, "Setting up…", t.doing)))
+      .when(Boolean(lead?.program?.shell), el => el.child(this.actionButton(t, "claudex-start", guarded ? "Start anyway" : "Start lead",
         guarded ? `Start the lead in ${folder}` : roles ? this.leadSummary(roles.lead, cx) : "Reload settings and try again",
-        (cx) => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); }, guarded ? t.ansi3 : null)))
-      .child(this.integrationMenu(t, roles))
-      .child(this.decisionsMenu(t, roles))
-      .child(this.awayButton(t))
-      .child(this.boardButton(t))
-      .when(Boolean(decisions), el => el.child(decisions))
-      .child(this.btn(t, "claudex-files", "Side panel", "Show or hide the side panel (files, tickets, usage)", cx => this.toggleFiles(cx))
-        .when(this.filesWanted(), el => el.bg(t.selected).border_color(t.accent)))
-      .child(this.barMenu(t, roles));
+        cx => { if (guarded) this.notice = null; this.startLead(cx, guarded ? folder : null); })
+        .when(guarded, btn => btn.text_color(t.attention).border_color(t.attention))))
+      .child(this.actionButton(t, "claudex-dev-slots", narrow ? String(used) : limit ? slotLabel(used, limit) : connected,
+        `${capacity} · Change Max concurrent devs in Settings`, () => this.openSettings(), "ghost",
+        div().size(8).rounded_full().bg(used ? t.working : t.muted)).text_color(t.secondary))
+      .child(this.actionButton(t, "claudex-new-ticket", narrow ? "" : "New ticket", "New ticket on the Board",
+        () => this.openBoard(false, true), "primary", directorIcon(t, "plus", t.ink))
+        .accessibility_label("New ticket").when(narrow, btn => btn.w(36).px(0).gap(0)));
+    return root.child(controls);
   }
 
   // Keep the filters usable even when the lead header is manually collapsed.
@@ -4216,7 +4324,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const choose = (a, cx) => { if (!disabled && !blocked(a)) { R.account = a.value; toggle(false, cx); } };
     const restricted = blocked(current);
     const trigger = h_flex().id(`${id}-trigger`).track_focus(menu.trigger).tab_stop(!disabled)
-      .w_full().min_w(0).h(24).px(8).gap(6).items_center().rounded(6).border_1()
+      .w_full().min_w(0).h(32).px(8).gap(8).items_center().rounded(radius.action).border_1()
       .border_color(open || menu.trigger.is_focused() ? t.accent : t.border)
       .when(disabled, el => el.opacity(0.55))
       .when(!disabled, el => el.cursor_pointer().hover((s) => s.bg(t.hover))
@@ -4227,7 +4335,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const popup = Popup.new(`${id}-popup`, trigger).w_full().min_w(0).anchor("bottom_left");
     if (open) {
       const list = v_flex().id(`${id}-list`).role("list_box").track_focus(menu.list)
-        .w(Math.min(340, (this.sw || 372) - 32)).max_h(228).p(4).rounded(8).shadow_md()
+        .w(Math.min(340, (this.sw || 372) - 32)).max_h(228).p(8).rounded(radius.panel).shadow_md()
         .bg(t.popover ?? t.background).border_1().border_color(t.border)
         .track_scroll(menu.scroll).overflow_y_scrollbar().on_scroll_wheel((_e, cx) => cx.stop_propagation())
         .on_mouse_down_out((_e, cx) => toggle(false, cx))
@@ -4264,8 +4372,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return Checkbox.new(id).accessibility_label(label).checked(checked).disabled(disabled)
       .on_change((value, cx) => { if (!disabled) change(value, cx); cx.notify(); })
       .child(h_flex().gap(8).items_center().when(!disabled, el => el.cursor_pointer())
-        .child(h_flex().flex_none().size(16).rounded(4).border_1().border_color(checked ? t.accent : t.dim)
-          .items_center().justify_center().when(checked, (el) => el.bg(t.accent).text_color(t.background).child("✓")))
+        .child(h_flex().flex_none().size(16).rounded(4).border_1().border_color(checked ? t.action : t.muted)
+          .items_center().justify_center().when(checked, (el) => el.bg(t.primary).text_color(t.ink).child("✓")))
         .when(!compact, el => el.child(div().min_w(0).child(label))));
   }
 
@@ -4291,23 +4399,16 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const check = this.devCheckbox(t, "s-dev-multi-ack", ackLabel, acknowledged, (checked) => {
       dev.multi_account = checked ? { enabled: false, ack_at: new Date().toISOString() } : { enabled: false };
     });
-    const allow = Switch.new("s-dev-multi-allow").accessibility_label(allowLabel).checked(enabled).disabled(!acknowledged)
-      .on_change((checked, cx) => {
-        if (!dev.multi_account?.ack_at) return;
-        dev.multi_account.enabled = checked;
-        cx.notify();
-      })
-      .child(h_flex().gap(8).items_center().when(acknowledged, (el) => el.cursor_pointer())
-        .child(h_flex().flex_none().w(30).h(16).p(2).rounded_full().bg(enabled ? t.accent : t.dim)
-          .when(enabled, (el) => el.justify_end()).child(div().size(12).rounded_full().bg(t.background)))
-        .child(div().min_w(0).child(allowLabel)));
+    const allow = toggle(t, "s-dev-multi-allow", allowLabel, enabled, checked => {
+      if (dev.multi_account?.ack_at) dev.multi_account.enabled = checked;
+    }, !acknowledged);
     return section
-      .child(v_flex().gap(6).p(10).rounded(6).border_1().border_color(t.ansi1)
+      .child(card(t).gap(8).p(12).border_color(t.danger)
         .when(/^#[0-9a-f]{6}$/i.test(t.ansi1), (el) => el.bg(t.ansi1 + "14"))
         .child(div().text_size(12).child(warning)))
       .child(check)
       .child(div().id("s-dev-multi-row")
-        .when(!acknowledged, (el) => el.opacity(0.5).tooltip("Tick 'I have read and understood' first"))
+        .when(!acknowledged, (el) => el.tooltip("Tick 'I have read and understood' first"))
         .child(allow));
   }
 
@@ -4342,7 +4443,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   agentList(t, dev, stacked) {
     const height = this.sh || 600;
     const missing = this.engines.filter(row => !row.installed).length;
-    const list = v_flex().id("s-dev-list").gap(2).p(4).rounded(6).border_1().border_color(t.border)
+    const list = v_flex().id("s-dev-list").gap(4).p(4).rounded(radius.card).bg(t.panel).border_1().border_color(t.stroke)
       .max_h(stacked ? Math.max(112, height * 0.3) : Math.max(160, height - 220))
       .overflow_y_scrollbar().on_scroll_wheel((_e, cx) => cx.stop_propagation())
       .when(!stacked, el => el.w(216).flex_none());
@@ -4354,17 +4455,17 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         if (!this.showMissing) break;
       }
       const { key, name, installed } = row, selected = key === this.selectedAgent;
-      list.child(h_flex().flex_none().items_center().gap(6).px(6).rounded(5)
+      list.child(h_flex().flex_none().items_center().gap(8).px(8).rounded(radius.action)
         .when(selected, el => el.bg(t.selected)).when(!installed, el => el.opacity(0.6).text_color(t.dim))
         .child(this.allowAgent(t, dev, row, true))
-        .child(h_flex().id(`s-dev-agent-${key}`).min_w(0).flex_1().gap(6).items_center().min_h(28)
+        .child(h_flex().id(`s-dev-agent-${key}`).min_w(0).flex_1().gap(6).items_center().min_h(36)
           .cursor_pointer().hover(s => s.bg(t.hover)).tooltip(`${name} (${key})`)
           .on_click((_e, cx) => { this.openAccount = null; this.selectedAgent = key; cx.notify(); })
           .child(this.agentIcon(t, row, 16))
           .child(v_flex().flex_1().min_w(0).py(3).gap(2)
             .child(div().truncate().when(selected, el => el.font_semibold().text_color(t.accent)).child(name))
             .when(!fullEngine(key), el => el.child(this.supportPill(t, key))))
-          .when(dev.engine === key, el => el.child(this.pill(t, "Default", t.accent)))));
+          .when(dev.engine === key, el => el.child(badge(t, "Default", t.action)))));
     }
     return list;
   }
@@ -4383,8 +4484,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(div().text_size(11.5).text_color(t.dim).child(installed ? "installed" : "not installed")))
       .child(h_flex().gap(12).items_center().flex_wrap()
         .child(this.allowAgent(t, dev, row, false))
-        .child(dev.engine === key ? this.pill(t, "Default", t.accent, "The default is always allowed.")
-          : this.btn(t, `s-dev-default-${key}`, "Use by default",
+        .child(dev.engine === key ? badge(t, "Default", t.action).tooltip("The default is always allowed.")
+          : this.actionButton(t, `s-dev-default-${key}`, "Use by default",
             installed ? `Allow ${name} and use it by default` : "Not installed", makeDefault)));
     if (key === "agy") return fullSettings(detail, "dev", agent, key);
     if (fullEngine(key)) return fullSettings(detail, "dev", agent, key).child(this.multiAccountSettings(t, dev));
@@ -4392,8 +4493,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return detail
       .child(modeLine("dev", agent, key, "Mode"))
       .child(div().text_size(11.5).text_color(t.dim).child(hint))
-      .child(line("Command", [div().id("s-dev-command").w_full().min_w(0).h(26).px(7).flex().items_center()
-        .rounded(5).border_1().border_color(t.input).bg(t.background).cursor_text()
+      .child(line("Command", [div().id("s-dev-command").w_full().min_w(0).h(32).px(8).flex().items_center()
+        .rounded(radius.action).border_1().border_color(t.input).bg(t.background).cursor_text()
         .tooltip("Leave empty to use the configured or catalog command.")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(Input.new(this.commandInputs.get(key)).h_full().w_full().text_size(12.5).text_color(t.foreground))]));
@@ -4413,9 +4514,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const heading = h_flex().gap(8).items_center()
         .child(div().font_semibold().child(`v${release.version}`))
         .child(div().text_color(t.dim).child(release.date));
-      if (release.installed) heading.child(this.pill(t, "installed", t.accent));
-      if (release.new) heading.child(this.pill(t, "new", t.ansi2));
-      const block = v_flex().gap(2).child(heading);
+      if (release.installed) heading.child(badge(t, "installed", t.action));
+      if (release.new) heading.child(badge(t, "new", t.working));
+      const block = card(t).gap(8).child(heading);
       for (const entry of release.entries) block.child(div().child(`• ${entry}`));
       list.child(block);
     }
@@ -4430,47 +4531,46 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   renderSettings(t, cx) {
     const P = props() || {}, version = this.versionInfo();
-    const root = v_flex().id("claudex-settings").size_full().min_h(0).overflow_hidden().bg(t.popover ?? t.background).text_color(t.foreground).text_size(12.5)
+    const root = v_flex().id("claudex-settings").size_full().min_h(0).overflow_hidden().bg(t.panel).text_color(t.text).text_size(14)
       .on_size_change((s, cx) => {
         if (Math.abs((this.sw || 0) - s.width) > 4 || Math.abs((this.sh || 0) - s.height) > 4) {
           this.sw = s.width; this.sh = s.height; cx.notify();
         }
       });
-    root.child(h_flex().id("s-head").flex_none().h(46).px(16).gap(8).items_center().border_b_1().border_color(t.border)
-      .child(image("mods/claudex/brand/Director.svg").size(18).flex_none())
-      .child(h_flex().role("tab_list").flex_none().gap(8)
-        .child(this.btn(t, "s-settings", "Settings", "Lead and dev settings", (cx) => {
+    root.child(h_flex().id("s-head").flex_none().h(56).px(16).gap(8).items_center().border_b_1().border_color(t.divider)
+      .child(image("mods/claudex/brand/Director.svg").size(28).flex_none())
+      .child(h_flex().role("tab_list").flex_none().gap(4)
+        .child(navTab(t, this, "s-settings", "Settings", !this.showChangelog, (_e, cx) => {
           this.showChangelog = false;
           cx.notify();
-        }, !this.showChangelog ? t.accent : null).role("tab").aria_selected(!this.showChangelog))
-        .child(this.btn(t, "s-changelog", "Changelog", "Director releases and updates", (cx) => {
+        }).tooltip("Lead and dev settings"))
+        .child(navTab(t, this, "s-changelog", "Changelog", Boolean(this.showChangelog), (_e, cx) => {
           this.showChangelog = true;
           if (!updates.loading && !updates.releases?.length) cx.spawn(loadChangelog, { owner: null });
           cx.notify();
-        }, this.showChangelog ? t.accent : null).role("tab").aria_selected(Boolean(this.showChangelog))))
-      .when(Boolean(version), el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim)
-        .tooltip(version.tip).child(version.label)))
-      .child(div().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(`· ${base(this.folder())}`))
-      .child(div().flex_1())
-      .child(h_flex().id("s-close").flex_none().px(7).h(24).items_center().rounded(6).cursor_pointer().text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Close without saving")
-        .on_click(() => closeOverlay(P.overlay)).child("✕")));
+        }).tooltip("Director releases and updates")))
+      .when(Boolean(version), el => el.child(data(t, version.label, 12).min_w(0).truncate().text_color(t.muted).tooltip(version.tip)))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.secondary).tooltip(this.folder()).child(`· ${base(this.folder())}`))
+      .child(iconButton(t, this, "s-close", directorIcon(t, "close"), "Close without saving", () => closeOverlay(P.overlay))));
     if (this.showChangelog) return this.renderChangelog(t, root);
     if (!this.ready) return root.child(div().p(16).text_color(t.dim).child("Loading…"));
     if (this.settingsError) return root.child(div().p(16).text_color(t.ansi1).child(this.settingsError));
     const D = this.draft, { dev, lead } = D, wide = this.sw >= 1040, stacked = (this.sw || 0) < 680;
-    const choice = (id, label, on, click, tip) => h_flex().id(id).px(6).h(24).flex_none().max_w_full().items_center().rounded(6).cursor_pointer()
-      .border_1().border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.dim).hover((s) => s.bg(t.hover))
-      .when(Boolean(tip), (el) => el.tooltip(tip))
-      .on_click((_e, cx) => { click(); cx.notify(); }).child(div().min_w(0).truncate().child(label));
+    const choice = (id, label, on, click, tip, caution = false) => h_flex().id(id).role("button").aria_selected(on).flex_none().max_w_full().items_center()
+      .cursor_pointer().rounded(radius.action).hover(s => s.bg(t.hover)).tooltip(tip || label)
+      .on_click((_e, cx) => { click(); cx.notify(); })
+      .child(chip(t, label, on).max_w_full().truncate().text_size(13).py(6)
+        .bg(on ? t.action + "14" : t.panel).hover(s => s.bg(t.hover))
+        .when(caution,
+          el => el.text_color(t.attention)));
     const line = (label, items) => h_flex().gap(8).items_start()
-      .child(h_flex().w(78).h(24).flex_none().items_center().text_color(t.dim).child(label))
+      .child(h_flex().w(84).h(32).flex_none().items_center().text_color(t.secondary).child(label))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(items));
-    const note = text => div().text_size(11.5).text_color(t.dim).child(text);
+    const note = text => div().text_size(13).text_color(t.muted).whitespace_normal().child(text);
     const modeLine = (role, R, engine, label) => {
       const items = this.modeChoices(engine).map(m =>
         choice(`s-${role}-o-${m.value}`, m.value === "yolo" ? "Auto-approve" : "Ask first", R.mode === m.value,
-          () => { R.mode = m.value; }, `${m.label} · ${m.tip}`));
+          () => { R.mode = m.value; }, `${m.label} · ${m.tip}`, m.value === "yolo"));
       if (role !== "dev") return line(label, items);
       if (leadEngine(engine) && row.installed && row.auto_flags?.length) {
         const review = engineReview(engine);
@@ -4510,31 +4610,33 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .when(Boolean(defaults.auth), (el) => el.child(line("Sign-in", [h_flex().h(24).items_center()
           .child(div().min_w(0).truncate().child(defaults.auth))])));
     };
-    const panel = title => v_flex().gap(8).p(12).min_w(0).rounded(8).border_1().border_color(t.border)
-      .child(div().font_semibold().child(title));
-    const leadPanel = fullSettings(panel("Lead (you talk to it)").when(wide, el => el.w(426).flex_none())
+    const panel = title => card(t).gap(8)
+      .child(div().text_size(19).font_semibold().child(title));
+    const leadPanel = fullSettings(panel("Tech lead").when(wide, el => el.w(426).flex_none())
       .child(line("Engine", LEAD_ENGINES.map(e => choice(`s-lead-e-${e}`, this.engineName(e),
         lead.engine === e, () => this.chooseEngine(lead, e))))), "lead", lead, lead.engine)
-      .child(line("Integration", INTEGRATIONS.map(({ value, label, tip }) =>
-        choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip)
-          .when(value === "push" || value === "auto", el => el.text_color(t.ansi3).opacity(lead.integration === value ? 1 : 0.75)))))
+      .child(sectionLabel(t, "Integration").pt(8).border_t_1().border_color(t.stroke))
+      .child(note("Command permissions and merge approval are independent."))
+      .child(h_flex().flex_wrap().gap(4).children(INTEGRATIONS.map(({ value, label, tip }) =>
+        choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip, value === "push" || value === "auto"))))
       .child(note(INTEGRATIONS.find(i => i.value === lead.integration).tip))
       .child(note(AUTO_NEVER).text_color(t.foreground))
       .when(lead.integration === "auto", el => el.child(note(AUTO_FLAGGED).text_color(t.foreground)))
-      .child(this.devCheckbox(t, "s-lead-watch", "Wake on events", lead.watch !== false,
+      .child(sectionLabel(t, "Automation").pt(8).border_t_1().border_color(t.stroke))
+      .child(toggle(t, "s-lead-watch", "Wake on events", lead.watch !== false,
         value => { lead.watch = value; }))
       .child(note("When idle, the lead checks dev updates and ready tickets even if this tab is hidden. Each wake uses your plan."))
-      .child(this.devCheckbox(t, "s-lead-ci", "Follow GitHub CI", lead.follow_ci === true,
+      .child(toggle(t, "s-lead-ci", "Follow GitHub CI", lead.follow_ci === true,
         value => { lead.follow_ci = value; }, lead.watch === false))
       .child(note(lead.watch === false ? "Enable Wake on events to follow GitHub CI."
         : "Use signed-in gh to check pushed commits every 2 min for up to 24 h. Failures wake the lead."));
     const row = this.engines.find(e => e.key === this.selectedAgent);
-    const devPanel = panel("Devs (driven by the lead)").when(wide, el => el.flex_1())
+    const devPanel = panel("Dev team").when(wide, el => el.flex_1())
       .child(note("Devs use these settings at their next start."))
       .child(h_flex().items_center().gap(8).flex_wrap()
         .child(div().child("Max concurrent devs"))
-        .child(div().id("s-dev-max-concurrent").w(86).h(26).px(7).flex().items_center()
-          .rounded(5).border_1().border_color(t.input).bg(t.background).cursor_text()
+        .child(div().id("s-dev-max-concurrent").w(88).h(32).px(8).flex().items_center()
+          .rounded(radius.action).border_1().border_color(t.input).bg(t.panel).cursor_text()
           .tooltip("Each live dev uses one slot until it exits. Lowering the limit keeps current devs running.")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Input.new(this.devLimitInput).h_full().w_full().text_size(12.5).text_color(t.foreground)))
@@ -4564,8 +4666,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .child(h_flex().id("s-foot").flex_none().px(16).py(10).gap(8).items_center().flex_wrap().border_t_1().border_color(t.border)
         .child(div().id("s-error").flex_1().min_w(210)
           .child(this.error ? div().text_color(t.ansi1).child(this.error) : note(restartNote)))
-        .child(this.btn(t, "s-cancel", "Cancel", "Close without saving", () => closeOverlay(P.overlay)))
-        .child(this.btn(t, "s-save", "Save", "Save; the lead keeps running as it is", save(false)))
-        .child(this.btn(t, "s-apply", "Save and restart lead", "Save, then restart the lead with these settings", save(true), t.ansi3)));
+        .child(this.actionButton(t, "s-cancel", "Cancel", "Close without saving", () => closeOverlay(P.overlay)))
+        .child(this.actionButton(t, "s-save", "Save", "Save and keep the lead running", save(false), "primary"))
+        .child(this.actionButton(t, "s-apply", "Save and restart lead", "Save, then restart the lead with these settings", save(true))
+          .text_color(t.attention).border_color(t.attention)));
   }
 }

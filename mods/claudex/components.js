@@ -1,9 +1,11 @@
 // GPUI builders. The owning view holds hover and keyboard focus. See RECIPE.md.
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Switch } from "gpui-base";
 import { agentIdentity, motionMs, radius, type } from "./director.js";
 
 const row = () => h_flex().items_center().gap(8).min_w(0);
+export const directorIcon = (t, name, color = t.secondary, size = 18) =>
+  svg("mods/claudex/brand/" + name + ".svg").flex_none().size(size).text_color(color);
 const label = (t, text, size = type.control) => div().font_family(t.type.ui).text_size(size).child(String(text));
 export const data = (t, text, size = type.code) => label(t, text, size).font_family(t.type.data);
 export const sectionLabel = (t, text) => data(t, [...text.toUpperCase()].join("\u2009"), 11).font_semibold().text_color(t.muted);
@@ -39,7 +41,7 @@ export function hover(t, el, view, id, color = t.hover, rounding = radius.action
   });
 }
 
-function control(t, view, id, click, variant) {
+function control(t, view, id, click, variant, trigger = false) {
   const primary = variant === "primary", danger = variant === "danger";
   const el = row().id(id).flex_none().h(36).rounded(radius.action).border_1().justify_center()
     .border_color(primary ? t.primary : danger ? t.danger : variant === "ghost" ? "#00000000" : t.stroke)
@@ -50,12 +52,19 @@ function control(t, view, id, click, variant) {
   const handle = view?.directorFocus?.get(id);
   if (handle) el.track_focus(handle);
   hover(t, el, view, id, primary ? t.primaryHover : t.hover);
-  return focusRing(t, el, primary ? t.ink : t.action).role("button").cursor_pointer().on_click(click)
+  // Popover owns pointer presses and dismissal. Only add keyboard activation to its trigger.
+  return focusRing(t, el, primary ? t.ink : t.action).role("button").cursor_pointer()
+    .when(!trigger, el => el.on_click(click))
     .on_key_down((e, cx) => {
       if (e.keystroke !== "enter" && e.keystroke !== "space") return;
       cx.stop_propagation();
       if (!e.is_held) click(e, cx);
     });
+}
+
+export function popoverTrigger(t, view, id, tip, toggle, icon, text) {
+  return control(t, view, id, toggle, "ghost", true).tooltip(tip).accessibility_label(tip)
+    .when(icon, el => el.child(icon)).when(text, el => el.px(8).child(text)).when(!text, el => el.w(36));
 }
 
 export function button(t, view, id, text, click, variant = "secondary", icon) {
@@ -64,10 +73,12 @@ export function button(t, view, id, text, click, variant = "secondary", icon) {
 export function iconButton(t, view, id, icon, tip, click) {
   return control(t, view, id, click, "ghost").w(36).tooltip(tip).child(icon);
 }
-export function navTab(t, view, id, text, active, click, count) {
-  return button(t, view, id, text, click, "ghost").h(44).role("tab").aria_selected(active)
+export function navTab(t, view, id, text, active, click, count, { icon, compact, waiting } = {}) {
+  return control(t, view, id, click, "ghost").px(compact ? 8 : 12).h(44).role("tab").aria_selected(active)
+    .accessibility_label(text).when(icon, el => el.child(icon)).when(!compact, el => el.child(text))
     .text_color(active ? t.text : t.secondary)
-    .when(count != null, el => el.child(countPill(t, count)))
+    .when(count != null, el => el.child(countPill(t, count)
+      .when(waiting, pill => pill.bg(t.action + "22").text_color(t.action))))
     .when(active, el => el.relative().child(div().absolute().bottom(0).left(8).right(8).h(3).rounded(1).bg(t.action)));
 }
 
@@ -76,6 +87,19 @@ export const badge = (t, text, color = t.secondary) => label(t, text, 12).flex_n
 export const chip = (t, text, selected = false) => badge(t, text, selected ? t.action : t.secondary)
   .rounded(radius.action).border_1().border_color(selected ? t.action : t.stroke);
 export const countPill = (t, count) => data(t, count, 12).flex_none().px(8).py(4).rounded_full().bg(t.selected).text_color(t.text);
+
+export function toggle(t, id, text, checked, change, disabled = false) {
+  return Switch.new(id).accessibility_label(text).checked(checked).disabled(disabled)
+    .on_change((value, cx) => {
+      if (disabled) return;
+      change(value, cx);
+      cx.notify();
+    })
+    .child(row().when(disabled, el => el.opacity(0.6)).when(!disabled, el => el.cursor_pointer())
+      .child(h_flex().flex_none().w(32).h(18).p(2).rounded_full().bg(checked ? t.primary : t.muted)
+        .when(checked, el => el.justify_end()).child(div().size(14).rounded_full().bg(checked ? t.ink : t.panel)))
+      .child(div().min_w(0).whitespace_normal().child(text)));
+}
 
 export function activitySignal(t, state) {
   const active = state === "working";

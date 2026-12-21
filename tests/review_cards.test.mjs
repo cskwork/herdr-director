@@ -69,7 +69,7 @@ function host() {
     readTextFile: async path => h.files?.[path] ?? null,
     Textarea: { new: element },
     ...terms, openEditor: (path, ctx) => { h.editor = { path, ctx }; },
-    View: class {}, svg: element, div: element, h_flex: element, v_flex: element,
+    View: class {}, image: element, svg: element, div: element, h_flex: element, v_flex: element,
     props: () => h.dialogProps || ({ space: "s", folder: "/repo/sub", part: "head", slot: "feed" }),
     spaces: () => [{ id: "s", active: true, tabs: [{ id: "tab", active: true }] }],
     panes: () => [{ mod: "claudex", tab: "tab", pane: "bar" }], terminals: () => h.terms,
@@ -165,7 +165,7 @@ test("dev numbers lead live, opened and review cards without changing counts or 
 test("the Board pill shares the Devs and Files polls and counts only open tickets", async () => {
   const h = host();
   const count = () => {
-    h.main.boardButton({});
+    h.main.boardButton(palette("dark"));
     return h.labels.at(-1);
   };
   h.tickets = ["todo", "backlog", "done", "canceled"].map((status, i) =>
@@ -346,18 +346,19 @@ test("the bar counts open decisions even on closed tickets and jumps to To decid
   const h = host();
   h.tickets = [{ ...ticket, status: "done", decisions: [{ status: "open" }, { status: "deferred" }] }];
   await h.tick(2000);
-  h.main.decisionButton({});
-  assert.equal(h.labels.at(-1), "To decide · 1");
+  h.main.decisionButton(palette("dark"));
+  assert.deepEqual(h.labels.slice(-2), ["Decisions", "1"]);
   h.main.openBoard = decisions => { h.decisions = decisions; };
   h.click("claudex-decisions");
   assert.equal(h.decisions, true);
   h.tickets[0].decisions[0].status = "answered";
   await h.tick(2000);
-  assert.equal(h.main.decisionButton({}), null);
+  h.main.decisionButton(palette("dark"));
+  assert.deepEqual(h.labels.slice(-2), ["Decisions", "0"]);
   h.tickets[0].decisions[1].status = "open";
   await h.openFiles();
-  h.main.decisionButton({});
-  assert.equal(h.labels.at(-1), "To decide · 1");
+  h.main.decisionButton(palette("dark"));
+  assert.deepEqual(h.labels.slice(-2), ["Decisions", "1"]);
 });
 
 test("report actions survive live devs, absent branches and hidden Files without showing a diff", async () => {
@@ -491,11 +492,12 @@ test("the bar keeps unreviewed lead choices separate from open questions", async
   const choice = { status: "decided_by_lead" };
   h.tickets = [{ ...ticket, status: "done", decisions: [choice, { status: "reverted" }] }];
   await h.tick(2000);
-  h.main.decisionButton({});
-  assert.equal(h.labels.at(-1), "To decide · 0 · 1 by lead");
+  h.main.decisionButton(palette("dark"));
+  assert.deepEqual(h.labels.slice(-2), ["Decisions", "0 · 1 by lead"]);
   choice.acknowledged_at = "2026-12-20T13:00:00Z";
   await h.tick(2000);
-  assert.equal(h.main.decisionButton({}), null);
+  h.main.decisionButton(palette("dark"));
+  assert.deepEqual(h.labels.slice(-2), ["Decisions", "0"]);
 });
 
 test("Board, List and Files share the verified live number and task and reject a reused instance", async () => {
@@ -512,7 +514,7 @@ test("Board, List and Files share the verified live number and task and reject a
     h.labels.length = h.tips.length = 0;
     for (const boardView of ["board", "list"]) {
       board.view.boardView = boardView;
-      h.main.renderBoard({});
+      h.main.renderBoard(palette("dark"));
     }
     files.render();
   };

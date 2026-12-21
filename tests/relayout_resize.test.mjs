@@ -21,7 +21,7 @@ function host({ files = true, detail = false } = {}) {
   if (detail) terms.push({ address: "d", state: "live", cwd: "/p",
     labels: { "claudex.role": "dev", "claudex.task": "Task" } });
   const storage = {
-    "claudex.layout": "claudex-7", "claudex.files": JSON.stringify({ "/p": files }),
+    "claudex.layout": "claudex-8", "claudex.files": JSON.stringify({ "/p": files }),
     "claudex.panes": JSON.stringify({ lead: { marker: "l", tab: tab.id }, feed: { marker: "f", tab: tab.id } }),
   };
   let now = 10000, onSize;
@@ -46,7 +46,7 @@ function host({ files = true, detail = false } = {}) {
     spaces: () => [{ id: "s", active: true, tabs: [tab] }], focused: () => ({ pane: "lead" }),
     window: () => win, globalThis: { window: { viewport_size: () => viewport } },
     panes: () => panes, terminals: () => terms, Date: { now: () => now },
-    ...directorHost(element), div: element, h_flex: element, v_flex: element, image: element, Popover: { new: element },
+    ...directorHost(element), settings: () => ({ zoom: win.zoom }), div: element, h_flex: element, v_flex: element, image: element, Popover: { new: element },
     shared() {}, setShared() {}, localStorage: { getItem: (k) => storage[k], setItem(k, v) { storage[k] = v; } },
     openOverlay(spec) { calls.push(spec); },
     run(cmd, args) { calls.push([cmd, args.pane, args.direction, args.px]); },
@@ -98,12 +98,24 @@ test("a move between screens debounces, sizes existing panes and balances the co
   h.sample();
   await h.finish();
   assert.deepEqual(h.calls, [
-    ["bar", "up", 3000], ["bar", "down", 46], ["lead", "up", 3000], ["lead", "down", 62],
+    ["bar", "up", 3000], ["bar", "down", 110], ["lead", "up", 3000], ["lead", "down", 62],
     ["files", "right", 3000], ["files", "left", 320], ["feed", "down", 3000], ["feed", "up", 12],
     ["lead", "right", 40],
   ].map((args) => ["pane.resize", ...args]));
   h.bar(1211, 90);
   h.sample(2000);
+  assert.ok(!h.view.building);
+});
+
+test("zoom alone resizes the two-row bar without rebuilding the terminal panes", async () => {
+  const h = host();
+  h.win.zoom = 0.56;
+  h.sample();
+  h.sample(600);
+  await h.finish();
+  assert.ok(h.calls.every(([cmd]) => cmd === "pane.resize"));
+  assert.deepEqual(h.calls[1], ["pane.resize", "bar", "down", 110]);
+  h.sample(1000);
   assert.ok(!h.view.building);
 });
 

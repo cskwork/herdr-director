@@ -91,6 +91,11 @@ return card(t).child(heading).child(data(t, ticket.id)).child(statusPill(t, "rev
   alternative (default), ghost action or danger action. Omit the handler to disable.
   `iconButton(t, view, id, icon, tip, click)` needs a descriptive tooltip.
   `navTab(t, view, id, label, active, click, count)` underlines the active destination.
+  Its optional final argument accepts `{ icon, compact, waiting }` for icon-only tabs and highlighted counts.
+  Use `directorIcon(t, name, color, size)` for the local masks in `brand/`.
+- Use `popoverTrigger(t, view, id, tip, toggle, icon, text)` inside a controlled Popover.
+  The host handles pointer presses and dismissal. The trigger handles Enter and Space.
+  Use `toggle(t, id, label, checked, change, disabled)` for native switches with a visible label.
 - Use `chip(t, text, selected)` for choices, `badge(t, text, color)` for metadata,
   `countPill(t, n)` for counts, `data(t, value, size)` for metrics, and `sectionLabel(t, text)`
   for short headings. Attach interaction to the parent of a passive chip.
@@ -131,9 +136,12 @@ Run `node --test tests/director.test.mjs` to check contrast, symbols, typography
 
 The tab has four regions; every pane is a copy of the `claudex` mod except the two terminals.
 
-1. **Bar** (full width, top, Herdr's minimum height + 46px). The Director logo and dim installed version share a
-   tooltip with the version, commit, date and install mode. An asterisk marks local changes at installation.
-   Beside the version, a quiet **Check for updates** (**↻** in a window under 1200px) runs a fresh check
+1. **Bar** (full width, top, Herdr's minimum height + 110px). The first row shows the Director mark,
+   installed version and project. The mark's tooltip includes the version, commit, date and install mode.
+   An asterisk marks local changes at installation. **Overview** selects the terminal tab, **Board** opens
+   the project Board and **Decisions** shows **To decide**. Both tabs underline the current destination.
+   Board counts open tickets. Decisions highlights open questions and unreviewed lead choices in coral.
+   A quiet **Check for updates** (**↻** in a bar under 1200px) runs a fresh check
    (`claudex-update check --max-age 0`) and shows **Checking…**, then **✓ Up to date** or **Check failed** (reason
    on hover) for 5 s. When a release is known, from that click or the hourly check, it becomes **Update to vX** in
    the accent color. Hover for release notes. Settings → Changelog shows the same button.
@@ -142,22 +150,24 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    one reminder when idle. Hover for details and the last reminder.
    Click for **Tell it to re-read** (again when idle) or **Restart lead**. The badge
    disappears once the lead acknowledges the current playbook.
-   The project and any notice follow. The notice shortens first and shows its full text on hover. A bare shell
-   offers **Start lead** or **Start anyway**. On the right, **Integration** shows the project's current level
+   **Side panel** is filled while open. **Settings** opens the project dialog. The **⋯** menu keeps
+   **Settings**, **⇄ Swap** (hover to see the roles), **Layout** and **Exit**.
+   The second row shows the lead's branch when available for this project. **Integration** shows the project's current level
    with a dropdown arrow. **Full auto** uses `ansi3` for the text and border. The menu marks the current level
    with a check, explains each choice on hover and saves a selection immediately without restarting the lead.
    Beside it, **Decisions · None**, **Decisions · N/13** or **Decisions · All** shows how many choices the
    lead can make without asking. Hover for the checked keys. The menu uses up to 288 px and wraps
-   the presets, labels, tooltips and footer in narrow windows. It groups the checkboxes under
+   the presets, labels, tooltips and footer in narrow windows. It groups the switches under
    **The lead decides alone** and **Sensitive**. Hover over each row for its meaning. The Sensitive heading
-   uses `ansi3`, as does the button when any sensitive choice is on. **Everything — 100% autonomous** checks
-   all 13 boxes, including sensitive actions. **None** clears them all. Each change saves immediately to
+   uses `ansi3`, as does the button when any sensitive choice is on. **Everything — 100% autonomous** enables
+   all 13 switches, including sensitive actions. **None** clears them all. Each change saves immediately to
    `projects[<root>].lead.decisions` in `state.json` without restarting the lead. By default only
-   **Product choices** follows Integration, on at **Full auto** and off otherwise. All other boxes start
-   unchecked. A checkbox or preset overrides its defaults until changed. Choices stay within your request
+   **Product choices** follows Integration, on at **Full auto** and off otherwise. All other switches start
+   off. A switch or preset overrides its defaults until changed. Choices stay within your request
    and the lead records each one on the Board or in a `Flagged:` ticket comment.
-   Next come **I'm away**, **Board** with its open ticket count, **To decide** when needed and **Side panel**
-   filled while open. The **⋯** menu holds **Settings**, **⇄ Swap** (hover to see the roles), **Layout** and **Exit**.
+   Next come **I'm away**, playbook reminders and notices with the full text on hover. A bare shell offers
+   **Start lead** or **Start anyway**. The live dev count opens Settings. **New ticket** opens the Board's
+   form and preserves an existing draft. Narrow panes collapse controls to icons with tooltips.
    During setup the bar shows a loader with
    `brand/Director.svg` 40px, "Setting up Director…" 15px, a dim 12px phase and a 240×5px progress bar in the Director
    accent. Below 140px high it switches to a row with a 16px icon, "Director" 13px, the same phase and a
@@ -303,7 +313,7 @@ The lead can use Claude Code or Codex (not Antigravity). Opening Settings refres
 `knownAgents()`. Both roles offer **Auto-approve** and **Ask first**. Hover for the engine's own terms.
 
 In **Lead**, **Integration** sits below Account. **Ask** (default) waits for your go before merging a dev's
-work. **Merge** lets the lead merge reviewed work locally when checks pass. **Merge + push** (dim `ansi3`)
+work. **Merge** lets the lead merge reviewed work locally when checks pass. **Merge + push** (waiting color)
 also pushes the branch after merging. **Full auto** enables recorded product choices by default. Hover for
 each description. The selected description appears below the choices. The hint and the **I'm away** dialog
 point to **Decisions** for sensitive actions. At Full auto, **Automatic but flagged** covers repo file
@@ -483,7 +493,8 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   It waits for the active tab and a visible window (`window()?.visible` must not be `false`). Automatic sizing
   also waits for a complete, unzoomed layout and any build to finish. It checks GPUI's window viewport against
   its size when sizing began (the first measurement on a restored tab). A change of at least 120 px on either
-  axis triggers another pass after 600 ms without a change. The layout stamp in `localStorage` is `claudex-7`.
+  axis or a change to the host zoom triggers another pass after 600 ms without a change.
+  The layout stamp in `localStorage` is `claudex-8`.
   Changing the stamp in the mod reapplies the layout.
 - **After a core restart** (reboot, `hc server stop`, crash), Herdr relaunches the lead and feed terminals as
   plain shells and their argv loses Director's split marker. Director finds them again through the
