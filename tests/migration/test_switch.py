@@ -80,8 +80,16 @@ def test_first_open_defers_only_busy_project_and_restores_dirty_worktrees(lab):
     assert (other / ".director/memory.md").read_text() == "unchanged"
     new_root = lab.base / "new project"
     new_root.mkdir()
+    lab.git("init", "-q", "-b", "main", cwd=new_root)
+    lab.git("commit", "--allow-empty", "-qm", "base", cwd=new_root)
+    lab.git("branch", "director/existing", cwd=new_root)
     lab.run(ticket, "add", "New project work", cwd=new_root)
+    lab.git("branch", "director/later", cwd=new_root)
     terminal.write_text("[]")
+    lab.git("branch", "director/trace")
+    assert "collision" in failed(lab, ticket, "list", "--root", lab.root)
+    assert lab.inventory(lab.meta) == old and not (lab.root / ".director").exists()
+    lab.git("branch", "-d", "director/trace")
     runtime = lab.app / "data/director/migration/runtime.py"
     for _ in range(2):
         check = lab.run(sys.executable, "-B", runtime, lab.app, lab.root)
@@ -122,6 +130,8 @@ switch.cutover(upgrade.Path(os.environ['HERDR_APP_HOME']), upgrade.api, None, ro
     assert json.loads((lab.meta / "tickets.json").read_bytes())["tickets"][-1]["title"] == "Work after upgrade"
     assert (other / ".claudex/memory.md").read_text() == "unchanged"
     assert json.loads((new_root / ".claudex/tickets.json").read_bytes())["tickets"][0]["title"] == "New project work"
+    assert lab.git("branch", "--format=%(refname:short)", cwd=new_root).splitlines() == [
+        "claudex/later", "director/existing", "main"]
 
 
 def test_later_copy_rollback_only_restores_director_payload(lab):

@@ -1,12 +1,47 @@
-"""Shared pytest setup: tests never inherit the calling terminal's Herdr identity."""
+"""Keep both imported tools and their subprocesses away from the caller's Herdr home."""
+import json
+from pathlib import Path
+import shutil
+import tempfile
+
 import pytest
 
 
+def pytest_configure(config):
+    # director-dev binds its settings paths at import, before fixtures run.
+    home = tempfile.TemporaryDirectory(prefix="director-tests-")
+    config.add_cleanup(home.cleanup)
+    env = pytest.MonkeyPatch()
+    config.add_cleanup(env.undo)
+    env.setenv("HERDR_APP_HOME", home.name)
+
+
 @pytest.fixture(autouse=True)
-def _no_inherited_terminal(monkeypatch):
+def _no_inherited_terminal(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERDR_APP_HOME", str(tmp_path / "herdr-test-home"))
     # Run from a Director lead or dev terminal, these would make the tools label the real terminal through hc.
     # Tests that need an identity set their own.
     for key in ("CLAUDE", "CODEX", "AGY", "BIN", "USER_STATUSLINE", "DEBUG", "NO_AUTO_UPDATE", "UI_SANDBOX"):
         monkeypatch.delenv("DIRECTOR_" + key, raising=False)
     for name in ("HC_TERMINAL_ID", "HC_SCOPE"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def installed_runtime(monkeypatch, tmp_path_factory):
+    """Install the real first-use helper with a disposable post-upgrade generation."""
+    app = tmp_path_factory.mktemp("upgraded").resolve()
+    monkeypatch.setenv("HERDR_APP_HOME", str(app))
+    data = app / "data"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "migration", data / "director/migration",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    (data / ".director-install.lock").touch()
+    state = data / ".director-migration"
+    generation = "generation-" + "0" * 32
+    (state / generation / "projects").mkdir(parents=True)
+    info = app.stat()
+    (state / "current").write_text(json.dumps({
+        "version": 1, "generation": generation, "home": {"dev": info.st_dev, "ino": info.st_ino},
+        "session": "test", "core": "test",
+    }))
+    return app

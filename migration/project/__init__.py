@@ -150,7 +150,7 @@ def _fingerprint(meta, paths=()):
     return dict(identity(meta), contents=git.tree_hash(meta, paths))
 
 
-def plan(root: Path, *, stage: Path, downgrade=False) -> list:
+def plan(root: Path, *, stage: Path, downgrade=False, preserve_branches=()) -> list:
     """Read-only discovery. Resume a saved journal before attempting new discovery."""
     meta = _metadata(root)
     _stage(root, stage)
@@ -162,7 +162,8 @@ def plan(root: Path, *, stage: Path, downgrade=False) -> list:
     repo = git.discover(root)
     paths, moves, returns, branches = set(), [], [], []
     if repo:
-        paths, moves, returns, branches = repo.plan(meta, stage, downgrade=downgrade)
+        paths, moves, returns, branches = repo.plan(meta, stage, downgrade=downgrade,
+                                                   preserve_branches=preserve_branches)
     if not exists(meta):
         return []
     work = meta / "worktrees"

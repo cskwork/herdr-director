@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -87,7 +88,6 @@ def test_state_more(info, expected):
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     """Isolated config.json / state.json, no env overrides, no director-statusline."""
-    monkeypatch.delenv("HERDR_APP_HOME", raising=False)
     monkeypatch.setattr(cd, "CONFIG", tmp_path / "config.json")
     monkeypatch.setattr(cd, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(cd, "AGENTS", tmp_path / "agents.json")
@@ -648,6 +648,9 @@ def test_labels(settings, monkeypatch):
 
 def _dev_argv(run, engine):
     launch = run[run.index("--") + 1:]
+    assert launch[0] == "env" and launch[1] in ("HERDR_APP_HOME=" + os.environ["HERDR_APP_HOME"],
+                                               "HERDR_APP_HOME=<redacted>")
+    launch = launch[2:]
     assert launch[:4] == [sys.executable, str(_PATH.resolve()), "_feed", engine]
     return launch[4:]
 
@@ -682,7 +685,7 @@ def test_codex_bottom_filter_is_opt_in(settings, monkeypatch):
     cd.CONFIG.parent.mkdir(parents=True, exist_ok=True)
     cd.CONFIG.write_text('{"feed_bottom_codex": true}')
     launch = cd.run_args("p", "/x", spec, "t", "/x")
-    assert launch[launch.index("--") + 4] == "codex-bottom"
+    assert _dev_argv(launch, "codex-bottom")
     calls = []
     monkeypatch.setattr(cd.os, "isatty", lambda fd: True)
     monkeypatch.setattr(cd.os, "write", lambda fd, data: calls.append((fd, data)))
@@ -842,6 +845,8 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     run = subprocess.run
     clock = {"t": 0.0}
+    # Keep real deadlines for the migration helper and other threads.
+    monkeypatch.setattr(cd, "time", types.SimpleNamespace(**vars(cd.time)))
     monkeypatch.setattr(cd.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
     monkeypatch.setattr(cd.time, "monotonic", lambda: clock["t"])
 
@@ -1430,7 +1435,7 @@ def test_invalid_cap_cannot_grant_a_slot(started, settings, limit):
 
 
 @pytest.mark.parametrize("limit", [None, "", 1])
-def test_parallel_starts_serialize_discovery_and_launch(started, settings, monkeypatch, limit):
+def test_parallel_starts_serialize_discovery_and_launch(started, settings, monkeypatch, limit, installed_runtime):
     settings.write(config={"roles": {"max_concurrent": 1}},
                    state={"projects": {settings.root: {"dev": {"max_concurrent": limit}}}})
     hc = started([None])
@@ -1461,6 +1466,7 @@ def test_parallel_starts_serialize_discovery_and_launch(started, settings, monke
     expected = ["ls", "run", "ls"] + ([] if limit else ["run"])
     assert [a[1] for a in hc.calls if a[1] in ("ls", "run")] == expected
     assert sorted(cd.dev_number(t["labels"]) for t in hc.peers.values()) == ([1] if limit else [1, 2])
+    assert (Path(settings.root) / ".director-migration/journal.json").is_file()
 
 
 def test_unavailable_inventory_prevents_launch(started, settings, monkeypatch):

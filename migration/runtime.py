@@ -20,6 +20,9 @@ from home import journal
 import project
 
 
+PROJECT_LOCK_TIMEOUT = 3.0  # Leave time for the CLI's five-second ticket subprocesses.
+
+
 def read(path, default=None):
     if not os.path.lexists(path):
         return default
@@ -133,7 +136,20 @@ def drain(app, session, root=None):
 def locked(path, *, shared=False):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        deadline = time.monotonic() + PROJECT_LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                # Only an installer can block the shared home lock.
+                if shared:
+                    raise BlockingIOError("Director installation or maintenance in progress. Retry later.") from None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BlockingIOError(f"Timed out waiting for the project lock at {path}. "
+                                          "Retry after the other command or migration finishes.") from None
+                time.sleep(min(0.025, remaining))
         if not os.path.samestat(os.fstat(fd), path.lstat()):
             raise BlockingIOError(f"Changed lock: {path}")
         yield
@@ -141,13 +157,19 @@ def locked(path, *, shared=False):
         os.close(fd)
 
 
-def project_dir(root):
+def project_dir(root, *, lookup=False):
+    # In a standard main checkout the journal location is known without running
+    # Git. Separate admin directories and actual migrations need full discovery.
+    dot = root / ".git"
+    if lookup and dot.is_dir() and not os.path.lexists(dot / "commondir"):
+        journal.owned(dot, directory=True)
+        return dot / ".director-migration"
     repo = project.git.discover(root)
     return (repo.common if repo else root) / ".director-migration"
 
 
-def journal_path(root, record):
-    path = project_dir(root)
+def journal_path(root, record, *, lookup=False):
+    path = project_dir(root, lookup=lookup)
     if path != Path(record["journal"]) or journal.identity(root) != record["identity"]:
         raise ValueError(f"Project binding changed: {root}")
     return path
@@ -179,19 +201,26 @@ def migrate(app, root, *, undo=False, creating=False):
             if os.path.lexists(state / "active") or read(state / "current") != active:
                 raise BlockingIOError("Director maintenance in progress")
         journal.owned(index, directory=True)
-        fresh = creating and not os.path.lexists(old) and not os.path.lexists(new)
-        if not undo and not fresh and not os.path.lexists(entry) and not os.path.lexists(old):
-            if os.path.lexists(new):
+        # A creator publishes the binding before .director. Observe in reverse order.
+        has_new = os.path.lexists(new)
+        if not undo and not os.path.lexists(old) and not os.path.lexists(entry):
+            if has_new:
                 journal.owned(new, directory=True)
-                if os.path.lexists(project_dir(root)):
+                if os.path.lexists(project_dir(root, lookup=True)):
                     raise ValueError(f"Different installation owns project migration: {root}")
-            return
+                return
+            if not creating:
+                return
         stack.enter_context(locked(root))
+        # Another command may have completed first use while we waited.
         record = read(entry)
-        if record:
-            directory = journal_path(root, record)
+        fresh = (creating and not undo and (record is None or record.get("created"))
+                 and not os.path.lexists(old) and not os.path.lexists(new))
+        if record is not None:
+            directory = journal_path(root, record, lookup=not undo)
         else:
-            directory = project_dir(root)
+            repo = project.git.discover(root)
+            directory = (repo.common if repo else root) / ".director-migration"
         log = read(directory / "journal.json")
         if log and not record:
             raise ValueError(f"Project belongs to another migration: {directory}")
@@ -207,13 +236,17 @@ def migrate(app, root, *, undo=False, creating=False):
             if os.path.lexists(old) or not new.is_dir() or new.is_symlink():
                 raise ValueError(f"Unexpected metadata after migration: {root}")
             return
+        if record and not undo:
+            # Revalidate the repository before resuming an incomplete journal.
+            journal_path(root, record)
         if undo and log and log["phase"] == "committed":
             # Use today's files and refs. The forward journal proves the binding,
             # but its original snapshots must never replace later work.
             inverse = directory / "downgrade"
             reverse_log = read(inverse / "journal.json")
             actions = [] if reverse_log else project.plan(
-                root, stage=root / (".director-stage-" + secrets.token_hex(12)), downgrade=True)
+                root, stage=root / (".director-stage-" + secrets.token_hex(12)), downgrade=True,
+                preserve_branches=record.get("existing_branches", ()))
             if not actions and not reverse_log:
                 raise ValueError(f"Missing migrated metadata: {root}")
             adapter = project.Adapter(root, downgrade=True)
@@ -227,14 +260,12 @@ def migrate(app, root, *, undo=False, creating=False):
             journal.owned(index, directory=True)
             record = dict(root=str(root), identity=journal.identity(root), journal=str(directory),
                           generation=active["generation"])
+            if fresh:
+                branches = repo.initial_branches() if repo else []
+                save(entry, dict(record, created=True, existing_branches=branches))
         if fresh:
-            repo = project.git.discover(root)
-            if repo:
-                repo.untracked()
-                repo.inventory()
-                repo.plan(new, root / (".director-stage-" + secrets.token_hex(12)))
-            if not entry.exists():
-                save(entry, dict(record, created=True))
+            if log and log["steps"]:
+                raise ValueError(f"Unexpected migration steps for new project: {root}")
             adapter = project.Adapter(root)
             home.run(directory, scope="project", root=root, actions=[], inspect=adapter.inspect,
                      apply=adapter.apply, check=lambda: journal.identity(root))

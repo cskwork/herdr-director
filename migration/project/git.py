@@ -172,6 +172,21 @@ class Repo:
         if tracked:
             raise ValueError(f"tracked metadata or stage under {self.root}")
 
+    def initial_branches(self):
+        """Bind a new project without planning moves or inspecting unrelated worktrees."""
+        self.untracked()
+        existing = []
+        refs = run(self.root, "for-each-ref", "--format=%(refname:strip=2)",
+                   "refs/heads/claudex/", "refs/heads/director/")
+        for name in os.fsdecode(refs).splitlines():
+            prefix, _, slug = name.partition("/")
+            if not slug_ok(slug):
+                continue
+            if prefix == "claudex":
+                raise ValueError(f"orphan branch {name} in {self.root}")
+            existing.append(name)
+        return existing
+
     def ignored(self, names):
         for name in names:
             if run(self.root, "check-ignore", "--no-index", "-q", "--", name + "/", allow_missing=True) is None:
@@ -245,7 +260,7 @@ class Repo:
         return {"head": fields["HEAD"], "branch": name, "tip": self._tip(name) if name else None,
                 "snapshot": _snapshot(path, admin), "gitfile": (path / ".git").read_text()}
 
-    def plan(self, meta, stage, *, downgrade=False):
+    def plan(self, meta, stage, *, downgrade=False, preserve_branches=()):
         self.inventory()
         self.untracked(stage)
         has_metadata = exists(meta)
@@ -285,6 +300,10 @@ class Repo:
                 continue
             if meta != old or not has_metadata:
                 raise ValueError(f"orphan branch {name} in {self.root}")
+            if downgrade and name in preserve_branches:
+                if self.owners.get(name) in paths:
+                    raise ValueError(f"pre-existing branch now in a managed worktree: {name}")
+                continue
             slug = name[len(source_prefix):]
             target = dest_prefix + slug
             before = self._branch_state(name, target)

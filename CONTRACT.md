@@ -370,7 +370,15 @@ A pending event retains its identity in the private queue.
 The mod checks the project before enabling layout, restart and delivery. The CLI and watcher
 use the same installed `migration/runtime.py`. Each migrated root has a binding in the private
 generation and a separate journal in the common Git directory or non-Git root. The home lock
-precedes the project directory lock. A busy root is deferred independently. The project adapter
+precedes the project directory lock. An exclusive installer or active maintenance blocks first
+use immediately. Commands wait up to three seconds for the project lock and recheck the binding
+and metadata after acquisition. A busy root is deferred independently.
+
+On first creation after an upgrade, check tracked metadata and legacy refs and register an
+empty journal for rollback. Record existing `director/*` branches so rollback leaves them in
+place. Ordinary access in a standard checkout checks the binding and journal without running
+a Git migration preflight. A pending migration or rollback still requires full discovery.
+The project adapter
 uses Git worktree moves, branch renames and exact record edits. On downgrade it inventories
 current work again and retains subsequent edits. Unexpected ownership or changed publication
 fingerprints require reconciliation. A subsequent copy update takes priority for payload rollback.

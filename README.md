@@ -486,6 +486,11 @@ and reopen it. Other projects can proceed. Review retained sessions before resta
 Have it read the current playbook, run `director-dev lead-sync --ack`, then `director-dev context`.
 Use current command names even when a historical brief shows an older spelling.
 
+You can start several devs or run ticket commands together. They wait up to three seconds for
+the project lock. If the wait times out, retry once the other command or migration finishes.
+A new project can already have `director/*` branches. During an upgrade, an existing branch
+that would collide with a rename still stops the migration.
+
 <details>
 <summary>Manual upgrade and recovery</summary>
 

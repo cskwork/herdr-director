@@ -506,7 +506,7 @@ def test_invalid_file_is_never_reset(tmp_path):
         assert path.read_text() == text
 
 
-def test_concurrent_adds(tmp_path):
+def test_concurrent_adds(tmp_path, installed_runtime):
     with ThreadPoolExecutor(max_workers=4) as pool:
         ids = list(pool.map(lambda i: ticket(tmp_path, "add", str(i)).strip(), range(8)))
     saved = json.loads((tmp_path / FILE).read_text())
@@ -768,11 +768,13 @@ def test_stats_last_done_counts_reworked_tickets_once_and_shows_p90(tmp_path):
 
 
 @pytest.mark.parametrize("slug", ["fix", "dr-fix"])
-def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path, slug):
+def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path, slug, installed_runtime):
     main, work = tmp_path / "main", tmp_path / "dev"
     git("init", "-q", main)
     git("-C", main, "commit", "-qm", "base", "--allow-empty")
     git("-C", main, "worktree", "add", "-qb", f"director/{slug}", work)
+    if slug == "dr-fix":
+        git("-C", main, "worktree", "lock", work)  # No move or branch rename is needed.
     ticket(main, "progress", "50", exit_code=1)
     ticket(work, "progress", "50", exit_code=1)
     assert not (main / FILE).exists()
@@ -785,7 +787,10 @@ def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path, sl
     path.write_text(json.dumps(data))
     sub = work / "sub"
     sub.mkdir()
+    # A committed binding needs no migration preflight during an ordinary Git operation.
+    (main / ".git/index.lock").touch()
     out = json.loads(ticket(sub, "progress", "105", "--json"))
+    (main / ".git/index.lock").unlink()
     assert [t["id"] for t in out] == ["T-1", "T-4"] and out[0]["spent_min"] == 7
     stamp = out[0]["progress_at"]
     assert re.fullmatch(STAMP, stamp)
