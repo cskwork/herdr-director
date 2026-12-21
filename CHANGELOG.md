@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.45] - 2026-12-21
+
+- Add a project-specific Brief beside the native Tech lead terminal (84e2210)
+
 ## [0.1.44] - 2026-12-21
 
 - Introduce Director and explain how to delegate product decisions in Herdr (37a4f84)
