@@ -275,9 +275,9 @@ test("List, Board and editor prefer the live dev number and keep the ticket numb
     assert.equal(h.labels.filter(s => s === "Dev #2").length, copies);
     h.live.clear();
     await h.render();
-    assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev #2 · fix · stopped"));
+    assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nlast: Dev #2 · fix · stopped"));
     await h.click("cancel");
-    assert.ok(h.labels.includes("Dev #2"));
+    assert.ok(h.labels.includes("Last Dev #2"));
     assert.ok(h.tips.includes("Reported by Dev #2 5 min ago"));
   }
 });
@@ -294,8 +294,8 @@ test("Dev numbers preserve other owners and legacy tickets fall back to their sl
   assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · old · stopped"));
   assert.ok(!h.labels.some(s => s.startsWith("Dev #")));
   await h.click("done");
-  assert.ok(h.labels.includes("Dev #9"));
-  assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev #9 · archive · stopped"));
+  assert.ok(h.labels.includes("Last Dev #9"));
+  assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nlast: Dev #9 · archive · stopped"));
   await h.click("T-2-edit");
   assert.ok(h.labels.includes("Dev"));
   assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · old · stopped"));
@@ -515,7 +515,7 @@ test("Board List shows timing alongside progress, comments, owners and dependenc
   }
   h.live.clear();
   await h.render();
-  assert.ok(h.labels.includes("Dev #2"));
+  assert.ok(h.labels.includes("Last Dev #2"));
   await h.click("filters");
   await h.click("waiting");
   assert.deepEqual(h.rows(), ["T-3"]);
@@ -735,13 +735,13 @@ test("a pending close stays in the list while done is hidden on the board", asyn
   const h = host();
   h.items = [ticket(1, "done", { notify_lead: "close", notify_queued: true })];
   await h.open();
-  assert.ok(h.labels.includes("dispatching"));
+  assert.ok(h.labels.includes("queued"));
   await h.open("board");
   assert.deepEqual(h.cards(), []);
   await h.click("filters");
   await h.click("columns-done");
   assert.deepEqual(h.cards(), ["T-1"]);
-  assert.ok(h.labels.includes("dispatching"));
+  assert.ok(h.labels.includes("queued"));
 });
 
 const thread = [
@@ -1424,7 +1424,7 @@ test("the lead chip expires at 30 minutes even without a ticket write, including
     await h.open(layout);
     assert.ok(h.styles.some(([s, color]) => s === "Lead · reviewing" && color === "purple"));
     assert.ok(h.colors.includes("dim") && !h.pulses.length);
-    assert.ok(h.tips.includes("Owner: Dev\nNow: Lead · reviewing\nLast dev: Dev #3 · gone · stopped"));
+    assert.ok(h.tips.includes("Owner: Dev\nNow: Lead · reviewing\nlast: Dev #3 · gone · stopped"));
     await h.click(layout === "panel" ? "T-1-edit" : "card-T-1");
     assert.ok(h.labels.includes("Lead · reviewing"));
     let redraws = 0;
@@ -1684,4 +1684,82 @@ test("an absent revision prevents a blind write and exit 4 on the same revision 
   assert.ok(h.labels.includes(h.refusal));
   assert.ok(!h.labels.some(s => s.includes("meanwhile")));
   assert.equal(h.part.form.title.value(), "Draft");
+});
+
+test("startup uses the latest dev assignment, survives comments and ends on the first observed exit", async () => {
+  const h = host();
+  const recent = new Date(h.now - 20000).toISOString();
+  const item = ticket(1, "doing", { dev: "other", assignee: "dev", created_at: earlier, updated_at: recent,
+    history: [{ field: "dev", to: "other", at: earlier }] });
+  h.items = [item];
+  await h.open("board");
+  assert.ok(h.labels.includes("dev stopped"));
+  item.dev = "next";
+  item.history.push({ field: "dev", to: "next", at: recent });
+  h.part.refresh(h.cx);
+  await h.render();
+  assert.ok(h.labels.includes("dev starting"));
+  assert.equal(h.part.nextDevDeadline, Date.parse(recent) + 120000);
+  const reads = h.reads.length;
+  item.comments = [{ by: "lead", text: "checking", at: new Date(h.now).toISOString() }];
+  item.updated_at = item.comments[0].at;
+  h.part.refresh(h.cx);
+  await h.render();
+  assert.equal(h.reads.length, reads);
+  assert.equal(h.part.nextDevDeadline, Date.parse(recent) + 120000);
+  h.live.set("next", { state: null, instance: "one" });
+  h.draw();
+  assert.ok(!h.labels.includes("dev starting"));
+  h.live.clear();
+  h.draw();
+  assert.ok(h.labels.includes("dev stopped"));
+  assert.ok(!h.pulses.length);
+  item.dev_instance = "two";
+  h.part.refresh(h.cx);
+  await h.render();
+  assert.ok(h.labels.includes("dev starting"));
+});
+
+test("unknown live status is dim on the Board and closed numbers stay historical despite a reused slug", async () => {
+  const h = host();
+  Object.assign(h.live.get("fix"), { state: null, number: 7 });
+  h.items = [ticket(1, "doing", { dev: "fix", assignee: "dev" })];
+  await h.open("board");
+  assert.ok(h.styles.some(([label, color]) => label === "Dev #7" && color === "dim"));
+  assert.ok(h.tips.some(tip => tip.includes("Dev #7 · fix · unknown")));
+  assert.ok(!h.colors.some(color => color?.startsWith("#4E8DEB")) && !h.pulses.length);
+  assert.ok(!h.labels.includes("dev stopped"));
+  Object.assign(h.live.get("fix"), { state: "working", task: "Replacement" });
+  h.items = ["done", "canceled"].map((status, i) => ticket(i + 1, status, { dev: "fix", assignee: "dev", dev_number: 3 }));
+  await h.open("board");
+  await h.click("done");
+  for (const view of ["board", "list"]) {
+    await h.click("view-" + view);
+    assert.equal(h.styles.filter(([label, color]) => label === "Last Dev #3" && color === "dim").length, 2);
+    assert.equal(h.tips.filter(tip => tip.includes("last: Dev #3 · fix")).length, 2);
+    assert.ok(!h.labels.includes("Dev #7") && !h.tips.some(tip => tip.includes("Replacement")));
+    assert.ok(!h.colors.includes("#4E8DEB14") && !h.pulses.length);
+  }
+  await h.click("T-1-edit");
+  assert.ok(!h.labels.includes("Dev #3") && !h.labels.includes("Dev #7"));
+});
+
+test("CI distinguishes a target from a checked SHA and explains review only while in review", async () => {
+  const h = host();
+  const ci = { revision: "1234567" + "a".repeat(33), started_at: today, state: "pending" };
+  h.items = [ticket(1, "review", { ci })];
+  await h.open("board");
+  assert.ok(h.tips.some(t => t.includes("Target 1234567 · not checked yet · added 5 min ago") && t.includes("Waiting for GitHub checks")));
+  ci.checked_at = earlier;
+  for (const [state, reason] of [["pending", "Waiting for GitHub checks"], ["failed", "failing checks"],
+    ["passed", "close the ticket"], ["not_followed", "verify CI manually"]]) {
+    ci.state = state;
+    h.part.refresh(h.cx);
+    await h.render();
+    assert.ok(h.tips.some(t => t.includes("Checked 1234567 · 1 d ago") && t.includes("In review") && t.includes(reason)));
+  }
+  h.items[0].status = "done";
+  await h.open("panel");
+  await h.click("done");
+  assert.ok(h.tips.some(t => t.includes("Checked 1234567 · 1 d ago") && !t.includes("In review")));
 });

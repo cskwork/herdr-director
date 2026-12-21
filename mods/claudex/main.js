@@ -1824,7 +1824,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           if (ticket.status !== "review" || !ticket.ci || !/^T-\d+$/.test(ticket.id)) continue;
           const review = cards.reviews.find(r => r.id === ticket.id);
           if (review) review.ci = ticket.ci;
-          else cards.reviews.push({ id: ticket.id, title: ticket.title, dev_number: ticket.dev_number, ci: ticket.ci });
+          else cards.reviews.push({ id: ticket.id, title: ticket.title, dev: ticket.dev,
+            dev_instance: ticket.dev_instance, dev_number: ticket.dev_number, ci: ticket.ci });
         }
         cards.root = files.tickets?.root || this.project || folder;
         cards.numbers = Object.create(null);
@@ -3527,12 +3528,17 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     }
     for (const review of reviews) {
       const { id, title, branch, dev_number } = review;
-      const label = numberedTitle(TicketsPart.devNumber(dev_number), id);
+      const terminal = TicketsPart.matchDev(review, running);
+      const number = terminal?.number ?? TicketsPart.devNumber(dev_number);
+      const history = !terminal && number;
+      const label = (history ? "Last " : "") + numberedTitle(number, id);
+      const last = history && `last: Dev #${number}${review.dev ? " · " + review.dev : ""}`;
       list.child(banner(t, `claudex-review-${id}`).w_full().flex_none().py(6).border_b_1().border_color(t.border)
         .when(Boolean(branch), el => el.cursor_pointer().hover((s) => s.bg(t.hover))
-          .tooltip(`${label} · ${title}\nShow ${branch} in Files`).on_click(() => this.pickReview(branch)))
+          .tooltip([`${id} · ${title}`, last, `Show ${branch} in Files`].filter(Boolean).join("\n")).on_click(() => this.pickReview(branch)))
         .child(bannerLine().max_w(CARD_W)
-          .child(div().flex_none().text_color(t.muted).child(label))
+          .child(div().flex_none().text_color(history || !terminal?.state ? t.dim : t.muted)
+            .when(Boolean(last), el => el.tooltip(last)).child(label))
           .child(div().flex_1().min_w(0).truncate().font_semibold().child(title))
           .when(noteSlug(review.dev) && Boolean(this.project), el => el.child(
             this.notesButton(t, this.project, review.dev, id, label)))
@@ -3692,10 +3698,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const width = Math.min(this.headW ?? CARD_W, CARD_W);
     const engine = st?.engine || dev.labels?.[ENGINE] || roles?.dev.engine;
     const tint = this.engineTint(t, engine), title = devLabel(dev, this.reviewState()?.cards);
-    const state = stateOf(dev) || st?.state, waiting = state === "blocked";
+    const reported = stateOf(dev) || st?.state;
+    const state = ["idle", "done", "working", "blocked"].includes(reported) ? reported : "unknown";
+    const waiting = state === "blocked";
     const slug = devSlug(dev);
     const root = banner(t, `claudex-dev-${dev.address}`).w_full().flex_none().py(5);
-    if (/^#[0-9a-f]{6}$/i.test(tint)) root.bg(tint + "14");
+    if (state !== "unknown" && /^#[0-9a-f]{6}$/i.test(tint)) root.bg(tint + "14");
     const body = v_flex().w_full().max_w(CARD_W).gap(2);
     const row = bannerLine();
     if (opened) row.child(this.btn(t, "claudex-back", "← Devs", "Back to all devs", () => this.pickDev(null)));
@@ -3707,7 +3715,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .when(Boolean(engine), el => el.tooltip(this.badgeTip(engine, st?.account, st?.engine_name)))
         .child(stateDot(t, tint, state))
         .child(waiting ? this.pill(t, "Needs lead", t.ansi3, "Waiting for the lead").flex_none()
-          : div().text_color(state === "working" ? t.ansi2 : t.dim).child(state === "working" ? "working" : "idle")));
+          : div().text_color(state === "working" ? t.ansi2 : t.dim).child(state === "done" ? "idle" : state)));
     if (slug) info.child(div().min_w(0).truncate().text_color(t.dim)
       .tooltip(st?.place?.cwd || dev.cwd || slug).child(slug));
     if (engine && !fullEngine(engine)) {

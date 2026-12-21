@@ -408,7 +408,7 @@ export class FilesPart {
       ?? tickets.map((ticket) => TicketsPart.devNumber(ticket.dev_number)).find(Boolean);
     const name = number ? `Dev #${number}` : d.name || slug || d.address;
     const identity = slug && name !== `cx-${slug}` && name !== slug ? `${name} · ${slug}` : name;
-    const lines = [`${identity} · ${eng ? this.view.engineName(eng) : "dev"} · ${st || "no status"}`];
+    const lines = [`${identity} · ${eng ? this.view.engineName(eng) : "dev"} · ${st || "unknown"}`];
     if (task && task !== slug && !tickets.some((ticket) => ticket.title === task)) lines.push(task);
     for (const ticket of tickets) lines.push(`${ticket.id} · ${ticket.title}`);
     const tip = lines.join("\n");

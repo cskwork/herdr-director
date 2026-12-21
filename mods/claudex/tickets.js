@@ -19,7 +19,6 @@ const needsReason = (status) => status === "blocked" || status === "canceled";
 const LIST_ORDER = { blocked: 0, review: 1, doing: 2, todo: 3, backlog: 4, done: 5, canceled: 5 };
 const POLL_MS = 2000;
 const DEV_START_MS = 2 * 60 * 1000;
-const WAIT_DEV = "Waiting for its dev to start";
 const message = (e) => String(e?.message ?? e).slice(0, 200);
 const norm = (p) => String(p || "").replace(/\/+$/, "");
 const termState = (t) => (typeof t?.status === "string" ? t.status : t?.status?.state) || null;
@@ -235,7 +234,9 @@ function ticketDev(ticket, live, view) {
   const terminal = TicketsPart.matchDev(ticket, live);
   const number = TicketsPart.devNumber(terminal?.number) ?? TicketsPart.devNumber(ticket?.dev_number);
   const label = number ? `Dev #${number}` : null;
-  const state = terminal ? terminal.state || "unknown" : "stopped";
+  const starting = slug && !terminal && view.starting(ticket);
+  const state = terminal ? terminal.state || "unknown" : starting ? "starting" : "stopped";
+  const displayLabel = !terminal && label ? `Last ${label}` : label;
   const working = state === "working", task = terminal?.task;
   const last = slug ? `${label || "Dev"} · ${slug} · ${state}` + (task && task !== slug ? `\n${task}` : "")
     : ticket?.status === "review" && ticket.assignee === "dev" ? `${label || "Dev"} · stopped` : label;
@@ -254,10 +255,11 @@ function ticketDev(ticket, live, view) {
   const owner = OWNERS.find(([key]) => key === ticket?.assignee)?.[1];
   const now = working ? label || "Dev" : lead && !stale ? lead : "unknown";
   const tip = [`Owner: ${owner}`, `Now: ${now}`, stale && `${lead} · set ${minutes} min ago`,
-    last && `Last dev: ${last}`].filter(Boolean).join("\n");
+    last && (terminal || !label ? `Last dev: ${last}` : `last: ${last}`)].filter(Boolean).join("\n");
   const mismatch = working && ticket.assignee !== "dev";
   const held = working && Boolean(ticket.paused_at || ticket.waiting_on?.length || ticket.status === "blocked");
-  return { terminal, label, tip, owner, working, lead, stale, mismatch, held, stopped: !terminal && ticket?.status === "review" };
+  return { terminal, label, displayLabel, tip, owner, working, lead, stale, mismatch, held,
+    dim: terminal ? state === "unknown" : Boolean(slug || label || ticket?.status === "review") };
 }
 
 function workWarnings(t, dev) {
@@ -303,13 +305,13 @@ function ticketFooter(t, ticket, el, dev) {
 }
 
 function ticketOwner(t, assignee, dev, showName = false, editor = false) {
-  const { terminal, label, tip, owner, working, lead, stale, stopped } = dev;
+  const { terminal, label, tip, owner, working, lead, stale, dim } = dev;
   const color = assignee === "user" ? t.ansi2 : assignee === "lead" ? t.ansi5
-    : stopped ? t.dim : terminal?.tint || t.accent;
+    : dim ? t.dim : terminal?.tint || t.accent;
   const row = h_flex().flex_none().items_center().gap(4).text_size(11).tooltip(tip);
   if (!editor && !(working && assignee === "dev")) {
     row.child(div().size(8).rounded_full().flex_none().bg(color));
-    if (assignee === "dev" && label) row.child(label);
+    if (assignee === "dev" && label) row.child(dim ? div().text_color(t.dim).child(dev.displayLabel) : label);
     else if (showName || dev.mismatch) row.child(owner);
   }
   if (working) row.child(div().size(8).rounded_full().flex_none().bg(terminal.tint || t.accent)
@@ -330,19 +332,12 @@ export function listTickets(items, showDone) {
   return showDone ? items : items.filter((item) => !closed(item.status) || pendingClose(item));
 }
 
-const missingDev = (ticket, live) => ticket.status === "doing" && ticket.assignee === "dev"
-  && !ticket.paused_at && ticket.dev && !TicketsPart.matchDev(ticket, live);
+const expectsDev = ticket => ticket.status === "doing" && ticket.assignee === "dev" && !ticket.paused_at && ticket.dev;
 
-export function dispatching(ticket, live) {
-  const queued = ticket.notify_lead && !notSent(ticket);
+function queuedRequest(ticket) {
   if (closed(ticket.status)) return pendingClose(ticket) ? "Waiting for the lead to wrap it up" : null;
-  if (ticket.paused_at) return null;
-  if (queued && ["new", "now", "reopen", "implement"].includes(ticket.notify_lead)) return "Waiting for the lead to pick it up";
-  if (missingDev(ticket, live)) {
-    const elapsed = Date.now() - Date.parse(ticket.updated_at);
-    if (elapsed >= 0 && elapsed < DEV_START_MS) return WAIT_DEV;
-  }
-  return null;
+  return !ticket.paused_at && ticket.notify_queued && ["new", "now", "reopen", "implement"].includes(ticket.notify_lead)
+    ? "Waiting for the lead to pick it up" : null;
 }
 
 const investigationReview = ticket => ticket?.kind === "investigation" && ticket.status === "review";
@@ -424,7 +419,14 @@ export class TicketsPart {
     const label = failed ? "CI failed" : passed ? "CI passed" : ci.state === "pending" ? "CI pending" : "CI not followed";
     const checks = Array.isArray(ci.failures) ? ci.failures : [];
     const link = failed ? checks[0]?.link : ci.pr;
-    const tip = [ci.revision, ci.pr, ci.checked_at && "Checked " + age(ci.checked_at),
+    const sha = typeof ci.revision === "string" ? ci.revision.slice(0, 7) : "";
+    const checked = age(ci.checked_at, true), started = age(ci.started_at, true);
+    const reason = failed ? "The lead needs to verify the failing checks."
+      : passed ? "The lead still needs to confirm the result and close the ticket."
+      : ci.state === "pending" ? "Waiting for GitHub checks to finish."
+      : "The lead needs to verify CI manually.";
+    const tip = [checked ? `Checked ${sha} · ${checked}` : `Target ${sha} · not checked yet${started ? " · added " + started : ""}`,
+      (ticket.status === "review" || location === "dev") && `In review · ${reason}`, ci.pr,
       ...checks.map(r => [r?.name, r?.link].join(" · ")),
       label === "CI not followed" && "Check Settings → Lead → Follow GitHub CI, GitHub remote and gh sign-in."];
     const badge = pill(label, failed ? t.ansi1 : passed ? t.ansi2 : t.dim)
@@ -495,11 +497,11 @@ export class TicketsPart {
     for (const d of devs) {
       const slug = projectSlug(d, root);
       if (!slug) continue;
-      const engine = d.labels["claudex.engine"];
+      const engine = d.labels["claudex.engine"], state = termState(d);
       // Don't pick an arbitrary address if more than one live terminal claims the same slug.
       live.set(slug, live.has(slug) ? null : {
         slug, address: d.address, name: d.name, created: d.created_ms, instance: d.labels["claudex.instance"],
-        state: termState(d), engine, tint: tint(engine), task: d.labels["claudex.task"],
+        state, engine, tint: state && state !== "unknown" ? tint(engine) : null, task: d.labels["claudex.task"],
         number: TicketsPart.devNumber(d.labels["claudex.number"]),
       });
     }
@@ -507,6 +509,7 @@ export class TicketsPart {
   }
 
   static matchDev(ticket, live) {
+    if (closed(ticket?.status)) return null;
     const dev = ticket?.dev && live?.get(ticket.dev);
     return dev && (!ticket.dev_instance || ticket.dev_instance === dev.instance) ? dev : null;
   }
@@ -530,6 +533,48 @@ export class TicketsPart {
     this.viewKey = `claudex.tickets.view.${root}`;
     this.view = loadView(this.viewKey);
     this.collapsed = new Set();
+    this.bindings = new Map();
+  }
+
+  binding(ticket) {
+    let binding = this.bindings.get(ticket.id);
+    if (!binding || binding.dev !== ticket.dev || binding.instance !== ticket.dev_instance) {
+      binding = { dev: ticket.dev, instance: ticket.dev_instance };
+      this.bindings.set(ticket.id, binding);
+    }
+    return binding;
+  }
+
+  starting(ticket) {
+    if (!expectsDev(ticket)) return false;
+    const binding = this.binding(ticket);
+    if (binding.seen) return false;
+    const at = Date.parse(binding.at ?? ticket.created_at), now = Date.now();
+    if (!(at <= now && now < at + DEV_START_MS)) return false;
+    this.nextDevDeadline = Math.min(this.nextDevDeadline, at + DEV_START_MS);
+    return true;
+  }
+
+  async readBindings(items) {
+    const live = TicketsPart.liveDevs(this.root, terminals());
+    const open = new Set(items.filter(t => t.dev && !closed(t.status)).map(t => t.id));
+    for (const id of this.bindings.keys()) if (!open.has(id)) this.bindings.delete(id);
+    for (const ticket of items) {
+      if (!open.has(ticket.id)) continue;
+      const binding = this.binding(ticket);
+      if (TicketsPart.matchDev(ticket, live)) binding.seen = true;
+      if (!expectsDev(ticket) || binding.seen || binding.at) continue;
+      // Board omits history. Only a recent change could include a new binding.
+      // Read that ticket once per binding, never time startup from the edit.
+      if (ticket.created_at === ticket.updated_at || Date.parse(ticket.updated_at) <= Date.now() - DEV_START_MS) {
+        binding.at = ticket.created_at;
+        continue;
+      }
+      const full = await this.readTicket(ticket.id).catch(() => null);
+      if (full?.dev !== ticket.dev || full.dev_instance !== ticket.dev_instance || !Array.isArray(full.history)) continue;
+      const change = [...full.history].reverse().find(e => e?.field === "dev");
+      binding.at = change?.to === ticket.dev ? change.at : ticket.created_at;
+    }
   }
 
   setView(changes, cx) {
@@ -567,6 +612,8 @@ export class TicketsPart {
           if (!Array.isArray(items) || items.some((t) => !/^T-\d+$/.test(t?.id) || typeof t.title !== "string"
             || typeof t.created_at !== "string" || !STATUSES.includes(t.status) || !OWNERS.some(([k]) => k === t.assignee)))
             throw new Error("invalid ticket list");
+          await this.readBindings(items);
+          if (this.lastAt == null || this.saving) return;
           if (board.path) this.path = board.path;
           this.watch = board.watch;
           this.omitted = board.omitted_done || 0;
@@ -1134,8 +1181,10 @@ export class TicketsPart {
       .child(h_flex().flex_none().gap(4).items_center().flex_wrap()
         .child(div().text_size(11).text_color(t.dim).child("Assign to"))
         .children(OWNERS.map(([value, label]) => seg(t, `cxt-form-${value}`,
-          value === "dev" && !dev.working && dev.label ? dev.label : label, form.assignee === value,
+          value === "dev" && !dev.dim && !dev.working && dev.label ? dev.label : label, form.assignee === value,
           value === "dev" && id ? dev.tip : null, (cx) => { form.assignee = value; cx.notify(); })))
+        .when(Boolean(dev.dim && dev.label), row => row.child(div().text_size(11).text_color(t.dim)
+          .tooltip(dev.tip).child(dev.displayLabel)))
         .when(Boolean(dev.working || dev.lead), row => row.child(ticketOwner(t, ticket.assignee, dev, false, true)))
         .children(workWarnings(t, dev)))
       .when((canPause || canForce) && form.status === ticket.status, (el) =>
@@ -1154,15 +1203,17 @@ export class TicketsPart {
   }
 
   activityBadge(t, ticket, live, compact = false) {
-    const waiting = dispatching(ticket, live);
-    if (waiting) {
-      if (waiting === WAIT_DEV) this.nextDevDeadline = Math.min(this.nextDevDeadline, Date.parse(ticket.updated_at) + DEV_START_MS);
-      return div().flex_none().text_size(11).text_color(t.ansi3)
-        .tooltip(waiting).loop("opacity", { from: 0.3, to: 1, period: 900 }).child(compact ? "…" : "dispatching");
-    } else if (missingDev(ticket, live)) {
-      return pill(compact ? "!" : "dev stopped", t.dim)
-        .tooltip("Its dev is not running. Ask the lead, or move the ticket to review or todo.");
-    } else if (ticket.assignee !== "user" && notSent(ticket) && !closed(ticket.status)) {
+    const queued = queuedRequest(ticket);
+    const request = queued && pill("queued", t.dim).tooltip(queued);
+    if (expectsDev(ticket) && !TicketsPart.matchDev(ticket, live)) {
+      const badge = this.starting(ticket)
+        ? div().flex_none().text_size(11).text_color(t.ansi3).tooltip("Waiting for its dev to start")
+          .loop("opacity", { from: 0.3, to: 1, period: 900 }).child("dev starting")
+        : pill("dev stopped", t.dim).tooltip("Its dev is not running. Ask the lead, or move the ticket to review or todo.");
+      return request ? h_flex().gap(4).items_center().flex_wrap().child(request).child(badge) : badge;
+    }
+    if (request) return request;
+    if (ticket.assignee !== "user" && notSent(ticket) && !closed(ticket.status)) {
       return div().flex_none().text_size(11).text_color(t.dim)
         .tooltip("This request came with the project files, not from you in this Herdr: it is not sent to the lead")
         .child(compact ? "↛" : "not sent");
@@ -1199,7 +1250,8 @@ export class TicketsPart {
     const { id, status, title, detail, updated_at, paused_at } = ticket;
     const dev = ticketDev(ticket, live, this);
     const grouped = this.layout === "board";
-    const narrow = (grouped && !this.wide) || dev.held || dev.mismatch || (dev.lead && !grouped);
+    const narrow = (grouped && !this.wide) || dev.held || dev.mismatch || (dev.lead && !grouped)
+      || (expectsDev(ticket) && !dev.terminal && (ticket.waiting_on?.length || queuedRequest(ticket)));
     const badge = this.activityBadge(t, ticket, live, Boolean(ticket.waiting_on?.length));
     const progress = ticketProgress(ticket);
     const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
@@ -1239,7 +1291,7 @@ export class TicketsPart {
         details.child(h_flex().flex_none().items_center().text_size(11).text_color(t.dim)
           .when(!narrow, (el) => el.w(width)).when(Boolean(content), (el) => el.child(content)));
       };
-      cell(dev.lead ? 198 : 80, ticketOwner(t, ticket.assignee, dev, true));
+      cell(dev.lead ? 198 : !dev.terminal && dev.label ? 100 : 80, ticketOwner(t, ticket.assignee, dev, true));
       cell(156, (estimate || spent) && h_flex().gap(5).tooltip(info)
         .when(Boolean(estimate), (line) => line.child(div().child(`est ${estimate}`)))
         .when(Boolean(spent), (line) => line.child(div().text_color(overEstimate(ticket) ? t.ansi3 : t.dim)
@@ -1279,7 +1331,7 @@ export class TicketsPart {
 
   card(t, ticket, live) {
     const { id, title, detail, status } = ticket;
-    const dev = ticketDev(ticket, live, this), tint = dev.terminal?.tint;
+    const dev = ticketDev(ticket, live, this), tint = !dev.dim && dev.terminal?.tint;
     const badge = this.activityBadge(t, ticket, live);
     // Auto columns can get very narrow: keep titles on one line; the tooltip has the full text.
     const fit = this.view.boardWidth === "auto" && this.wide;
@@ -1419,6 +1471,10 @@ export class TicketsPart {
 
   render(t, seg, live) {
     this.nextDevDeadline = Infinity;
+    if (this.items?.some(ticket => ticket.ci)) this.nextDevDeadline = Date.now() + 60000;
+    for (const ticket of this.open || []) {
+      if (TicketsPart.matchDev(ticket, live)) this.binding(ticket).seen = true;
+    }
     const board = this.layout === "board";
     const root = v_flex().id("cxt-panel").min_h(0).min_w(0);
     if (board) root.size_full().overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5);

@@ -361,3 +361,15 @@ test("an Antigravity dev and its team badge tooltip show its weekly limit, effor
   assert.equal(agyRow.limits.map(l => l.label).join(","), "day,week");
   assert.equal(agyRow.roles.join("+"), "devs");
 });
+
+test("a live dev without agent status has a dim unknown state and no engine background", () => {
+  for (const opened of [false, true]) {
+    const card = render("feed", 640, true, { state: null, opened, session: { ...dev, state: "live" } })("claudex-dev-t2");
+    assert.equal(card[0].attrs.bg, theme.background);
+    assert.equal(card.find(el => el.kids.includes("unknown")).attrs.text_color, theme.dim);
+    assert.ok(!labels(card).includes("idle"));
+    const idle = render("feed", 640, true, { state: "idle", opened })("claudex-dev-t2");
+    assert.ok(labels(idle).includes("idle"));
+    assert.notEqual(idle[0].attrs.bg, theme.background);
+  }
+});

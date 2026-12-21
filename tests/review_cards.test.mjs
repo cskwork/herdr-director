@@ -144,7 +144,8 @@ test("dev numbers lead live, opened and review cards without changing counts or 
   delete dev.labels["claudex.number"];
   assert.ok(h.render().includes("Dev #7 · Update README"));
   dev.state = "exited";
-  assert.ok(h.render().includes("Dev #7 · T-1"));
+  assert.ok(h.render().includes("Last Dev #7 · T-1"));
+  assert.ok(h.tips.includes("last: Dev #7 · readme-overview"));
   assert.ok(h.labels.includes(ticket.title));
   assert.ok(h.labels.includes("0"));
   h.click();
@@ -459,9 +460,12 @@ test("inbox poll requires continuous idle on one local launch and turn, independ
 test("CI stays visible on review cards after worktree cleanup and links directly to the check", async () => {
   const h = host(), link = "https://github.com/acme/shop/actions/runs/7";
   h.git = main;
+  h.tickets[0].dev_number = 2;
   h.tickets[0].ci = { state: "failed", revision: "a".repeat(40), failures: [{ name: "Unit tests", link }] };
   await h.tick(2000);
   assert.ok(h.render().includes("CI failed"));
+  assert.ok(h.tips.some(tip => tip.includes("Target aaaaaaa") && tip.includes("In review")));
+  assert.ok(h.tips.includes("last: Dev #2 · readme-overview"));
   h.click("cxt-T-1-ci-dev");
   await h.drain();
   assert.equal(h.commands.at(-1).at(-1), link);
@@ -508,7 +512,7 @@ test("Board, List and Files share the verified live number and task and reject a
   dev.labels["claudex.instance"] = "replacement";
   assert.notEqual(files.devSig(), sig);
   render();
-  assert.equal(h.labels.filter(s => s === "Dev #2").length, 3);
+  assert.equal(h.labels.filter(s => s === "Last Dev #2").length, 3);
   assert.ok(!h.labels.includes("Dev #7") && !h.tips.some(t => t.includes("Fix login")));
   await h.tick(2000);
   assert.ok(h.render().includes("in review"));

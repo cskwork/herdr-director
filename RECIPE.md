@@ -80,7 +80,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      and mode, using the configured mode when the agent reports none. Full agents show session figures
      below. Click a live card to watch its terminal unless it already has its own pane.
      Below the live cards, each ticket in review whose dev has exited keeps a compact card while a linked
-     worktree has `claudex/<slug>` checked out. It shows **Dev #N ·** when saved on the ticket, followed
+     worktree has `claudex/<slug>` checked out. It shows a dim **Last Dev #N ·** when saved on the ticket, followed
      by the ticket ID, title, `in review` and branch.
      Click it to open the side panel's **Files** tab on that branch. With no cards, the list shows "No dev running." and a hint
      to ask the lead.
@@ -153,12 +153,18 @@ who is working alongside the owner. Hover for the owner, current activity, last 
 
 - A working **Dev #N** has a pulsing dot. Claudex checks the local terminal's project and full slug,
   plus the launch instance when known. The live number takes precedence over the saved number.
-  A stopped dev in review keeps a static dim dot and **stopped** on hover.
+  Until a live terminal reports its state, the dot is dim, the card has no engine tint and the
+  state reads **unknown**. A closed ticket or a ticket without a matching live dev shows its saved
+  number in dim text as **Last Dev #N**. Hover for `last: Dev #N · <slug>`. A later launch can reuse the number.
 - Otherwise, **Lead · preparing**, **reviewing**, **integrating** or **fixing** appears in the lead
   color for 30 minutes. Then it dims and gains a question mark. Hover to see how many minutes
   ago the lead set the activity.
 - **Dev working on a Lead ticket** or **Dev working on a You ticket** flags a different owner.
   **still working** warns when the dev is active despite a pause, block, dependency or decision wait.
+
+Hover over a **CI** badge to see the short commit SHA and how long ago Claudex checked it.
+Before the first check the tooltip gives the target and its registration age. In review it also
+explains whether the ticket awaits checks, failure verification, a manual check or final confirmation.
 
 A canceled dependency appears in red with
 instructions on hover. **Show done** includes done and canceled tickets with struck-through titles.
@@ -262,8 +268,11 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   - **Pause** rechecks the dev's address and identity after saving before attempting an interrupt.
     **Resume** asks the lead to continue. **Force now** asks the lead to do the ticket first and is
     hidden on `NOW` tickets.
-  - Queued actions reach the lead as one terminal line once it has been idle for 1.5 s. `dispatching`
-    blinks while waiting for pickup or dev startup. Requests imported with the project files are never
+  - Queued actions reach the lead as one terminal line once it has been idle for 1.5 s. **queued**
+    marks a request waiting for the lead. On an unpaused Dev ticket in `doing`, **dev starting**
+    blinks for up to two minutes after assigning the slug, until the terminal appears. Comments
+    leave the deadline unchanged. **dev stopped** appears at expiry or as soon as a previously
+    seen terminal disappears, even with a request still queued. Requests imported with the project files are never
     delivered. Only Lead and Dev tickets show `not sent` for these requests.
 
 ## Built from

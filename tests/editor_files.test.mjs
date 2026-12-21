@@ -282,10 +282,10 @@ test("stale Save then open stays put until explicit reload and never writes the 
   assert.equal(read(other), "untouched");
 });
 
-test("Tickets switches from dispatching to a static dev stopped pill on the first poll at two minutes", () => {
+test("dev startup expires two minutes from binding even with edits and no further board changes", () => {
   const { imports, labels, tooltips, loops } = ui();
-  const ticket = { id: "T-1", status: "doing", assignee: "dev", dev: "fix", updated_at: "2026-12-17T12:00:00Z" };
-  let now = Date.parse(ticket.updated_at) + 119500;
+  const ticket = { id: "T-1", status: "doing", assignee: "dev", dev: "fix", created_at: "2026-12-17T12:00:00Z" };
+  let now = Date.parse(ticket.created_at) + 119500;
   const TicketsPart = load("tickets", "TicketsPart", { ...imports, Date: class extends Date { static now() { return now; } } });
   const part = new TicketsPart("/repo"), live = new Map();
   part.items = part.open = [ticket];
@@ -293,15 +293,17 @@ test("Tickets switches from dispatching to a static dev stopped pill on the firs
   const render = () => {
     labels.length = tooltips.length = loops.length = 0;
     part.render({}, imports.div, live);
-    return labels.filter(label => ["dispatching", "dev stopped"].includes(label));
+    return labels.filter(label => ["dev starting", "dev stopped"].includes(label));
   };
-  assert.deepEqual(render(), ["dispatching"]);
+  assert.deepEqual(render(), ["dev starting"]);
+  assert.ok(tooltips.some(tip => tip.includes("fix · starting")));
   assert.deepEqual(loops, ["opacity"]);
   let redraws = 0;
   const cx = { notify() { redraws++; } };
   part.poll(cx);
   assert.equal(redraws, 0);
   now += 500;
+  ticket.updated_at = new Date(now).toISOString();
   part.poll(cx);
   assert.equal(redraws, 1);
   assert.deepEqual(render(), ["dev stopped"]);
@@ -309,33 +311,32 @@ test("Tickets switches from dispatching to a static dev stopped pill on the firs
   assert.ok(tooltips.includes("Its dev is not running. Ask the lead, or move the ticket to review or todo."));
   part.poll(cx);
   assert.equal(redraws, 1);
-  for (const updated of [undefined, "invalid", new Date(now + 60000).toISOString()]) {
-    ticket.updated_at = updated;
+  for (const created of [undefined, "invalid", new Date(now + 60000).toISOString()]) {
+    ticket.created_at = created;
     assert.deepEqual(render(), ["dev stopped"]);
   }
-  ticket.updated_at = new Date(now - 120000).toISOString();
-  live.set("fix", { state: "idle" });
-  assert.deepEqual(render(), []);
-  ticket.updated_at = new Date(now).toISOString();
-  assert.deepEqual(render(), []);
 });
 
-test("Ticket notification and pause rules take precedence over a missing dev", () => {
+test("queued requests and waits do not mask missing devs", () => {
   const { imports, labels } = ui();
   const TicketsPart = load("tickets", "TicketsPart", imports);
   const part = new TicketsPart("/repo");
-  const ticket = { status: "doing", assignee: "dev", dev: "fix", updated_at: "2000-01-01T00:00:00Z" };
+  const ticket = { status: "doing", assignee: "dev", dev: "fix", created_at: "2000-01-01T00:00:00Z" };
+  part.byId = new Map();
   const badges = changes => {
     labels.length = 0;
     part.row({}, { ...ticket, ...changes }, new Map());
-    return labels.filter(label => ["dispatching", "dev stopped"].includes(label));
+    return labels.filter(label => ["queued", "dev starting", "dev stopped"].includes(label)).sort();
   };
-  for (const notify_lead of ["new", "now", "reopen"]) {
-    assert.deepEqual(badges({ notify_lead, notify_queued: true }), ["dispatching"]);
-    assert.deepEqual(badges({ notify_lead, notify_queued: true, paused_at: ticket.updated_at }), []);
+  for (const notify_lead of ["new", "now", "reopen", "implement"]) {
+    const queued = { notify_lead, notify_queued: true };
+    assert.deepEqual(badges({ ...queued, dev: null }), ["queued"]);
+    assert.deepEqual(badges({ ...queued, waiting_on: ["T-4"] }), ["dev stopped", "queued"]);
+    assert.deepEqual(badges({ ...queued, paused_at: ticket.created_at }), []);
+    assert.deepEqual(badges({ ...queued, notify_queued: false }), ["dev stopped"]);
   }
-  assert.deepEqual(badges({ status: "done", notify_lead: "close", notify_queued: true }), ["dispatching"]);
-  for (const changes of [{ paused_at: ticket.updated_at }, { status: "review" }, { assignee: "lead" }, { dev: null }])
+  assert.deepEqual(badges({ status: "done", notify_lead: "close", notify_queued: true }), ["queued"]);
+  for (const changes of [{ paused_at: ticket.created_at }, { status: "review" }, { assignee: "lead" }, { dev: null }])
     assert.deepEqual(badges(changes), []);
 });
 
@@ -406,6 +407,7 @@ test("Files tracks live dev numbers in worktree tooltips and the Tickets map", (
   part.render();
   assert.equal(live.number, 5);
   assert.equal(live.task, "Fix login");
+  assert.match(part.devTag({}, { ...part.devs()[0], status: null }).tip, / · unknown\n/);
   const sig = part.devSig();
   labels["claudex.number"] = "2x";
   assert.notEqual(part.devSig(), sig);
