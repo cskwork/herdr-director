@@ -20,8 +20,10 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    (`claudex-update check --max-age 0`) and shows **Checking…**, then **✓ Up to date** or **Check failed** (reason
    on hover) for 5 s. When a release is known, from that click or the hourly check, it becomes **Update to vX** in
    the accent color. Hover for release notes. Settings → Changelog shows the same button.
-   **Lead outdated** appears when the lead's playbook is older or unknown. Hover for the versions and
-   last reminder. Click for **Tell it to re-read** (again when idle) or **Restart lead**. The badge
+   **Lead outdated** appears when the lead's playbook is older or unknown. **Lead hasn't read the playbook**
+   appears if the first turn ends or runs for two minutes without acknowledgement. Either badge triggers
+   one reminder when idle. Hover for details and the last reminder.
+   Click for **Tell it to re-read** (again when idle) or **Restart lead**. The badge
    disappears once the lead acknowledges the current playbook.
    The project and any notice follow. The notice shortens first and shows its full text on hover. A bare shell
    offers **Start lead** or **Start anyway**. On the right, **Integration** shows the project's current level
@@ -231,7 +233,8 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   selects the existing tab. In a remote space it shows "Claudex needs a local space. Remote spaces are not
   supported." The first open builds the layout (one pane action per 150 ms step) and focuses the lead.
 - **The lead pane** runs a shell that stays when the agent quits; the agent starts in the space's folder with
-  the playbook as its system prompt (Claude) or first message (Codex) and `mods/claudex/bin` first on its PATH.
+  its role and the full playbook in its system prompt (Claude) or the role and playbook path in its first
+  message (Codex) and `mods/claudex/bin` first on its PATH.
   **Start lead** types the lead command back into that shell.
 - **Dev cards**: click a live one to show its terminal in the bottom-right pane; **← Devs**, picking another, or the
   dev exiting brings the list back. A dev already open in a pane of its own is not clickable.
@@ -332,8 +335,8 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   clone of the repository: it installs the Claude Code skill (`~/.claude/skills/claudex/`), the **New tab >
   Claudex** entry in `programs.json`, the `mod:claudex` keys in `keys.json`, and optional copies of the tools in
   `~/.local/bin` (`--no-bin` skips them). Auto-update Git hooks are opt-in (`--hooks`). Everything it writes is
-  listed in `data/claudex/install.json`; `./install.sh --uninstall` removes it. Without the skill a Claude lead
-  falls back to reading `mods/claudex/lead/LEAD.md`.
+  listed in `data/claudex/install.json` and removed by `./install.sh --uninstall` if unchanged. A Claude lead
+  receives the playbook even without the skill.
 - **Requirements**: `git`, `python3` ≥ 3.9, Claude Code and/or the Codex CLI (both roles may use the same engine),
   and `hc` (installed with Herdr). `install.sh` checks Herdr, `hc`, `git` and Python before it changes anything;
   the bar names a missing Claudex tool or a `python3` that cannot run.

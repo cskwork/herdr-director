@@ -190,6 +190,42 @@ test("worktree, quoted env, safe Codex on first launch, Start, resume and fallba
   assert.equal(f.records().length, 4);
 });
 
+test("the full Claude playbook survives both Bash launch paths, Codex gets just the core and path", async t => {
+  const f = fixture(t), v = f.view();
+  const source = name => readFileSync(new URL("../mods/claudex/lead/" + name, import.meta.url), "utf8");
+  for (const name of ["claude-lead-prompt.md", "codex-lead-prompt.md", "LEAD.md"])
+    writeFileSync(f.mod + "/lead/" + name, source(name));
+  const core = source("claude-lead-prompt.md").trim()
+    .replace("{{PROJECT}}", f.folder).replace("{{LEAD_MD}}", f.mod + "/lead/LEAD.md");
+  assert.match(core, /Claudex lead.*Do not implement.*claudex-dev.*review.*integrate/s);
+  assert.match(core, /LEAD.md.*before your first action.*claudex-dev lead-sync --ack/is);
+  f.save({ lead: { engine: "claude", account: f.account } });
+  assert.ok(await v.loadSettings());
+  await v.loadPrompts();
+  const argv = v.leadArgv();
+  assert.ok(Buffer.byteLength(argv[2]) < 64 * 1024); // the whole bash -c script is one argument
+  f.ok(...argv);
+  const book = source("LEAD.md");
+  const update = book + "\nIt's literal: '$HOME' $(exit 19) `exit 20` {{PROJECT}} \"$&\"\n";
+  writeFileSync(f.mod + "/lead/LEAD.md", update);
+  await v.launchLead(v.owned.lead, "previous", f.cx);
+  const records = f.records();
+  assert.equal(records.length, 3);
+  for (const [i, { args, env }] of records.entries()) {
+    const index = args.indexOf("--append-system-prompt");
+    assert.ok(index >= 0);
+    assert.equal(args[index + 1], core + "\n\n" + (i ? update : book));
+    assert.equal(env.CLAUDE_CONFIG_DIR, f.account);
+  }
+  assert.doesNotMatch(JSON.stringify(f.sent), /playbook|lead-sync/);
+  f.save({ lead: { engine: "codex" } });
+  assert.ok(await v.loadSettings());
+  f.ok(...v.leadArgv());
+  const message = f.records().at(-1).args.at(-1);
+  assert.ok(message.startsWith(core));
+  assert.ok(message.length < 1024 && message.includes("greet the user"));
+});
+
 test("environment beats config, Claude settings and safe mode on all paths, default account", async (t) => {
   const f = fixture(t), v = f.view();
   f.save({ lead: { model: "opus", effort: "max", mode: "safe" } });

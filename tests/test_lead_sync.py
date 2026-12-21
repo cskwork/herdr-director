@@ -44,6 +44,7 @@ def test_registration_ack_and_installed_bytes(app):
     assert entry["engine"] == "codex" and entry["project"] == str(path.parents[4])
     assert entry["playbook"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert entry["started_at"] > 10**12 and entry["acked_at"] is entry["notified"] is None
+    assert json.loads(mod("observe", "t1", "1").stdout)["acked_at"] is None
     assert stat.S_IMODE(registry.stat().st_mode) == 0o600
     (data / "install.json").write_text('{"version":"0.1.26"}')
     before = cli("lead-sync")
@@ -119,9 +120,10 @@ def test_resume_does_not_acknowledge_a_new_playbook(app):
     mod("resume")
     assert not json.loads(cli("lead-sync", "--json", code=1).stdout)["current"]
     mod("start")
-    cli("lead-sync", "--ack")
+    ack = json.loads(cli("lead-sync", "--ack", "--json").stdout)
     mod("resume")
     assert "current" in cli("lead-sync").stdout
+    assert json.loads(mod("observe", "t1", "1").stdout)["acked_at"] == ack["acked_at"] > 0
     path.write_text("new")
     for _ in range(2):
         mod("end")

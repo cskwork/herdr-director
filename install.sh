@@ -209,6 +209,7 @@ if action == "uninstall" and legacy:
          f"then ./install.sh --uninstall.")
 
 targets = []  # (label, destination, source)
+account_links = set()
 if action == "install":
     targets.append(("mods/claudex", herdr / "mods/claudex", here / "mods/claudex"))
     if tools == "yes":
@@ -217,10 +218,26 @@ if action == "install":
     targets += [("skills/claudex/SKILL.md", skills / "claudex/SKILL.md", here / "skill/SKILL.md"),
                 ("skills/claudex/LEAD.md", skills / "claudex/LEAD.md", here / "mods/claudex/lead/LEAD.md"),
                 ("data/claudex/lead", data / "lead", here / "mods/claudex/lead")]
+    try:
+        accounts = json.loads((data / "config.json").read_text()).get("accounts", {}).get("claude")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        accounts = None
+    for name in accounts if isinstance(accounts, list) else ():
+        if not isinstance(name, str) or not name.strip():
+            continue
+        try:
+            account = Path(os.path.expanduser(name))
+            if not account.is_absolute() or not account.is_dir() or account.resolve() == (Path.home() / ".claude").resolve():
+                continue
+            dest = (account / "skills").resolve() / "claudex"
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if dest != skills.resolve() / "claudex" and (not os.path.lexists(dest) or dest.is_symlink()):
+            account_links.add(dest)
 
 # Never write into the checkout itself, nor replace a folder that contains it.
 root = Path(os.path.realpath(here))
-for path in [d for _, d, _ in targets] + [Path(p) for p in owned]:
+for path in [d for _, d, _ in targets] + list(account_links) + [Path(p) for p in owned]:
     real = Path(os.path.realpath(path.parent)) / path.name
     if real == root or root in real.parents or real in root.parents:
         fail(f"{path} overlaps this checkout ({here}): point HERDR_APP_HOME, CLAUDEX_BIN and CLAUDE_SKILLS "
@@ -255,7 +272,7 @@ if conflicts:
          + "".join(f"  {p}\n" for p in conflicts)
          + "Move them away, or rerun with --backup to move them to " + str(data / "backup") + " first.")
 
-keep_paths = {str(d) for _, d, _ in targets}
+keep_paths = {str(d) for _, d, _ in targets} | {str(d) for d in account_links}
 prune = []  # (path, entry, still unchanged?)
 for path, e in owned.items():
     if path not in keep_paths:
@@ -393,6 +410,26 @@ try:
         if step == "keep":
             state[str(dest)] = {"path": str(dest), "label": label, "fp": want}
             print(f"  {dest} (up to date)")
+    for dest in sorted(account_links):
+        # Always a directory link, even in copy mode. Never replace a user's skill.
+        target = skills / "claudex"
+        want = {"kind": "link", "target": str(target)}
+        try:
+            dest.parent.mkdir(exist_ok=True)
+            if dest.is_symlink():
+                previous = fingerprint(dest)
+                if previous != want and previous == owned.get(str(dest), {}).get("fp"):
+                    dest.unlink()
+            dest.symlink_to(target)
+            print(f"  {dest} -> {target}")
+        except FileExistsError:
+            if not dest.is_symlink() or fingerprint(dest) != want:
+                print(f"  {dest} already exists: left in place")
+                continue
+        except OSError as exc:
+            print(f"  Could not link {dest}: {exc}", file=sys.stderr)
+            continue
+        state[str(dest)] = {"path": str(dest), "label": "account/claudex", "fp": want}
     for path, unchanged in prune:
         if unchanged:
             remove(path)

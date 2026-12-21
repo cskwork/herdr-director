@@ -3105,8 +3105,68 @@ test("playbook badge, one reminder per hash, manual retry, restart and acknowled
   assert.equal(view.restartPending.target, view.owned.lead);
   view.restartPending = null;
   stamp.current = true;
+  stamp.acked_at = h.now;
   await tick(8);
-  assert.ok(!render().includes("Lead outdated"));
+  assert.equal(view.outdated, null);
+});
+
+test("a current launch stamp needs an acknowledgement after a real turn, even with cached files", async () => {
+  const { h, view, term, tick, stamp, render, open } = await playbookHost();
+  const registry = "/app/data/claudex/leads.json", label = "Lead hasn't read the playbook";
+  stamp.current = true;
+  stamp.acked_at = null;
+  h.files[registry] = "started";
+  await tick(250); // a terminal can already have a nonzero turn counter at launch
+  assert.ok(!render().includes(label));
+  assert.equal(h.keys.length, 0);
+  term.status = "working";
+  await tick(1);
+  term.status = "idle"; // no turn increment, shorter than a registry poll
+  await tick(16);
+  assert.ok(render().includes(label));
+  assert.ok(open().includes("Tell it to re-read") && render().includes("Restart lead"));
+  assert.equal(h.keys.length, 1);
+  assert.match(h.keys[0][2], /Re-read .*LEAD.md in full.*claudex-dev lead-sync --ack.*No new authorization\.$/);
+  term.turn++;
+  await tick(24);
+  assert.equal(h.keys.length, 1);
+  assert.equal(stamp.notified, stamp.current_playbook);
+  view.firstLeadTurn = view.syncedLead = null; // reload with this session idle
+  await tick(16);
+  assert.ok(render().includes(label));
+  assert.equal(h.keys.length, 1);
+  stamp.acked_at = h.now;
+  h.files[registry] = "acknowledged";
+  await tick(10);
+  assert.equal(view.outdated, null);
+  assert.ok(!render().includes(label));
+});
+
+test("a long first turn raises the badge at two minutes and waits for idle to remind", async () => {
+  const { h, term, stamp, tick, render } = await playbookHost();
+  stamp.current = true;
+  term.status = "working";
+  await tick(239);
+  assert.ok(!render().includes("Lead hasn't read the playbook"));
+  await tick(10);
+  assert.ok(render().includes("Lead hasn't read the playbook"));
+  assert.equal(h.keys.length, 0);
+  term.status = "done";
+  await tick(12);
+  assert.equal(h.keys.length, 1);
+});
+
+test("a turn between samples only flags an unacknowledged session", async () => {
+  for (const acked of [true, false]) {
+    const { h, term, stamp, tick, render } = await playbookHost();
+    stamp.current = true;
+    stamp.acked_at = acked ? h.now : null;
+    await tick(8);
+    term.turn++;
+    await tick(16);
+    assert.equal(render().includes("Lead hasn't read the playbook"), !acked);
+    assert.equal(h.keys.length, acked ? 0 : 1);
+  }
 });
 
 test("playbook reminders skip devs and shells, recheck core status and retry failed sends", async () => {

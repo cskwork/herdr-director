@@ -1510,6 +1510,26 @@ def test_label_project_skips_unavailable_hc(tmp_path, monkeypatch, error):
     cd.label_project(str(tmp_path))
 
 
+def test_start_claude_links_installed_skill_only_for_launch(started, settings, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    skill = tmp_path / ".claude/skills/claudex"
+    skill.mkdir(parents=True)
+    account = tmp_path / ".claude-work"
+    account.mkdir()
+    settings.write(state={"projects": {settings.root: {"dev": {"engine": "claude", "account": str(account)}}}})
+    dest = account / "skills/claudex"
+    started([None, ("idle", 0)])
+    cd.start("fix", str(tmp_path), dry_run=True)
+    assert not dest.parent.exists()
+    assert cd.start("fix", str(tmp_path)).fresh
+    assert dest.is_symlink() and dest.readlink() == skill
+    dest.unlink()
+    dest.write_text("mine")
+    started([None, ("idle", 0)])
+    assert cd.start("next", str(tmp_path)).fresh
+    assert not dest.is_symlink() and dest.read_text() == "mine"
+
+
 def test_start_claude_answers_trust_and_bypass_dialogs(started, tmp_path, monkeypatch):
     """Claude in yolo: the trust dialog gets enter, the bypass warning down+enter, each once."""
     hc = started([None, "starting", "starting", "starting", ("idle", 0)])

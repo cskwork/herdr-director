@@ -250,6 +250,9 @@ folder). `--link` symlinks instead of copying. It merges one `programs.claudex` 
 `--menu`. For a Herdr home other than `~/.config/herdr-app`, it appends `--home` and the absolute home path
 as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 
+- In both modes the installer links `skills/claudex` in existing extra `accounts.claude` folders
+  from `config.json` to the installed skill directory. Update links owned by the installer when
+  the target moves. Leave an existing file or directory in place even with `--backup`.
 - **Before any change** it checks `herdr-app`, `hc`, `git`, `python3` ≥ 3.9, runs `herdr-app check`, reads both
   JSON files (invalid JSON or a non-object stops it), and plans every path. Destinations that overlap the checkout
   are refused. One engine is enough for both roles in Settings. If neither Claude Code nor Codex is found,
@@ -400,7 +403,11 @@ The mod uses tools in `$HERDR_APP_HOME/mods/claudex/bin` via `python3` or `bash`
 in the bar. The lead inherits this directory first on `PATH` and the app's non-default `HERDR_APP_HOME`.
 If the lead's tools lack execute permission, temporary launchers invoke them through their interpreters.
 The mod looks for each lead prompt and `LEAD.md` under `mods/claudex/lead` first and uses the legacy
-`data/claudex/lead` copy when missing.
+`data/claudex/lead` copy when missing. Both engines get the role from `claude-lead-prompt.md` and
+instructions to read the entire playbook and run `claudex-dev lead-sync --ack` before work.
+Claude gets that core followed by the full playbook as one `--append-system-prompt` argument,
+including on resume. This works without the skill or file access by the agent. Codex gets the core
+and playbook path in its first message on fresh starts.
 
 ## Lead playbook and `claudex-dev lead-sync [--ack] [--json]`
 
@@ -418,20 +425,25 @@ the data directory and replace the file atomically with mode 0600. A typical ent
 
 - Times are epoch milliseconds. Start and restart stamp the SHA-256 of the installed `LEAD.md` bytes
   (mod first, legacy copy second). The version in `install.json` is for display only. An owned running
-  lead discovered without a record starts with null playbook and version. A resumed conversation gets
-  no initial prompt, so `resumed_from` retains its previous playbook and version, unknown if absent,
+  lead discovered without a record starts with null playbook and version. A resumed conversation keeps
+  its previous playbook, version and acknowledgement in `resumed_from`, unknown if absent,
   until acknowledgement. A failed resume falls back to a fresh launch. On exit the launcher sets
   `ended_at` so the shell is silent while the prior reading remains available for a restart.
 - From the registered `HC_TERMINAL_ID`, `lead-sync` reports the effective reading and installation.
-  JSON includes `terminal`, `known`, `current`, `playbook`, `version`, `current_playbook`, `current_version`
-  and absolute `path`. Exit 0 means current, 1 outdated or unreadable and 2 unknown lead. After reading
+  JSON includes `terminal`, `known`, `current`, `playbook`, `version`, `current_playbook`, `current_version`,
+  effective `acked_at` and absolute `path`. Exit 0 means current, 1 outdated or unreadable and 2 unknown lead. After reading
   in full, `--ack` records the current hash, version and `acked_at`. An unknown terminal cannot register itself.
 - Both CLIs warn an outdated lead once per invocation on stderr. The optional `installed` cache in each
   entry lets them check file identities and reuse the hash and display version with one registry read.
   A changed file triggers a fresh lookup. Unregistered terminals receive no warning.
-- The mod sends one reminder per installed hash to its verified idle lead, independently of Wake on events.
+- **Lead outdated** means the effective hash is unknown or differs from the installed playbook.
+  A matching launch stamp alone does not confirm reading. With no acknowledgement, the bar shows
+  **Lead hasn't read the playbook** after the first observed turn ends or runs for two minutes.
+  An idle session awaiting its first request gets no reminder. A current acknowledgement clears either badge.
+- For either badge the mod sends one reminder per installed hash to its verified idle lead, independently of Wake on events.
   It shares the event turn guard. A successful send records `notified` (hash) and `notified_at`.
-  **Tell it to re-read** requests another reminder when idle. A reminder grants no authorization.
+  **Tell it to re-read** requests another reminder when idle. **Restart lead** uses the normal guarded restart.
+  A reminder grants no authorization.
 
 ## Shared lead context
 
@@ -508,6 +520,10 @@ keeps the pick (`account`), the mod and `claudex-dev` apply it.
   (`env -u CLAUDE_CONFIG_DIR mise claude` → `env CLAUDE_CONFIG_DIR='<dir>' mise claude`). Without `env`, leading
   `VAR=value` words are treated the same way. `claudex-dev` also turns leading `VAR=value` words of any base
   command into `env VAR=value` with `$VAR` and `~` expanded (`hc run` has no shell).
+- **Claude skill**. At launch (including resume, excluding dry runs), create or correct the
+  `<account>/skills/claudex` symlink for an extra Claude account. Use the installed skill directory
+  recorded in `install.json`, defaulting to `~/.claude/skills/claudex`. Preserve existing files
+  and directories. A link failure does not stop the engine.
 - **Resume**. Before stopping the lead, read its live `claudex-status`. Resume only with a known session ID
   when the running engine and resolved `account.dir` match the selected engine and effective config folder.
   If either is unknown or changed, or the resume command fails, start a new session with the lead prompt.

@@ -79,6 +79,38 @@ def manifest(c):
     return json.loads((c.data / "install.json").read_text())
 
 
+@pytest.mark.parametrize("flags", [[], ["--link"]])
+def test_extra_claude_skills_on_install_and_lead_launch(clone, flags):
+    c = clone
+    work = c.home / ".claude-work"
+    work.mkdir()
+    custom = c.home / "other's account"
+    existing = custom / "skills/claudex"
+    existing.mkdir(parents=True)
+    (existing / "mine").write_text("keep")
+    (c.data / "config.json").write_text(json.dumps({"accounts": {
+        "claude": ["~/.claude-work", str(custom), "~/missing"], "codex": [str(c.home)]}}))
+    c.install("--backup", *flags)
+    dest = work / "skills/claudex"
+    assert dest.is_symlink() and dest.readlink() == c.skills / "claudex"
+    assert (dest / "SKILL.md").is_file() and (dest / "LEAD.md").is_file()
+    assert not (c.home / "missing").exists()
+    for action in ("start", "resume"):
+        dest.unlink()
+        if action == "resume":
+            dest.symlink_to(c.home / "old-skill")
+        for folder in (work, custom):
+            c.run(c.tools / "claudex-dev", "_lead", action, c.data, c.repo, "claude",
+                  HC_TERMINAL_ID="t1", CLAUDE_CONFIG_DIR=str(folder))
+        assert dest.readlink() == c.skills / "claudex"
+        assert not existing.is_symlink() and (existing / "mine").read_text() == "keep"
+    moved = c.home / "moved skills"
+    c.run("./install.sh", *flags, HERDR_APP_HOME=str(c.app), CLAUDEX_BIN=str(c.tools), CLAUDE_SKILLS=str(moved))
+    assert dest.readlink() == moved / "claudex"
+    c.install("--uninstall")
+    assert not dest.is_symlink() and (existing / "mine").read_text() == "keep"
+
+
 # Contributor README check
 
 @pytest.mark.parametrize("path", ["install.sh", "mods/claudex/main.js", "mods/claudex/lead/LEAD.md",

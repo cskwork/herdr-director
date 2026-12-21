@@ -72,6 +72,10 @@ In your project's Herdr space, choose **New tab → Claudex**. Keep the tab on s
 - If the space is not a Git project, the bar says so. Open a space in your project folder, or click
   **Start anyway** to run the lead in the folder shown.
 
+Claude Code receives its role and the full lead playbook in its system prompt, even if the
+`claudex` skill is unavailable. Codex receives the same role and a path to the playbook in
+its first message. Both leads must read it in full and run `claudex-dev lead-sync --ack` before work.
+
 ### 3. Ask for something
 
 Type a request in the lead terminal on the left, for example:
@@ -402,6 +406,12 @@ hover over it to see what's new, then click it. Commit or stash any tracked chan
 The button pulls the latest version and reruns the installer with your saved options.
 Then click **Restart lead** in the bar.
 
+**Lead outdated** means the running lead has an older or unknown playbook. **Lead hasn't read
+the playbook** means Claudex has no acknowledgement of the current playbook after the first
+turn ends or runs for two minutes. In either case Claudex sends one reminder when the lead is
+idle, even with **Wake on events** off. The reminder grants no new permissions. Click the badge
+for **Tell it to re-read** or **Restart lead**. Acknowledging the current playbook clears the badge.
+
 Versions older than 0.1.3 have no Update button. Update them once by hand from your Claudex clone,
 repeating any `--link` or `--no-bin` option you installed with:
 
@@ -414,7 +424,11 @@ git pull && ./install.sh
 
 The installer adds the Herdr extension, the **New tab** entry, editor shortcuts and the lead's instructions.
 It installs the Claude Code skill and copies the command-line tools to `~/.local/bin`.
-Use `--no-bin` to skip those copies: Claudex runs its own copies from the extension folder.
+Use `--no-bin` to skip those copies. Claudex runs its own copies from the extension folder.
+
+The installer links the skill into extra Claude folders listed in `config.json` under `accounts.claude`.
+When you launch a Claude lead or dev on another account, Claudex also creates or corrects the
+`skills/claudex` link there. Existing files and directories stay in place.
 
 Claudex keeps its data in `~/.config/herdr-app/data/claudex/` (Herdr's default). The installer records
 its files in `install.json` there and backs up files you edited under `backup/` before replacing them.

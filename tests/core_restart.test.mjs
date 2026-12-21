@@ -205,7 +205,7 @@ test("a reboot resumes the latest verified lead session with a fresh fallback in
     assert.deepEqual(h.execs.filter(([cmd, , op]) => cmd === "test" && op === "-ef"),
       [["test", "/home/test/." + key, "-ef", h.alias]]);
     assert.match(h.files[script], key === "claude"
-      ? /'claude'.*'--resume' 'last-session' \|\| .*'claude'.*'--append-system-prompt'/
+      ? /'claude'.*'--append-system-prompt'.*'--resume' 'last-session' \|\| .*'claude'.*'--append-system-prompt'/s
       : /'codex'.*'resume' 'last-session' \|\| .*'codex'.*'You are the Claudex tech lead/);
     assert.doesNotMatch(h.files[script], /first-session/);
   }

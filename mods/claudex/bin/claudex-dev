@@ -397,6 +397,37 @@ def _resolve_account(engine: str, saved: str, account: str | None, multi: bool) 
     return saved
 
 
+def ensure_claude_skill(data: Path, account: str) -> None:
+    """Use the installed directory, including custom CLAUDE_SKILLS and --link installs."""
+    if not account or not Path(account).is_absolute():
+        return
+    try:
+        folder = Path(account)
+        if not folder.is_dir() or folder.resolve() == (Path.home() / ".claude").resolve():
+            return
+        skill = Path.home() / ".claude/skills/claudex"
+        files = _read_json(data / "install.json").get("files")
+        for item in files if isinstance(files, list) else ():
+            if isinstance(item, dict) and item.get("label") == "skills/claudex/SKILL.md":
+                path = item.get("path")
+                if isinstance(path, str) and Path(path).is_absolute():
+                    skill = Path(path).parent
+                break
+        dest = folder / "skills/claudex"
+        dest.parent.mkdir(exist_ok=True)
+        if dest.parent.resolve() == skill.parent.resolve():
+            return
+        if dest.is_symlink():
+            if dest.readlink() == skill:
+                return
+            dest.unlink()  # A previous installation can point at a different skill folder.
+        dest.symlink_to(skill)
+    except FileExistsError:
+        pass  # Includes user directories and a concurrent launch of the same account.
+    except (OSError, ValueError, RuntimeError) as exc:
+        log.warning("Cannot link the Claudex skill for %s: %s", account, exc)
+
+
 def _canon_dev(dev: dict) -> dict:
     """dev settings with alias keys (`antigravity`) read as their engine (`agy`); the canonical entry wins."""
     dev = dict(dev)
@@ -1702,6 +1733,7 @@ def lead_status(terminal: str, entry: dict | None, installed: dict) -> dict:
     read = (entry or {}).get("resumed_from", entry) or {}
     return {"terminal": terminal, "known": entry is not None, "path": installed["path"],
             "current": bool(installed["playbook"] and read.get("playbook") == installed["playbook"]),
+            "acked_at": read.get("acked_at"),
             "playbook": read.get("playbook"), "version": read.get("version"),
             "current_playbook": installed["playbook"], "current_version": installed["version"]}
 
@@ -1765,7 +1797,7 @@ def sync_lead(data: Path, terminal: str, action: str, project: str = "", engine:
             }
             if action == "resume":
                 read = prior.get("resumed_from", prior)
-                entry["resumed_from"] = {key: read.get(key) for key in stamp}
+                entry["resumed_from"] = {key: read.get(key) for key in (*stamp, "acked_at")}
         if action == "end" and entry:
             entry["ended_at"] = now
         if entry is None or entry.get("ended_at"):
@@ -1797,6 +1829,8 @@ def mod_lead(action: str, data: str, project: str, engine: str, terminal: str = 
              notified: str = "", started: str = "0") -> None:
     if action not in ("start", "resume", "observe", "notified", "end") or engine not in LEAD_ENGINES:
         raise ValueError("invalid lead registration")
+    if engine == "claude" and action in ("start", "resume"):
+        ensure_claude_skill(Path(data), os.environ.get("CLAUDE_CONFIG_DIR", ""))
     result = sync_lead(Path(data), terminal or os.environ["HC_TERMINAL_ID"], action, project, engine,
                        int(created), notified, int(started))
     if terminal:
@@ -1897,6 +1931,8 @@ def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec, mandate
             items = check_dispatch(dev, mandate, len(peers))  # removal can outlast the remaining mandate
         # A concurrent creator could acquire the name between lookup and run.
         dev = DevTerminal(name, root, launch=launch, instance=instance, fresh=True)
+        if spec.engine == "claude":
+            ensure_claude_skill(SETTINGS_DIR, spec.account)
         hc(*args)
         info = dev.lookup()
         if info is None:
