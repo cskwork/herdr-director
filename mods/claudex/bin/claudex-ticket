@@ -1692,7 +1692,12 @@ def label_project(root: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    logging.basicConfig(level=logging.DEBUG if os.environ.get("CLAUDEX_DEBUG") else logging.WARNING,
+    debug = os.environ.get("DIRECTOR_DEBUG")
+    if "CLAUDEX_DEBUG" in os.environ:
+        if debug is not None and debug != os.environ["CLAUDEX_DEBUG"]:
+            print("Warning: DIRECTOR_DEBUG and CLAUDEX_DEBUG differ. Using CLAUDEX_DEBUG.", file=sys.stderr)
+        debug = os.environ["CLAUDEX_DEBUG"]
+    logging.basicConfig(level=logging.DEBUG if debug else logging.WARNING,
                         format="claudex-ticket: %(message)s")
     terminal = os.environ.get("HC_TERMINAL_ID")
     if terminal:

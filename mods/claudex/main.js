@@ -1184,7 +1184,11 @@ export default class Claudex extends View {
     // without evaluating the command or reading unrelated environment values into the view.
     const result = await exec("python3", ["-I", "-c", `import json, os, re, shlex, sys
 engine, fallback, directory, *tools = sys.argv[1:]
-words = shlex.split(os.environ.get("CLAUDEX_" + engine.upper()) or fallback)
+key = engine.upper()
+new, old = os.environ.get("DIRECTOR_" + key), os.environ.get("CLAUDEX_" + key)
+if new is not None and old is not None and new != old:
+    print(f"Warning: DIRECTOR_{key} and CLAUDEX_{key} differ. Using CLAUDEX_{key}.", file=sys.stderr)
+words = shlex.split((old if old is not None else new) or fallback)
 for i, word in enumerate(words):
     if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
         break
@@ -1196,8 +1200,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 `, lead.engine, this.engineBase(lead.engine, snapshot), lead.account,
       ...[...leadTools, "claudex-status", "claudex-accounts", "claudex-statusline"].map(toolPath)])
       .catch(() => { throw new Error("Cannot run python3 to prepare the lead"); });
-    if (result.code !== 0) throw new Error(`Cannot parse the ${lead.engine} command. Check config.json and CLAUDEX_${lead.engine.toUpperCase()}.`);
+    if (result.code !== 0) throw new Error(`Cannot parse the ${lead.engine} command. Check config.json, DIRECTOR_${lead.engine.toUpperCase()} and CLAUDEX_${lead.engine.toUpperCase()}.`);
     const [words, dir, missing, shell] = JSON.parse(result.stdout);
+    if (result.stderr?.startsWith("Warning: DIRECTOR_")) snapshot.notice = result.stderr.trim();
     snapshot.leadShellName = base(shell || "bash");
     snapshot.toolError = missing.length ? `Missing ${missing.join(", ")} in ${modDir()}/bin` : null;
     if (lead.account && lead.account !== "default" && !dir) snapshot.notice = `Lead account folder not found: ${lead.account} (the default is used).`;
@@ -1333,9 +1338,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   async loadPrompts() {
     const dir = `${modDir()}/lead`, legacy = `${settingsDir()}/lead`;
-    const fallback = "You are the Claudex tech lead of {{PROJECT}}. Delegate implementation to devs with `claudex-dev`, "
-      + "review and integrate. Read {{LEAD_MD}} in full before acting, then run `claudex-dev lead-sync --ack`. "
-      + "Run `claudex-dev context` and read the handoff before acting.";
+    const fallback = "You are the Director tech lead of {{PROJECT}}. Delegate implementation to devs with `director-dev`, "
+      + "review and integrate. `director-*` and `claudex-*` are equivalent. Accept both `Claudex:` and `Director:` message prefixes. "
+      + "Read {{LEAD_MD}} in full before acting, then run `director-dev lead-sync --ack`. "
+      + "Run `director-dev context` and read the handoff before acting.";
     try {
       const current = await readTextFile(`${dir}/LEAD.md`);
       const book = current ?? await readTextFile(`${legacy}/LEAD.md`);
@@ -1361,12 +1367,12 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     // Some gallery copies lose executable bits. Provide short-lived launchers for those tools only.
     const bin = `${modDir()}/bin`;
     lines.push(`lead_path=${quote(bin)}:${this.leadBase.path == null ? '"$PATH"' : quote(this.leadBase.path)}`);
-    for (const name of leadTools) {
+    for (const name of [...leadTools, ...leadTools.map(tool => tool.replace("claudex-", "director-"))]) {
       const path = quote(toolPath(name));
       lines.push(`if [[ -f ${path} && ! -x ${path} ]]; then`,
         '  if [[ -z ${shims:-} ]]; then',
         '    shims=$(mktemp -d) || exit 1',
-        '    trap \'rm -f -- "$shims"/claudex-*; rmdir -- "$shims"\' EXIT',
+        '    trap \'rm -f -- "$shims"/claudex-* "$shims"/director-*; rmdir -- "$shims"\' EXIT',
         '    lead_path="$shims:$lead_path"', '  fi',
         `  printf '%s\\n' '#!/bin/sh' ${quote(`exec ${interpreter(name)} ${path} "$@"`)} > "$shims/${name}" && chmod 700 "$shims/${name}" || exit 1`, "fi");
     }

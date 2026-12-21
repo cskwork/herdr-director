@@ -53,7 +53,7 @@ def clone(tmp_path):
     seed = tmp_path / "seed"
     git("init", "-q", "-b", "main", seed, cwd=tmp_path)
     for folder in ("mods", "skill", "hooks"):
-        shutil.copytree(ROOT / folder, seed / folder)
+        shutil.copytree(ROOT / folder, seed / folder, symlinks=True)
     shutil.copy2(ROOT / "install.sh", seed)
     shutil.copy2(ROOT / "VERSION", seed)
     git("add", ".", cwd=seed)
@@ -129,8 +129,6 @@ def test_extra_claude_skills_on_install_and_lead_launch(clone, flags):
     assert not (c.home / "missing").exists()
     for action in ("start", "resume"):
         dest.unlink()
-        if action == "resume":
-            dest.symlink_to(c.home / "old-skill")
         for folder in (work, custom):
             c.run(c.tools / "claudex-dev", "_lead", action, c.data, c.repo, "claude",
                   HC_TERMINAL_ID="t1", CLAUDE_CONFIG_DIR=str(folder))
@@ -279,6 +277,9 @@ def test_checkout_skip_and_retry(clone):
     c.install("--hooks")
     checks = c.home / "checks"
     initial = checks.read_text()
+    c.git("checkout", "-q", "next", DIRECTOR_NO_AUTO_UPDATE="1")
+    conflict = c.git("checkout", "-q", "main", DIRECTOR_NO_AUTO_UPDATE="0", CLAUDEX_NO_AUTO_UPDATE="1")
+    assert conflict.stderr.count("Warning:") == 1
     c.git("checkout", "-q", "next", CLAUDEX_NO_AUTO_UPDATE="1")
     c.git("checkout", "--", "mods/claudex/main.js")
     assert checks.read_text() == initial
@@ -556,6 +557,7 @@ def test_no_bin(clone):
     assert not any(c.tools.iterdir())
     assert manifest(c)["options"] == {"bin": False}
     assert (c.app / "mods/claudex/bin/claudex-dev").is_file()
+    assert (c.app / "mods/claudex/bin/director-dev").is_file()
 
 
 def test_overlapping_destination_is_refused(clone):
@@ -788,3 +790,110 @@ def test_uninstall_keeps_a_changed_menu_entry(clone):
     result = c.install("--uninstall")
     assert json.loads((c.app / "programs.json").read_text())["programs"]["claudex"]["name"] == "Mine"
     assert "left in place" in result.stdout
+
+
+TOOLS = ("accounts", "dev", "open", "restart-lead", "status", "statusline", "ticket", "update", "watch")
+
+
+@pytest.mark.parametrize("flags", [[], ["--link"]])
+def test_director_aliases_install_rerun_and_remove(clone, flags):
+    c = clone
+    c.install("--check")
+    assert not c.tools.exists()
+    c.install(*flags)
+    first = manifest(c)["files"]
+    c.install(*flags)
+    assert manifest(c)["files"] == first
+    paths = {e["path"] for e in first}
+    for cmd in TOOLS:
+        for directory in (c.tools, c.app / "mods/claudex/bin"):
+            alias, old = (directory / (brand + "-" + cmd) for brand in ("director", "claudex"))
+            assert alias.samefile(old) and os.access(alias, os.X_OK)
+        assert all(str(c.tools / (brand + "-" + cmd)) in paths for brand in ("director", "claudex"))
+    for name in ("director", "claudex"):
+        assert f"name: {name}\n" in (c.skills / name / "SKILL.md").read_text()
+        assert (c.skills / name / "LEAD.md").read_bytes() == (c.repo / "mods/claudex/lead/LEAD.md").read_bytes()
+    c.install("--uninstall")
+    assert not any(c.tools.iterdir()) and not any(c.skills.iterdir())
+
+
+def test_check_validates_both_families(clone):
+    for name in ("director-dev", "claudex-dev"):
+        path = clone.repo / "mods/claudex/bin" / name
+        path.rename(path.with_suffix(".missing"))
+        result = clone.install("--check", check=False)
+        assert result.returncode and name in result.stderr
+        path.with_suffix(".missing").rename(path)
+
+
+def test_foreign_alias_inside_the_mod_is_not_overwritten(clone):
+    c = clone
+    c.install()
+    alias = c.app / "mods/claudex/bin/director-dev"
+    alias.unlink()
+    alias.write_text("foreign")
+    result = c.install("--backup", check=False)
+    assert result.returncode and str(alias) in result.stderr and alias.read_text() == "foreign"
+
+
+def test_bin_alias_conflict_and_foreign_paths(clone):
+    c = clone
+    alt = c.home / "alt bin"
+    alt.mkdir()
+    foreign = alt / "director-ticket"
+    script(foreign, "echo mine")
+    equal = alt / "director-dev"
+    equal.symlink_to("claudex-dev")
+    skill = c.skills / "director"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("mine")
+    env = dict(HERDR_APP_HOME=str(c.app), DIRECTOR_BIN=str(alt), CLAUDE_SKILLS=str(c.skills))
+    for _ in range(2):
+        result = c.run("./install.sh", "--backup", **env)
+        assert str(foreign) in result.stderr and str(skill) in result.stderr
+        assert (alt / "director-update").is_file() and not c.tools.exists()
+        assert not (skill / "LEAD.md").exists()
+        assert not {str(equal), str(foreign)}.intersection(e["path"] for e in manifest(c)["files"])
+    result = c.run("./install.sh", CLAUDEX_BIN=str(alt), **{**env, "DIRECTOR_BIN": str(c.tools)})
+    assert result.stderr.count("Warning: DIRECTOR_BIN") == 1 and not c.tools.exists()
+    edited = alt / "director-status"
+    edited.unlink()
+    edited.write_text("custom")
+    c.run("./install.sh", "--backup", **env)
+    c.run("./install.sh", "--uninstall", **env)
+    assert "echo mine" in foreign.read_text() and equal.is_symlink() and edited.read_text() == "custom"
+    assert (skill / "SKILL.md").read_text() == "mine"
+
+
+@pytest.mark.parametrize("flags", [[], ["--link"]])
+def test_account_link_ownership_and_discovery(clone, flags):
+    c = clone
+    discovered = c.home / ".claude-team"
+    discovered.mkdir()
+    (discovered / ".credentials.json").touch()
+    (discovered / "skills").mkdir()
+    foreign = discovered / "skills/director"
+    foreign.symlink_to(c.skills / "director")  # identical but never installed by us
+    c.install(*flags)
+    assert (discovered / "skills/claudex").is_symlink()
+    assert str(foreign) not in {e["path"] for e in manifest(c)["files"]}
+    late = c.home / "selected after install"
+    late.mkdir()
+
+    def launch():
+        c.run(c.tools / "director-dev", "_lead", "resume", c.data, c.repo, "claude",
+              HC_TERMINAL_ID="t2", CLAUDE_CONFIG_DIR=str(late))
+
+    launch()
+    old, new = (late / "skills" / name for name in ("claudex", "director"))
+    assert new.readlink() == c.skills / "director" and old.readlink() == c.skills / "claudex"
+    old.unlink()
+    old.symlink_to(c.home / "foreign")
+    launch()
+    assert old.readlink() == c.home / "foreign"
+    moved = c.home / "second skills"
+    c.run("./install.sh", *flags, HERDR_APP_HOME=str(c.app), CLAUDEX_BIN=str(c.tools), CLAUDE_SKILLS=str(moved))
+    assert new.readlink() == moved / "director" and old.readlink() == c.home / "foreign"
+    assert foreign.readlink() == c.skills / "director"
+    c.install("--uninstall")
+    assert foreign.is_symlink() and old.is_symlink() and not new.is_symlink()

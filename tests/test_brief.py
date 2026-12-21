@@ -40,6 +40,9 @@ def test_claude_text_only(tmp_path):
           {"type": "user", "message": {"content": [{"type": "tool_result", "content": "hidden"}]}},
           {"type": "user", "isMeta": True, "message": {"content": "hidden"}},
           {"type": "user", "message": {"content": "Claudex: event — hidden"}},
+          {"type": "user", "message": {"content": "Director: event — hidden"}},
+          *({"type": "user", "message": {"content": f"You are the {brand} {intro} hidden"}}
+            for brand in ("Claudex", "Director") for intro in ("lead for", "tech lead of")),
           {"type": "user", "message": {"content": "Bearer hidden"}},
           {"type": "assistant", "message": {"content": "api_key=hidden"}},
           {"type": "user", "sessionId": "other", "message": {"content": "hidden"}})

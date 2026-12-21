@@ -1229,11 +1229,23 @@ def _runnable(words: list[str], sets: int) -> list[str] | None:
     return [*words[:sets], found, *words[sets + 1:]] if found else None
 
 
+@lru_cache(maxsize=None)
+def warn_conflict(key: str) -> None:
+    print(f"Warning: DIRECTOR_{key} and CLAUDEX_{key} differ. Using CLAUDEX_{key}.", file=sys.stderr)
+
+
+def env_override(key: str) -> str | None:
+    new, old = os.environ.get("DIRECTOR_" + key), os.environ.get("CLAUDEX_" + key)
+    if new is not None and old is not None and new != old:
+        warn_conflict(key)
+    return old if old is not None else new
+
+
 def agy_command() -> list[str] | None:
     """argv that runs the agy executable for a subcommand: $CLAUDEX_AGY or config.json's "agy" up to the agy
     word (a launcher like `mise x -- agy` stays, flags after it go), else agy on PATH, else `mise which agy`.
     mise and agy are found at their usual or mise-resolved paths when PATH lacks them (Herdr's own PATH)."""
-    for command in (os.environ.get("CLAUDEX_AGY"), _read_json(_herdr_data() / "config.json").get("agy")):
+    for command in (env_override("AGY"), _read_json(_herdr_data() / "config.json").get("agy")):
         if not isinstance(command, str) or not command.strip():
             continue
         try:
@@ -1798,7 +1810,7 @@ def main(argv: list[str]) -> int:
     if not valid:
         print(usage, file=sys.stderr)
         return 2
-    logging.basicConfig(level=logging.DEBUG if os.environ.get("CLAUDEX_DEBUG") else logging.WARNING,
+    logging.basicConfig(level=logging.DEBUG if env_override("DEBUG") else logging.WARNING,
                         format="claudex-status: %(message)s")
     _ps_table.cache_clear()
     basic_names.cache_clear()

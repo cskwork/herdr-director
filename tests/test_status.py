@@ -1270,6 +1270,8 @@ def test_agy_command_from_env_and_config(env, monkeypatch):
     on_path["mise"] = "/usr/bin/mise"
     assert cs.agy_command() == ["env", f"FOO={env['home']}/x", "mise", "x", "--", "agy"]
     agy = _exe(env["home"] / "bin/antigravity")
+    monkeypatch.setenv("DIRECTOR_AGY", "~/bin/antigravity --flag")
+    assert cs.agy_command() == [agy]
     monkeypatch.setenv("CLAUDEX_AGY", "~/bin/antigravity --flag")
     assert cs.agy_command() == [agy]
     monkeypatch.setenv("CLAUDEX_AGY", "wrapper-without-agy")

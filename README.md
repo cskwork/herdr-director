@@ -75,7 +75,7 @@ cd herdr-director
 ```
 
 The installer checks Herdr, `hc`, Git and Python before it changes anything. It adds the Director tab to
-Herdr's **New tab** menu, installs the `claudex` skill for Claude Code and copies the command-line tools to `~/.local/bin`.
+Herdr's **New tab** menu, installs the `director` and `claudex` skills for Claude Code and copies the command-line tools to `~/.local/bin`.
 Run `./install.sh --help` for the options.
 
 ### 2. Open the tab
@@ -90,9 +90,9 @@ In your project's Herdr space, choose **New tab → Director**. Keep the tab on 
   **Start anyway** to run the lead in the folder shown.
 
 Claude Code receives its role and the full lead playbook in its system prompt, even if the
-`claudex` skill is unavailable. Codex receives the same role and a path to the playbook in
-its first message. Both leads must read it in full, run `claudex-dev lead-sync --ack`, then run
-`claudex-dev context` and read the [handoff](#what-carries-over-when-you-switch-leads) before work.
+`director` skill is unavailable. Codex receives the same role and a path to the playbook in
+its first message. Both leads must read it in full, run `director-dev lead-sync --ack`, then run
+`director-dev context` and read the [handoff](#what-carries-over-when-you-switch-leads) before work.
 
 ### 3. Ask for something
 
@@ -163,10 +163,10 @@ without interrupting work or undoing edits. **Mark read** acknowledges it for th
 reminders. **Mark done** records completion. The history stays in Herdr's private data for that
 project and task, outside Git.
 
-The lead can also run `claudex-dev note <slug> "Check the empty result"` or use `--file F`.
-Use `claudex-dev inbox <slug> --json` to check progress and `claudex-dev note <slug> --cancel N`
-to withdraw a note. In its worktree the dev runs `claudex-dev inbox --mine` to read open notes
-and `claudex-dev inbox --mine --done N` after handling each one.
+The lead can also run `director-dev note <slug> "Check the empty result"` or use `--file F`.
+Use `director-dev inbox <slug> --json` to check progress and `director-dev note <slug> --cancel N`
+to withdraw a note. In its worktree the dev runs `director-dev inbox --mine` to read open notes
+and `director-dev inbox --mine --done N` after handling each one.
 
 ### Tickets and the Board
 
@@ -293,7 +293,7 @@ dropped. Other waits, pauses and manual blocks stay in place.
 #### Decisions
 
 Open **Decisions** beside **Integration** to choose what the lead handles on its own for this project at any integration level.
-Run `claudex-dev decisions` from any project folder to see which of the 13 categories are on.
+Run `director-dev decisions` from any project folder to see which of the 13 categories are on.
 
 - **The lead decides alone** covers product choices, merge conflicts, checks that can't run locally,
   implementing investigation recommendations, canceled or closed work, canceled dependencies,
@@ -393,19 +393,19 @@ Outside Git, click **Start anyway** to allow recovery.
 
 ### What carries over when you switch leads
 
-At startup and after **⇄ Swap**, the lead runs `claudex-dev context`. It reads the same local files
+At startup and after **⇄ Swap**, the lead runs `director-dev context`. It reads the same local files
 from the main checkout across all worktrees. Keep `.claudex/` out of Git and keep secrets out of these files.
 
 | File in `.claudex/` | What it holds |
 |---|---|
 | `lead-state.md` | Active tickets and devs, waits, recent requests and next steps, with a timestamp and the engine name |
 | `memory.md` | Project facts and preferences shared across engines, one per line |
-| `learned.md` | Lessons from reassignments, read separately with `claudex-ticket learned` |
+| `learned.md` | Lessons from reassignments, read separately with `director-ticket learned` |
 | `tickets.json` | Tickets and decisions on the Board |
 
-Use `claudex-dev state --show` to check the handoff or `claudex-dev state --file F` to replace it.
-Run `claudex-dev memory add "Reply in French"`, `claudex-dev memory show` or
-`claudex-dev memory rm "Reply in French"` to manage shared preferences.
+Use `director-dev state --show` to check the handoff or `director-dev state --file F` to replace it.
+Run `director-dev memory add "Reply in French"`, `director-dev memory show` or
+`director-dev memory rm "Reply in French"` to manage shared preferences.
 
 The read-only context also shows Claude's project memory index and the other engines' global and
 repository instructions, with paths. To choose the instruction files yourself, set
@@ -445,10 +445,22 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
 
 ## Update
 
+### Upgrading from Claudex
+
+Update as usual. There is nothing to migrate. Use `director-dev`, `director-ticket` and the other
+`director-*` commands. `claudex-*` still works, including in old briefs. The `director` and `claudex`
+skills read the same playbook. All project files, worktrees, accounts and settings stay where they are.
+Messages still start with `Claudex:` so running leads can read them.
+
+Every `CLAUDEX_*` environment variable also accepts `DIRECTOR_*`. Set one spelling per option.
+If both differ, the old value wins with a warning, even when it is empty.
+
+### Getting updates
+
 Director checks for new releases after startup and about once an hour. When **Update to v…** appears in the bar,
 hover over it to see what's new, then click it. Commit or stash any tracked changes in your Director clone first.
 The button pulls the latest version and reruns the installer with your saved options.
-Then click **Restart lead** in the bar.
+To pick up the new startup prompt, click **Restart lead** in the bar when the lead is idle.
 
 **Lead outdated** means the running lead has an older or unknown playbook. **Lead hasn't read
 the playbook** means Director has no acknowledgement of the current playbook after the first
@@ -468,12 +480,14 @@ git pull && ./install.sh
 <summary>Install locations, backups and automatic updates</summary>
 
 The installer adds the Herdr extension, the **New tab** entry, editor shortcuts and the lead's instructions.
-It installs the `claudex` skill for Claude Code and copies the command-line tools to `~/.local/bin`.
+It installs the `director` and `claudex` skills for Claude Code and copies the command-line tools to `~/.local/bin`.
 Use `--no-bin` to skip those copies. Director runs its own copies from the extension folder.
 
-The installer links the skill into extra Claude folders listed in `config.json` under `accounts.claude`.
-When you launch a Claude lead or dev on another account, Director also creates or corrects the
-`skills/claudex` link there. Existing files and directories stay in place.
+The installer links both skills into extra Claude accounts it detects or finds in `accounts.claude`
+in `config.json`. Launching a Claude lead or dev on another account also adds missing links there.
+Director only retargets links it owns. It skips occupied Director command and skill names even with
+`--backup`. You can still use the corresponding `claudex-*` command or `claudex` skill.
+If a foreign command is inside the mod itself, installation stops to keep that directory intact.
 
 Director keeps its data in `~/.config/herdr-app/data/claudex/` (Herdr's default). The installer records
 its files in `install.json` there and backs up files you edited under `backup/` before replacing them.
@@ -526,7 +540,7 @@ Choose **⋯ → Layout** in the bar to recreate missing panes and reset their s
 ## Develop and test
 
 Run `./install.sh --link` to run Director straight from your checkout. Repeat it after edits to reload the tab.
-The bar, `claudex-dev lead-sync` and update checks follow the checkout's `VERSION` without a reinstall.
+The bar, `director-dev lead-sync` and update checks follow the checkout's `VERSION` without a reinstall.
 If Director can't read a valid version there, it uses the one recorded at install time.
 
 `--link` also installs a Git `commit-msg` hook for all worktrees unless you set `core.hooksPath`. When you
@@ -567,14 +581,14 @@ scripts/ui-sandbox shot board.png
 scripts/ui-sandbox stop               # close the window, end its core, delete the sandbox
 ```
 
-To use another folder, set `CLAUDEX_UI_SANDBOX` to an unused path and keep it set through `stop`.
+To use another folder, set `DIRECTOR_UI_SANDBOX` to an unused path and keep it set through `stop`.
 Even with a long path, the window and terminal sockets stay within macOS's 103-byte limit.
 The script creates a short link under `/tmp/cx-<hash>` to the sandbox and removes it on `stop`.
 Run `scripts/ui-sandbox env` to see the paths and session it uses.
 
 The window must be on screen, so keep your desktop unlocked. Run `scripts/ui-sandbox --help` for every option.
 
-To refresh the images in `docs/screenshots/`, set `export CLAUDEX_UI_SANDBOX=/tmp/acme` before
+To refresh the images in `docs/screenshots/`, set `export DIRECTOR_UI_SANDBOX=/tmp/acme` before
 starting the sandbox with `scripts/ui-sandbox start --demo --up-to-date`. Capture Overview, then
 `scripts/ui-sandbox open board --board` and `scripts/ui-sandbox open board --list --form T-11`.
 Add a sample question to a sandbox ticket, run `scripts/ui-sandbox open board --set '{"boardView":"decisions"}'`

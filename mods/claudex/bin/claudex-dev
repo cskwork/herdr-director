@@ -161,7 +161,6 @@ SETTINGS_DIR = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "
 CONFIG = SETTINGS_DIR / "config.json"
 STATE = SETTINGS_DIR / "state.json"
 AGENTS = SETTINGS_DIR / "agents.json"
-ENV_OVERRIDE = {"codex": "CLAUDEX_CODEX", "claude": "CLAUDEX_CLAUDE", "agy": "CLAUDEX_AGY"}
 CODEX_YOLO = "--dangerously-bypass-approvals-and-sandbox"
 CODEX_ALT_SCREEN = 'tui.alternate_screen="never"'
 CLAUDE_YOLO = "--dangerously-skip-permissions"
@@ -332,10 +331,23 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
     return engines
 
 
+@lru_cache(maxsize=None)
+def warn_conflict(key: str) -> None:
+    print(f"Warning: DIRECTOR_{key} and CLAUDEX_{key} differ. Using CLAUDEX_{key}.", file=sys.stderr)
+
+
+def env_override(key: str) -> str | None:
+    new, old = os.environ.get("DIRECTOR_" + key), os.environ.get("CLAUDEX_" + key)
+    if new is not None and old is not None and new != old:
+        warn_conflict(key)
+    return old if old is not None else new
+
+
 def _command_override(engine: str, root: str, cfg: dict, agent_command: str) -> str:
-    env = ENV_OVERRIDE.get(engine)
-    if env and os.environ.get(env):
-        return os.environ[env]
+    if engine in FULL_ENGINES:
+        command = env_override(engine.upper())
+        if command:
+            return command
     if engine not in FULL_ENGINES and agent_command:
         return agent_command
     proj = _for_root(cfg.get("projects"), root)
@@ -397,35 +409,77 @@ def _resolve_account(engine: str, saved: str, account: str | None, multi: bool) 
     return saved
 
 
+def link_claude_skill(dest: Path, target: Path, owned: dict) -> dict | None:
+    """Shared by install and launch. Even a matching foreign link must stay unowned."""
+    dest.parent.mkdir(exist_ok=True)
+    label = "account/" + dest.name
+    entry = {"path": str(dest), "label": label, "fp": {"kind": "link", "target": str(target)}}
+    try:
+        dest.symlink_to(target)
+    except FileExistsError:
+        previous = owned.get(str(dest), {})
+        if not dest.is_symlink() or previous.get("label") != label or previous.get("fp") != {
+                "kind": "link", "target": os.readlink(dest)}:
+            return None
+        if previous != entry:
+            tmp = dest.with_name("." + dest.name + "-" + secrets.token_hex(8))
+            tmp.symlink_to(target)
+            try:
+                if not dest.is_symlink() or os.readlink(dest) != previous["fp"]["target"]:
+                    return None
+                os.replace(tmp, dest)
+            finally:
+                tmp.unlink(missing_ok=True)
+    return entry
+
+
 def ensure_claude_skill(data: Path, account: str) -> None:
-    """Use the installed directory, including custom CLAUDE_SKILLS and --link installs."""
+    """Link both installed skills on first launch of an extra account, including custom skill roots."""
     if not account or not Path(account).is_absolute():
         return
+    folder = None
     try:
-        folder = Path(account)
-        if not folder.is_dir() or folder.resolve() == (Path.home() / ".claude").resolve():
+        account_dir = Path(account)
+        if not account_dir.is_dir() or account_dir.resolve() == (Path.home() / ".claude").resolve():
             return
-        skill = Path.home() / ".claude/skills/claudex"
-        files = _read_json(data / "install.json").get("files")
-        for item in files if isinstance(files, list) else ():
-            if isinstance(item, dict) and item.get("label") == "skills/claudex/SKILL.md":
-                path = item.get("path")
-                if isinstance(path, str) and Path(path).is_absolute():
-                    skill = Path(path).parent
-                break
-        dest = folder / "skills/claudex"
-        dest.parent.mkdir(exist_ok=True)
-        if dest.parent.resolve() == skill.parent.resolve():
-            return
-        if dest.is_symlink():
-            if dest.readlink() == skill:
-                return
-            dest.unlink()  # A previous installation can point at a different skill folder.
-        dest.symlink_to(skill)
-    except FileExistsError:
-        pass  # Includes user directories and a concurrent launch of the same account.
+        if data.is_dir():
+            folder = ticket_api().Folder(os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+            folder.lock()
+        manifest = _read_json(data / "install.json")
+        files = manifest.get("files")
+        owned = {}
+        if isinstance(files, list):
+            for entry in files:
+                if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                    return  # Do not rewrite an invalid manifest.
+                owned[entry["path"]] = entry
+        sources = {e["label"]: Path(path).parent for path, e in owned.items()
+                   if isinstance(e.get("label"), str) and Path(path).is_absolute()}
+        parent = (account_dir / "skills").resolve()
+        changed = False
+        for name in ("claudex", "director"):
+            source = sources.get(f"skills/{name}/SKILL.md")
+            if source is None and name == "claudex" and not isinstance(files, list):
+                source = Path.home() / ".claude/skills/claudex"
+            if not source or source.is_symlink() or not source.is_dir() or parent == source.parent.resolve():
+                continue
+            dest = parent / name
+            try:
+                entry = link_claude_skill(dest, source, owned)
+            except OSError as exc:
+                log.warning("Cannot link %s: %s", dest, exc)
+                continue
+            if entry and owned.get(str(dest)) != entry:
+                owned[str(dest)] = entry
+                changed = True
+        if changed and folder and isinstance(files, list):
+            manifest["files"] = list(owned.values())
+            folder.write("install.json", json.dumps(manifest, indent=2) + "\n")
     except (OSError, ValueError, RuntimeError) as exc:
-        log.warning("Cannot link the Claudex skill for %s: %s", account, exc)
+        log.warning("Cannot link Director skills for %s: %s", account, exc)
+    finally:
+        if folder:
+            folder.close()
 
 
 def _canon_dev(dev: dict) -> dict:

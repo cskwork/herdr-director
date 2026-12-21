@@ -38,7 +38,7 @@ def _read_json(path: Path) -> dict:
     """A JSON object from path, {} when missing, unreadable or not an object."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -98,11 +98,9 @@ def _extra(cfg: dict, engine: str) -> list[str]:
     return [x for x in extra if _str(x)] if isinstance(extra, list) else []
 
 
-def _accounts(engine: str, home: str, cfg: dict) -> list[dict]:
-    """Discovery shared by both engines (rules in the module docstring)."""
+def account_dirs(engine: str, home: str, cfg: dict, *, absolute_only: bool = False) -> set[str]:
+    """Extra existing account directories, without opening any account files."""
     home_path = Path(home)
-    default_dir = home_path / f".{engine}"
-    default_real = _real(default_dir)
     found: list[str] = []
     try:
         entries = sorted(home_path.iterdir())
@@ -116,15 +114,19 @@ def _accounts(engine: str, home: str, cfg: dict) -> list[dict]:
         except OSError:
             continue
     for extra in _extra(cfg, engine):
-        if os.path.isdir(os.path.expanduser(extra)):
+        expanded = os.path.expanduser(extra)
+        if (not absolute_only or os.path.isabs(expanded)) and os.path.isdir(expanded):
             found.append(extra)
+    return {_real(f) for f in found} - {_real(home_path / f".{engine}")}
+
+
+def _accounts(engine: str, home: str, cfg: dict) -> list[dict]:
+    """Discovery shared by both engines (rules in the module docstring)."""
+    default_dir = Path(home) / f".{engine}"
+    default_real = _real(default_dir)
     email_of = (lambda d: claude_email(d, home)) if engine == "claude" else codex_email  # noqa: E731
     out = [{"dir": default_real, "label": "", "email": email_of(str(default_dir)), "default": True}]
-    seen = {default_real}
-    for folder in sorted({_real(f) for f in found}):
-        if folder in seen:
-            continue
-        seen.add(folder)
+    for folder in sorted(account_dirs(engine, home, cfg)):
         out.append({"dir": folder, "label": "", "email": email_of(folder), "default": False})
     for acc in out:
         acc["label"] = label_for(acc["dir"] if not acc["default"] else str(default_dir), acc["email"], acc["default"])

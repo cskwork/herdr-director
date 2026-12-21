@@ -49,7 +49,7 @@ function fixture(t) {
     writeFileSync(home + "/" + engine, `#!/usr/bin/python3
 import json, os, sys, subprocess
 tools = [subprocess.check_output([name], text=True).strip() for name in
-         ["claudex-dev", "claudex-ticket", "claudex-restart-lead"]]
+         ["claudex-dev", "director-ticket", "director-restart-lead"]]
 with open(os.environ["LOG"], "a") as log:
     print(json.dumps(dict(args=sys.argv[1:], cwd=os.getcwd(), tools=tools, env=dict(os.environ))), file=log)
 sys.exit(int("resume" in sys.argv or "--resume" in sys.argv))
@@ -57,7 +57,8 @@ sys.exit(int("resume" in sys.argv or "--resume" in sys.argv))
   }
   writeFileSync(mod + "/lead/LEAD.md", "playbook");
   for (const name of ["dev", "ticket", "statusline", "restart-lead"])
-    writeFileSync(bin + "/claudex-" + name, 'print("' + name + '")');
+    for (const prefix of ["claudex-", "director-"])
+      writeFileSync(bin + "/" + prefix + name, 'print("' + name + '")');
   writeFileSync(bin + "/claudex-accounts", `import json
 print(json.dumps({"codex": [{"dir": ${JSON.stringify(account)}, "label": "work"}]}))
 `);
@@ -197,9 +198,9 @@ test("the full Claude playbook survives both Bash launch paths, Codex gets just 
     writeFileSync(f.mod + "/lead/" + name, source(name));
   const core = source("claude-lead-prompt.md").trim()
     .replace("{{PROJECT}}", f.folder).replace("{{LEAD_MD}}", f.mod + "/lead/LEAD.md");
-  assert.match(core, /Claudex lead.*Do not implement.*claudex-dev.*review.*integrate/s);
-  assert.match(core, /LEAD.md.*before your first action.*claudex-dev lead-sync --ack/is);
-  assert.match(core, /lead-sync --ack`\. Before acting, run `claudex-dev context` and read the handoff/);
+  assert.match(core, /Director lead.*Do not implement.*director-dev.*review.*integrate/s);
+  assert.match(core, /LEAD.md.*before your first action.*director-dev lead-sync --ack/is);
+  assert.match(core, /lead-sync --ack`\. Before acting, run `director-dev context` and read the handoff/);
   assert.match(core, /previous lead's state, project memory and user instructions from other engines/);
   f.save({ lead: { engine: "claude", account: f.account } });
   assert.ok(await v.loadSettings());
@@ -208,6 +209,11 @@ test("the full Claude playbook survives both Bash launch paths, Codex gets just 
   assert.ok(Buffer.byteLength(argv[2]) < 64 * 1024); // the whole bash -c script is one argument
   f.ok(...argv);
   const book = source("LEAD.md");
+  for (const instructions of [book, core]) {
+    assert.ok(instructions.includes("`director-*` and `claudex-*` are equivalent"));
+    assert.ok(instructions.includes("both `Claudex:` and `Director:`"));
+  }
+  assert.ok(book.includes("`Claudex: event`") && book.includes("`Claudex: the user`"));
   const update = book + "\nIt's literal: '$HOME' $(exit 19) `exit 20` {{PROJECT}} \"$&\"\n";
   writeFileSync(f.mod + "/lead/LEAD.md", update);
   await v.launchLead(v.owned.lead, "previous", f.cx);
@@ -226,6 +232,22 @@ test("the full Claude playbook survives both Bash launch paths, Codex gets just 
   const message = f.records().at(-1).args.at(-1);
   assert.ok(message.startsWith(core));
   assert.ok(message.length < 1024 && message.includes("greet the user"));
+});
+
+test("Director lead overrides respect empty and conflicting legacy settings without revealing values", async t => {
+  const f = fixture(t), v = f.view();
+  f.save({ lead: { engine: "codex" } });
+  f.env.DIRECTOR_CODEX = "codex --new-private";
+  assert.ok(await v.loadSettings());
+  assert.ok(v.leadBase.argv.includes("--new-private"));
+  f.env.CLAUDEX_CODEX = "codex --old-private";
+  assert.ok(await v.loadSettings());
+  assert.ok(v.leadBase.argv.includes("--old-private"));
+  assert.match(v.notice, /DIRECTOR_CODEX.*CLAUDEX_CODEX/);
+  assert.doesNotMatch(v.notice, /private/);
+  f.env.CLAUDEX_CODEX = "";
+  assert.ok(await v.loadSettings());
+  assert.ok(!v.leadBase.argv.includes("--new-private"));
 });
 
 test("environment beats config, Claude settings and safe mode on all paths, default account", async (t) => {

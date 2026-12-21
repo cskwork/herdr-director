@@ -50,3 +50,14 @@ def test_stop_only_removes_matching_link(tmp_path):
         assert not link.is_symlink() and not folder.exists()
     finally:
         link.unlink(missing_ok=True)
+
+
+def test_director_sandbox_env(tmp_path):
+    new, old = tmp_path / "new", tmp_path / "old"
+    env = dict(os.environ, DIRECTOR_UI_SANDBOX=str(new), DIRECTOR_CODEX="wrong", DIRECTOR_BIN="/wrong")
+    out = subprocess.check_output([SCRIPT, "env"], env=env, text=True)
+    assert f"export HOME={new.resolve()}/userhome" in out and "unset DIRECTOR_CODEX" in out
+    assert f"export DIRECTOR_BIN={new.resolve()}/bin" in out
+    result = subprocess.run([SCRIPT, "env"], capture_output=True, check=True, text=True,
+                            env=dict(env, CLAUDEX_UI_SANDBOX=str(old)))
+    assert result.stderr.count("Warning:") == 1 and f"export HOME={old.resolve()}/userhome" in result.stdout

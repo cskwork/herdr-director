@@ -162,7 +162,7 @@ async function recover(h, beforeShutdown) {
   assert.equal(splits(h).length, 0);
   assert.deepEqual(sends(h).filter(a => a[1] === lead.term.address).map(a => a[1]), ["t-lead"]);
   assert.doesNotMatch(JSON.stringify(sends(h)), /last-session|first-session/);
-  assert.match(h.files[script], /You are the Claudex tech lead of \/project/);
+  assert.match(h.files[script], /You are the Director tech lead of \/project/);
   return { lead, feed };
 }
 
@@ -206,7 +206,7 @@ test("a reboot resumes the latest verified lead session with a fresh fallback in
       [["test", "/home/test/." + key, "-ef", h.alias]]);
     assert.match(h.files[script], key === "claude"
       ? /'claude'.*'--append-system-prompt'.*'--resume' 'last-session' \|\| .*'claude'.*'--append-system-prompt'/s
-      : /'codex'.*'resume' 'last-session' \|\| .*'codex'.*'You are the Claudex tech lead/);
+      : /'codex'.*'resume' 'last-session' \|\| .*'codex'.*'You are the Director tech lead/);
     assert.doesNotMatch(h.files[script], /first-session/);
   }
 });

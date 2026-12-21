@@ -121,8 +121,25 @@ def test_base_command_precedence(settings, monkeypatch, engine):
     assert cd.base_command(engine, str(tmp) + "-sibling") == [engine, "--global"]  # a prefix is a folder, not text
     settings.write(config={"projects": {root + "/": {engine: f"mise {engine} --x 'a b'"}}})
     assert cd.base_command(engine, root) == ["mise", engine, "--x", "a b"]
-    monkeypatch.setenv(cd.ENV_OVERRIDE[engine], f"{engine} --env")
+    monkeypatch.setenv("CLAUDEX_" + engine.upper(), f"{engine} --env")
     assert cd.base_command(engine, root) == [engine, "--env"]
+
+
+@pytest.mark.parametrize("engine", ["claude", "codex", "agy"])
+def test_director_override_conflict_warns_once_and_keeps_legacy(settings, monkeypatch, capsys, engine):
+    key = engine.upper()
+    monkeypatch.setenv("DIRECTOR_" + key, engine + " --new-secret")
+    assert cd.base_command(engine, settings.root) == [engine, "--new-secret"]
+    monkeypatch.setenv("CLAUDEX_" + key, engine + " --new-secret")
+    assert cd.base_command(engine, settings.root) == [engine, "--new-secret"]
+    assert not capsys.readouterr().err
+    monkeypatch.setenv("CLAUDEX_" + key, engine + " --old-secret")
+    for _ in range(2):
+        assert cd.base_command(engine, settings.root) == [engine, "--old-secret"]
+    err = capsys.readouterr().err
+    assert err.count("Warning:") == 1 and "secret" not in err and "CLAUDEX_" + key in err
+    monkeypatch.setenv("CLAUDEX_" + key, "")
+    assert cd.base_command(engine, settings.root) == [engine]
 
 
 def test_env_override_is_per_engine(settings, monkeypatch):

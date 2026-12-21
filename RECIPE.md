@@ -142,7 +142,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    the project Board and **Decisions** shows **To decide**. Both tabs underline the current destination.
    Board counts open tickets. Decisions highlights open questions and unreviewed lead choices in coral.
    A quiet **Check for updates** (**↻** in a bar under 1200px) runs a fresh check
-   (`claudex-update check --max-age 0`) and shows **Checking…**, then **✓ Up to date** or **Check failed** (reason
+   (`director-update check --max-age 0`) and shows **Checking…**, then **✓ Up to date** or **Check failed** (reason
    on hover) for 5 s. When a release is known, from that click or the hourly check, it becomes **Update to vX** in
    the accent color. Hover for release notes. Settings → Changelog shows the same button.
    **Lead outdated** appears when the lead's playbook is older or unknown. **Lead hasn't read the playbook**
@@ -361,10 +361,10 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 ## How it behaves
 
 - **Agent states**, for the lead dot, dev cards and ticket rows: working = a mint dot pulsing opacity 0.4 → 1 every 1.2 s; blocked = an `ansi3` dot
-  with **Needs lead** on dev cards; idle and done = dim dot, `idle`. Headers refresh every 4 s from `claudex-status`.
+  with **Needs lead** on dev cards; idle and done = dim dot, `idle`. Headers refresh every 4 s from `director-status`.
 - **Model and effort** in the lead header and live dev cards preview the role's settings until the terminal
   reports its own values. The **Start lead** tooltip also previews the selected model. Director looks up
-  defaults in the background with `claudex-status defaults` and reuses them for three minutes per engine and account.
+  defaults in the background with `director-status defaults` and reuses them for three minutes per engine and account.
 - **Opening**: palette → **Director**, or New tab → **Director**. One Director tab per space: opening it again
   selects the existing tab. In a remote space it shows "Director needs a local space. Remote spaces are not
   supported." The first open builds the layout (one pane action per 150 ms step) and focuses the lead.
@@ -433,9 +433,16 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 
 ## Built from
 
-Director is the display name. Keep the mod ID, data paths, command names, skill, lead instructions
-and `Claudex: …` terminal messages unchanged. Restored tabs accept the legacy `Claudex` names for the feed,
-Files, header and Board. Migrate only the default titles and preserve custom tab names.
+### Upgrading from Claudex
+
+There is nothing to migrate. Use `director-*` for commands and `DIRECTOR_*` for environment options.
+`claudex-*` still works and `CLAUDEX_*` remains supported. The `director` and `claudex` skills
+read the same playbook. Keep the mod ID, data paths, branches, stores and terminal identities.
+The mod uses the existing `claudex-*` paths internally and sends `Claudex:` messages.
+The lead accepts both `Claudex:` and `Director:`. Restored tabs accept the legacy `Claudex` names
+for the feed, Files, header and Board. Migrate only the default titles and preserve custom tab names.
+
+### Mod and tools
 
 
 The mod folder is `mods/claudex/` and is self-contained for the mod itself: its tools in `mods/claudex/bin/` are
@@ -458,12 +465,12 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   `openOverlay` / `closeOverlay`, `nextCommand`, `localStorage`.
 - **Commands**: `tab.new`, `tab.select`, `tab.close`, `pane.split`, `pane.swap`, `pane.resize`, `pane.rename`,
   `pane.focus`, `pane.zoom`, `pane.close`, `terminal.show`.
-- **Programs it runs**: `python3` (its tools: `claudex-status` for the headers, `claudex-accounts` for the
-  Account lists, `claudex-statusline` as Claude Code's status line, `claudex-ticket` for the Tickets view),
+- **Programs it runs**: `python3` (its tools: `director-status` for the headers, `director-accounts` for the
+  Account lists, `director-statusline` as Claude Code's status line, `director-ticket` for the Tickets view),
   `git` (read-only), `sh`, `grep`, `test`, `mkdir`, `mktemp`, `bash`, `hc send` / `hc keys` / `hc interrupt` /
-  `hc get`, and `claude` or `codex` in the lead pane. The lead itself runs `claudex-dev` (starts devs as
+  `hc get`, and `claude` or `codex` in the lead pane. The lead itself runs `director-dev` (starts devs as
   herdr-core terminals without a pane, labelled `claudex.role=dev`, `claudex.task`, `claudex.engine`,
-  `claudex.lead`, `claudex.project`), `claudex-ticket` and `claudex-restart-lead`.
+  `claudex.lead`, `claudex.project`), `director-ticket` and `director-restart-lead`.
 - **Files it reads and writes**: `<appHome>/data/claudex/` (`config.json`, `state.json`, `install.json`,
   `leads.json`, `restart.json`, `ticket-queue.json`), the project's `.claudex/` (`tickets.json`, `learned.md`, `runs/`,
   `worktrees/`), project files through the editor, and `~/.claude*` / `~/.codex*` (session status, usage,
@@ -481,7 +488,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
   by default (Settings can switch each role to the engine's default approvals). It makes no network request of its
   own (the agents do; for Antigravity it runs `agy models` and `agy usage`, which ask Google's servers).
 - **Copying `mods/claudex/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
-  clone of the repository: it installs the Claude Code skill (`~/.claude/skills/claudex/`), the **New tab >
+  clone of the repository: it installs both Claude Code skills (`~/.claude/skills/{director,claudex}/`), the **New tab >
   Director** entry in `programs.json`, the `mod:claudex` keys in `keys.json`, and optional copies of the tools in
   `~/.local/bin` (`--no-bin` skips them). Auto-update Git hooks are opt-in (`--hooks`). Everything it writes is
   listed in `data/claudex/install.json` and removed by `./install.sh --uninstall` if unchanged. A Claude lead
@@ -492,7 +499,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - **First Claude lead launch.** When Claude Code asks whether you trust the project folder, Herdr shows
   **Needs you** in the lead terminal’s header. Choose **Yes, I trust this folder** only if you trust the project.
   The default **No, exit** quits the lead. Click **Start lead** to try again.
-- **Platforms**: macOS and Linux (`claudex-status` falls back to `ps` on macOS where Linux reads `/proc`).
+- **Platforms**: macOS and Linux (`director-status` falls back to `ps` on macOS where Linux reads `/proc`).
   Windows only through WSL, untested. **Local spaces only**: remote spaces are refused.
 - **The name `claudex` is hard-coded** (`mods/claudex/` paths, `tab.new {mod: "claudex"}`, tool paths,
   `programs.json` icon). If the name is taken, renaming the folder means renaming every one of those.
@@ -524,7 +531,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 - Palette → **Director** opens one tab per space; opening it again selects the same tab.
 - The bar, both headers, the lead terminal, the Devs list and the side panel appear; the lead pane starts the
   chosen engine and its header fills (model, access, context) within a few seconds.
-- `claudex-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
+- `director-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
   working signal; clicking it shows the dev's terminal; **← Devs** returns to the list.
 - **Integration** changes the level in the bar, Settings and **I'm away** without restarting the lead.
 - **Decisions** saves individual choices and both presets for this project and updates the bar without restarting the lead.

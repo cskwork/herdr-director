@@ -1,7 +1,20 @@
 # Director contracts (v2)
 
-Every part of Director (the Herdr mod, `claudex-dev`, `claudex-status`, `claudex-statusline`, the lead
+Every part of Director (the Herdr mod, `director-dev`, `director-status`, `director-statusline`, the lead
 instructions) agrees on what is below. Change a contract here first, then every reader and writer.
+
+## Upgrading from Claudex
+
+There is nothing to migrate. The nine public commands use `director-*` and `claudex-*` still works.
+Both names run the same implementation with identical flags, output and exit codes. Help, diagnostics,
+the menu, internal invocations and the Claude statusline may retain the legacy command spelling.
+Keep the Herdr id, project and private paths, branch names, hc labels, terminal names and stores unchanged.
+The lead accepts both `Director:` and `Claudex:` messages. All senders continue to use `Claudex:`.
+
+Use `DIRECTOR_` with `CLAUDE`, `CODEX`, `AGY`, `BIN`, `DEBUG`, `USER_STATUSLINE`,
+`NO_AUTO_UPDATE` or `UI_SANDBOX`. Every `CLAUDEX_` counterpart still works. When both spellings
+are set and differ, preserve the legacy value and warn once per conflicting option without printing
+either value. Explicit empty values keep the option's existing behavior.
 
 ## Roles and engines
 
@@ -29,12 +42,12 @@ Skip `claudex` itself and entries without a usable command. A missing or invalid
 `claude`, `codex` and `agy` before applying config. Those three keys are always known.
 
 Herdr's catalog key `antigravity` is the `agy` engine: the mod writes it to `agents.json` as `agy`, and every reader
-(`claudex-dev`, the mod, `claudex-status`) reads `antigravity` in `roles.dev`, `dev.engine`, `dev.engines` and
+(`director-dev`, the mod, `director-status`) reads `antigravity` in `roles.dev`, `dev.engine`, `dev.engines` and
 `dev.agents` as `agy` (an `agy` entry wins over an `antigravity` one).
 
 For `claude`, `codex` and `agy`, use only the display name and `installed` from Herdr. Ignore their `run`,
-even when it includes a launcher such as `mise`. Resolve the command from `$CLAUDEX_CLAUDE`,
-`$CLAUDEX_CODEX` or `$CLAUDEX_AGY`, then the project, the longest matching rule, the top-level key, and finally
+even when it includes a launcher such as `mise`. Resolve the command from `$DIRECTOR_CLAUDE`,
+`$DIRECTOR_CODEX` or `$DIRECTOR_AGY`, then the project, the longest matching rule, the top-level key, and finally
 the bare `claude`, `codex` or `agy` command. Herdr's own PATH may lack CLIs installed by a version manager: then
 set the top-level key, e.g. `"agy": "mise x -- agy"`.
 
@@ -59,7 +72,7 @@ launch Claude or Codex. It gets basic support and only the flags listed for its 
 }
 ```
 
-Devs start on their terminal's last row (`claudex-dev _feed <engine> <argv>` wraps the engine), so a dev shown in the
+Devs start on their terminal's last row (`director-dev _feed <engine> <argv>` wraps the engine), so a dev shown in the
 feed has its input at the bottom; Claude Code also gets a screen of blank scrollback for when the pane grows. Codex
 clears its screen on every resize, so only its first draw lands at the bottom, unless `feed_bottom_codex` is true:
 then a stdout-only PTY filter pads its short redraws down. It depends on Codex's current redraw sequences (checked
@@ -75,10 +88,10 @@ with Codex 0.178), hence off by default.
 - `models`: per-engine lists of the model names Settings offers as choices (after `default`, the engine's own
   default model). Each key is optional and must be an array of strings; when absent, Claude offers `opus`,
   `sonnet`, `haiku`, Codex offers only `default` and Antigravity offers the ids `agy models` lists
-  (`claudex-status models --engine agy`, labels shown). Any other value pauses the lead with
+  (`director-status models --engine agy`, labels shown). Any other value pauses the lead with
   `Invalid model list in config.json`. The chosen name is passed as is (`--model <m>` / `-m <m>`).
 - `accounts`: extra account folders per engine, see Accounts.
-- `shared_instructions` optionally replaces the instruction paths in `claudex-dev context` (see Shared lead context).
+- `shared_instructions` optionally replaces the instruction paths in `director-dev context` (see Shared lead context).
 
 `state.json` holds the settings for each project's main checkout. A subdirectory and a linked worktree share
 the main checkout's settings, command overrides and dev list. Launch in the original folder while
@@ -119,7 +132,7 @@ fields into the current project and reports conflicting edits. A final expected-
   `product` to true. Decisions below govern individual choices at every level.
   Integration is per project only (no `config.json` default). The bar's **Integration** menu saves
   this field immediately through the same guarded write as **Settings → Lead → Integration**.
-  The lead reads it with `claudex-dev integration` before each integration without restarting.
+  The lead reads it with `director-dev integration` before each integration without restarting.
   Missing, invalid or unreadable means `ask`.
 - Optional `dev.engines` lists the allowed dev keys. The default (`dev.engine` > `roles.dev` > `codex`)
   is always allowed, even with an empty list. With a list, only the default and listed known keys
@@ -144,11 +157,11 @@ fields into the current project and reports conflicting edits. A final expected-
   a Claude config folder (`CLAUDE_CONFIG_DIR`) or a Codex home (`CODEX_HOME`). Antigravity has **one account**:
   the CLI keeps its sign-in in the OS keyring and has no config-folder variable or flag (checked on agy 1.6.1: its
   help, subcommands and binary strings), so its `account` is always `""`: a saved one is ignored and
-  `claudex-dev --account` other than `default` exits 2. Settings shows the signed-in account, "one account". Changing the lead engine resets
+  `director-dev --account` other than `default` exits 2. Settings shows the signed-in account, "one account". Changing the lead engine resets
   its account to `""` except during Swap. Changing the dev engine selects that engine's settings.
-  A path that is not a folder is ignored (default used, `claudex-dev` warns).
+  A path that is not a folder is ignored (default used, `director-dev` warns).
 - `dev.lead_as_dev` is the **Lead can also be dev** checkbox in the Lead block of Settings (stored with the dev
-  role, which `claudex-dev` reads). This boolean defaults to `true` when absent. Without `dev.engines`,
+  role, which `director-dev` reads). This boolean defaults to `true` when absent. Without `dev.engines`,
   it lets the lead start a dev on its own engine. Without a saved agent or multiple accounts,
   a distinct lead engine then uses the lead account.
   With the same engine, devs use the dev account by default.
@@ -206,7 +219,7 @@ Settings → Devs → **Max concurrent devs** writes `projects[<root>].dev.max_c
 `""` means unlimited. There is no config default or launch override. Swap keeps the project limit.
 An unreadable state or invalid limit prevents a new launch (exit 1).
 
-`claudex-dev start` and `run` check the current limit under `dev-number.lock`, using the same
+`director-dev start` and `run` check the current limit under `dev-number.lock`, using the same
 live project terminals as number allocation. Each dev, including a starting, idle, blocked or
 unnumbered dev, holds one slot until its terminal exits. Reusing the verified live slug costs no
 extra slot. Lowering the limit never stops a dev. Dry runs skip admission. At capacity a new
@@ -234,7 +247,7 @@ extra directories, including for a brief or report outside the worktree. Only di
 with simple environment prefixes and verifiable options qualify. Wrappers, conflicting options,
 unverified CLI versions, Antigravity and basic engines cannot launch with `auto`.
 
-For Claude and Codex, `claudex-dev engines --json` adds `auto_flags` (the native argv above when
+For Claude and Codex, `director-dev engines --json` adds `auto_flags` (the native argv above when
 verified, otherwise `[]`) and `auto_error` (empty or a reason). Settings offers Engine review only
 when verified. An unavailable saved choice stays visible as a warning until changed. Both launch
 and dry run pin the CLI path checked with local help and refuse an unsupported mode with exit 2
@@ -243,16 +256,21 @@ before contacting Herdr. There is no automatic retry with another profile.
 ## Install: `install.sh` and its manifest `data/claudex/install.json`
 
 `install.sh` puts `mods/claudex` → `$HERDR_APP_HOME/mods/claudex`, `mods/claudex/lead` → `data/claudex/lead`,
-`skill/SKILL.md` + `lead/LEAD.md` → `$CLAUDE_SKILLS/claudex/`, and (unless `--no-bin`) each `mods/claudex/bin/claudex-*`
-→ `$CLAUDEX_BIN` (default `~/.local/bin`: a convenience for the user's shell; the mod runs its tools from its own
+`skill/director/SKILL.md` and `skill/SKILL.md` with the same `lead/LEAD.md` → `$CLAUDE_SKILLS/{director,claudex}/`,
+and (unless `--no-bin`) both `mods/claudex/bin/director-*` and `mods/claudex/bin/claudex-*`
+→ `$DIRECTOR_BIN` (default `~/.local/bin`: a convenience for the user's shell; the mod runs its tools from its own
 folder). `--link` symlinks instead of copying. It merges one `programs.claudex` entry into `programs.json` and a
 `"mod:claudex"` section into `keys.json`. The menu runs the absolute path of the mod's `bin/claudex-open` with
 `--menu`. For a Herdr home other than `~/.config/herdr-app`, it appends `--home` and the absolute home path
 as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 
-- In both modes the installer links `skills/claudex` in existing extra `accounts.claude` folders
-  from `config.json` to the installed skill directory. Update links owned by the installer when
-  the target moves. Leave an existing file or directory in place even with `--backup`.
+- Both modes link `skills/director` and `skills/claudex` in detected extra Claude account folders
+  and those configured under `accounts.claude`. Only create absent links or retarget unchanged
+  manifest-owned links. Never adopt an existing foreign link, even when the target matches.
+- Skip and report foreign `director-*` shell commands and the occupied `director` skill, including
+  with `--backup` or a pre-manifest install. A foreign Director command inside the bundled mod
+  stops the install before replacement because the lead uses that directory first on PATH.
+  `--check` verifies both sets of nine bundled tools.
 - **Before any change** it checks `herdr-app`, `hc`, `git`, `python3` ≥ 3.9, runs `herdr-app check`, reads both
   JSON files (invalid JSON or a non-object stops it), and plans every path. Destinations that overlap the checkout
   are refused. One engine is enough for both roles in Settings. If neither Claude Code nor Codex is found,
@@ -272,7 +290,7 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   a regular file containing only an empty JSON object (`{}` with optional whitespace), as left by older
   uninstallers. Reinstalls preserve this record for regular files. The installer updates symlink targets
   but never marks a symlinked file as created or deletes the link or its target.
-- `--uninstall` removes the listed unchanged paths, the unchanged JSON entries, an empty `skills/claudex`, the
+- `--uninstall` removes the listed unchanged paths, the unchanged JSON entries, empty managed `skills/director` and `skills/claudex` folders, the
   manifest and this checkout's hooks. It deletes a regular `programs.json` or `keys.json` only if the resulting
   object is empty and the manifest records `created: true` for that file. Older manifests without `created`
   leave those files in place. It keeps `config.json`, `state.json`, tickets, backups, changed files
@@ -306,13 +324,13 @@ and `post-rewrite` (an existing hook is kept as `<name>.pre-claudex`, run first 
 exit status is the wrapper's) and writes `<gitdir>/claudex-install` (NUL-separated: `claudex-hooks-2`, last
 installed commit, mode, `yes|no` bin, the three destinations). A plain install keeps that state; one left by an
 older installer (no `claudex-hooks-2`) is removed. On a Git update the hook compares the last installed commit
-with HEAD over `install.sh VERSION hooks mods/claudex skill/SKILL.md`: no change → nothing; a diff error → a
+with HEAD over `install.sh VERSION hooks mods/claudex skill`: no change → nothing; a diff error → a
 message, nothing run; `install.sh` or `hooks/` changed → a message with the `git diff` to review, nothing run;
-otherwise one line naming the changed files, then the same install. `CLAUDEX_NO_AUTO_UPDATE=1` skips one update.
+otherwise one line naming the changed files, then the same install. `DIRECTOR_NO_AUTO_UPDATE=1` skips one update.
 `--no-hooks` / `--uninstall` remove the state and, when no other checkout of the repository still has one,
 put back the original hooks (a wrapper that is not a version of `hooks/auto-update` is left in place).
 
-## Updates with `claudex-update`
+## Updates with `director-update`
 
 `install.sh` records `"source": "/absolute/path/to/clone"` in `data/claudex/install.json`. Older installs
 need one reinstall to record the path. Commands print one JSON object on success and exit 0.
@@ -338,7 +356,7 @@ need one reinstall to record the path. Commands print one JSON object on success
 
 ## Commands built from an engine + settings
 
-`claudex-dev engines` lists all known engines for the calling project. With `--json` it returns an array
+`director-dev engines` lists all known engines for the calling project. With `--json` it returns an array
 of objects like this one.
 
 ```json
@@ -377,11 +395,11 @@ or `--account` with exit 2. The table covers full engines.
 
 Antigravity's `safe` adds nothing: its own agent mode applies (Auto by default: edits and safe commands run without
 asking; `--mode accept-edits|auto|plan` can be put in the base command). Without the trust settings the CLI asks
-"Do you trust the contents of this project?" at startup; `claudex-dev start` answers it (enter, "Yes" selected) only
+"Do you trust the contents of this project?" at startup; `director-dev start` answers it (enter, "Yes" selected) only
 for the dev's own folder, as for Claude Code. Herdr reports agy's status itself (`status.app` = `antigravity`:
 working, done, blocked), so readiness and turn detection work as for the other engines.
 
-Base commands: `$CLAUDEX_CODEX` / `$CLAUDEX_CLAUDE` / `$CLAUDEX_AGY` override the configured ones. A flag already in the base command
+Base commands: `$DIRECTOR_CODEX` / `$DIRECTOR_CLAUDE` / `$DIRECTOR_AGY` override the configured ones. A flag already in the base command
 is never added twice (clap rejects duplicates); a model/effort flag there is replaced. A **wrapper** base command
 (the program run, after `env VAR=…`, is not `codex`, `claude`, or `agy`/`antigravity` for agy) gets only model and effort: it carries its own
 mode flags. For **agy devs**, known launchers count as agy itself: `mise x -- agy`, `mise exec agy -- agy`,
@@ -389,7 +407,7 @@ mode flags. For **agy devs**, known launchers count as agy itself: `mise x -- ag
 only (the launcher's words stay). For the **lead** (first start, restart and its fresh-session fallback alike), known launchers count as the
 engine and get the mode flags too: `mise claude|codex`, `mise exec|x … -- claude|codex`, `npx`/`bunx` with
 `@anthropic-ai/claude-code` / `@openai/codex`; any other program (a custom script) stays opaque. Claude and Codex
-devs (`claudex-dev`) keep the wrapper rule. `--no-daemon` and the inline TUI are required inside Herdr (a shared Codex daemon mixes identities; the alternate
+devs (`director-dev`) keep the wrapper rule. `--no-daemon` and the inline TUI are required inside Herdr (a shared Codex daemon mixes identities; the alternate
 screen hides the scrollback the feed and `hc read` need).
 
 For direct and recognized lead commands, `safe` removes explicit bypass flags, including Codex `--yolo`,
@@ -408,13 +426,13 @@ in the bar. The lead inherits this directory first on `PATH` and the app's non-d
 If the lead's tools lack execute permission, temporary launchers invoke them through their interpreters.
 The mod looks for each lead prompt and `LEAD.md` under `mods/claudex/lead` first and uses the legacy
 `data/claudex/lead` copy when missing. Both engines get the role from `claude-lead-prompt.md` and
-instructions to read the entire playbook, run `claudex-dev lead-sync --ack`, then run
-`claudex-dev context` and read the handoff before work.
+instructions to read the entire playbook, run `director-dev lead-sync --ack`, then run
+`director-dev context` and read the handoff before work.
 Claude gets that core followed by the full playbook as one `--append-system-prompt` argument,
 including on resume. This works without the skill or file access by the agent. Codex gets the core
 and playbook path in its first message on fresh starts.
 
-## Lead playbook and `claudex-dev lead-sync [--ack] [--json]`
+## Lead playbook and `director-dev lead-sync [--ack] [--json]`
 
 `$HERDR_APP_HOME/data/claudex/leads.json` maps local terminal addresses to lead sessions. Writers lock
 the data directory and replace the file atomically with mode 0600. A typical entry looks like this.
@@ -454,8 +472,8 @@ the data directory and replace the file atomically with mode 0600. A typical ent
 
 ## Shared lead context
 
-Use the same main checkout as `claudex-ticket`. Outside Git use the current folder.
-`claudex-dev context [--engine KEY] [--json]` only reads local files. The engine is the explicit
+Use the same main checkout as `director-ticket`. Outside Git use the current folder.
+`director-dev context [--engine KEY] [--json]` only reads local files. The engine is the explicit
 key, the active terminal's registered lead, the project's lead, `roles.lead`, then `claude`.
 This selection also stamps `state`. It doesn't change which engines can launch.
 
@@ -477,8 +495,8 @@ Text headings and JSON fields follow this order. Each file has an absolute `path
    An empty list disables this step. Read at most 12 paths and flag `instructions_truncated` for more.
 4. `reminder` — read `.claudex/learned.md`.
 
-`claudex-dev state --file F [--engine KEY]` replaces the handoff with a UTC `updated_at` and
-`engine` header and the supplied text. `state --show` prints it. `claudex-dev memory add "fact"`
+`director-dev state --file F [--engine KEY]` replaces the handoff with a UTC `updated_at` and
+`engine` header and the supplied text. `state --show` prints it. `director-dev memory add "fact"`
 and `memory rm "fact"` operate on exact, trimmed single lines, preserving order without duplicates.
 `memory show` prints the facts. Both files are capped at 8192 bytes including metadata.
 Writes lock the directory and replace regular files atomically with mode 0600, as for `learned.md`.
@@ -487,25 +505,25 @@ these two files only. Never edit existing ignore rules or write to a tracked or 
 
 ## CLI help
 
-`claudex-dev integration [--json]` reads the main checkout's current level on each call, including from
+`director-dev integration [--json]` reads the main checkout's current level on each call, including from
 a linked worktree. It prints `ask`, `merge`, `push` or `auto` and exits 0. With `--json` it prints
 `{"integration": "merge", "source": "project"}`. Source is `project` when the project sets the key (even
 to an invalid value), otherwise `default`.
 
-`claudex-dev decisions [--json]` reads the same project's current settings without writing.
+`director-dev decisions [--json]` reads the same project's current settings without writing.
 Text prints the two group headings above and one line per key in order, e.g. `product  on`
 or `money  off`. JSON returns `{"decisions": {…}, "all": false, "source": "project"}` with
 every known key resolved to a boolean. `all` is true only when every key is on. Source is
 `project` when `lead.decisions` is present, otherwise `default`, even for the `auto` fallback.
 
-`claudex-accounts`, `claudex-status`, `claudex-statusline`, `claudex-open` and `claudex-restart-lead`
+`director-accounts`, `director-status`, `director-statusline`, `director-open` and `director-restart-lead`
 accept `-h` and `--help` before reading settings, accounts or stdin or contacting Herdr.
 Help exits 0 and invalid options exit 2. JSON and statusline output guarantees apply to valid data requests.
 
-## Accounts: `claudex-accounts`
+## Accounts: `director-accounts`
 
 Each role of a project may run on another account than the engine's default: Settings lists them, `state.json`
-keeps the pick (`account`), the mod and `claudex-dev` apply it.
+keeps the pick (`account`), the mod and `director-dev` apply it.
 
 - **Discovery**. Claude: `~/.claude` (always, the default); every `$HOME/.claude[-_.]*` folder holding
   `.credentials.json` or `.claude.json`; the existing folders of `config.json` `accounts.claude`. Codex:
@@ -516,7 +534,7 @@ keeps the pick (`account`), the mod and `claudex-dev` apply it.
   `https://api.openai.com/profile`.email) of the id_token payload in `<dir>/auth.json`. Tokens and credentials are
   never printed nor stored.
 - **Label**: the email, else the folder name without its leading dot (`claude-work`), else `default`.
-  `claudex-accounts` turns equal labels into `label (folder)`.
+  `director-accounts` turns equal labels into `label (folder)`.
 - **Output** (always exit 0, default first, the others sorted by dir):
   `{"claude": [{"dir": "/home/me/.claude", "label": "a@b.com", "email": "a@b.com", "default": true}, …], "codex": […]}`
 - **Applying it**. For leads and devs the selected account overrides both the inherited environment and the
@@ -525,16 +543,16 @@ keeps the pick (`account`), the mod and `claudex-dev` apply it.
   retaining other options and assignments. For `""` use `env -u VAR` before assignments. Setting
   `CLAUDE_CONFIG_DIR=~/.claude` would change which `.claude.json` Claude reads. For a selected folder use `VAR=<dir>`
   (`env -u CLAUDE_CONFIG_DIR mise claude` → `env CLAUDE_CONFIG_DIR='<dir>' mise claude`). Without `env`, leading
-  `VAR=value` words are treated the same way. `claudex-dev` also turns leading `VAR=value` words of any base
+  `VAR=value` words are treated the same way. `director-dev` also turns leading `VAR=value` words of any base
   command into `env VAR=value` with `$VAR` and `~` expanded (`hc run` has no shell).
-- **Claude skill**. At launch (including resume, excluding dry runs), create or correct the
-  `<account>/skills/claudex` symlink for an extra Claude account. Use the installed skill directory
-  recorded in `install.json`, defaulting to `~/.claude/skills/claudex`. Preserve existing files
-  and directories. A link failure does not stop the engine.
-- **Resume**. Before stopping the lead, read its live `claudex-status`. Resume only with a known session ID
+- **Claude skills**. Launch (including resume, excluding dry runs) links both installed skills
+  into the extra account with the same ownership checks. Read the primary paths and record
+  new links in `install.json` under the data directory lock. Older installs without a file list
+  can use `~/.claude/skills/claudex`. A link failure does not stop the engine.
+- **Resume**. Before stopping the lead, read its live `director-status`. Resume only with a known session ID
   when the running engine and resolved `account.dir` match the selected engine and effective config folder.
   If either is unknown or changed, or the resume command fails, start a new session with the lead prompt.
-- **Dev engines and accounts**. `claudex-dev start` and `run` apply the same rules on `--dry-run`.
+- **Dev engines and accounts**. `director-dev start` and `run` apply the same rules on `--dry-run`.
   Without `--engine` or with the dev engine (`dev.engine` > `config.roles.dev` > `codex`), use the dev settings,
   even if both roles use the same engine.
   With multiple accounts off, an agent can use the engine default or the permitted role account
@@ -551,9 +569,9 @@ keeps the pick (`account`), the mod and `claudex-dev` apply it.
   With multiple account devs on, a saved agent account or `--account DIR|default` can select any
   account of a permitted full engine regardless of `lead_as_dev`.
 
-## Dev terminal (written by `claudex-dev`, read by the mod)
+## Dev terminal (written by `director-dev`, read by the mod)
 
-`claudex-dev start` and `run` treat the new dev's resolved `--cwd` as trusted in all modes. This leaves
+`director-dev start` and `run` treat the new dev's resolved `--cwd` as trusted in all modes. This leaves
 command approvals in `safe` mode to the lead. For direct Codex commands, including those prefixed with
 environment assignments, remove both `--yolo` and `--dangerously-bypass-approvals-and-sandbox`. Add one long
 flag only in yolo mode. Command previews redact environment assignments and sensitive options. Wrapper warnings
@@ -594,7 +612,7 @@ engine, working directory and launch settings.
   from its open tickets. Stopping a dev frees its number. Launches share an exclusive lock on
   `.claudex/dev-number.lock` in the main checkout through publication of the label. A dry run
   previews `claudex.number=1` without contacting hc or reserving a number.
-- `claudex-dev ls` lists live devs of this project (`--all` includes other projects). Each row has
+- `director-dev ls` lists live devs of this project (`--all` includes other projects). Each row has
   tab-separated terminal name, address, state, engine, task, cwd and number (`Dev #N`, or `-`
   for an older terminal without a number).
 - `ask` accepts only idle or done devs. A busy or starting dev receives no input and keeps its report.
@@ -639,7 +657,7 @@ restarts. Writers flock the project inbox directory across read, change and atom
 ],"last_send":{"instance":"f29c","turn":3,"at":1797497035000}}
 ```
 
-- `claudex-dev note SLUG TEXT` or `note SLUG --file F` appends 1–4000 trimmed characters.
+- `director-dev note SLUG TEXT` or `note SLUG --file F` appends 1–4000 trimmed characters.
   IDs start at 1 in each inbox, in order, never removed. Times are Unix milliseconds.
   `inbox SLUG [--json]` lists all notes in order (JSON array), without acknowledging them.
   `inbox --mine` uses the current `claudex/<slug>` branch and marks pending notes read.
@@ -716,7 +734,7 @@ It checks each worktree with read-only Git status and tests whether its HEAD is 
 of the main checkout's HEAD. All worktrees and branches stay in place.
 
 Confirmation suspends repair, restart, polling and queue delivery. Each local live dev with an
-exact `claudex.project` label goes through `claudex-dev stop` from that root. The verified lead
+exact `claudex.project` label goes through `director-dev stop` from that root. The verified lead
 gets the same Ctrl+C pair as restart, with up to ten seconds to return to its shell. The mod also
 calls `_lead end` for that terminal. Closing the tab ends its watchers and CI polling. Pending
 notifications and private events remain for the next lead to recheck. If there are unrelated
@@ -764,7 +782,7 @@ Recovering against a changed disk version requires Reload or explicit Overwrite.
 and shows the error until a successful retry. Saving, undoing all edits or explicitly discarding clears the draft.
 Checkpoints during typing and a best-effort final write on close cannot guarantee the last edits after a crash.
 
-## `claudex-ticket`
+## `director-ticket`
 
 The CLI and the Tickets view share `.claudex/tickets.json` in the project's main working tree: from a linked
 worktree, the main checkout; from a submodule or a separate Git directory, that repository's own working tree
@@ -852,7 +870,7 @@ current folder). Outside Git, that folder is the root.
   with `--by user`). Pause and resume use fields `paused` and `resumed` with the old and new `paused_at`
   values. `--by user` also records title and detail changes. Times use UTC ISO-8601 seconds with
   `Z`. Replace the file atomically, preserving unknown keys, two-space indentation and final newline.
-- **One writer protocol.** Every change, the lead's and the view's, is a `claudex-ticket` command holding an
+- **One writer protocol.** Every change, the lead's and the view's, is a `director-ticket` command holding an
   exclusive `flock` on the `.claudex` directory across read, change and replace; the view never writes
   `tickets.json` or `learned.md` itself (it runs `python3 <appHome>/mods/claudex/bin/claudex-ticket` by absolute
   path). Before any write the IDs must be unique and `next` above every ID number; otherwise the command
@@ -931,7 +949,7 @@ a decision. Its revision starts at 1 and increases on every change.
   Preserve it across dev changes. A missing or invalid report must still allow review for diagnosis.
   A new investigation round in doing uses its own run. Legacy investigations use the slug until
   the path can be saved. Converted changes read the saved Markdown even after report.json is replaced.
-- `claudex-ticket report ID` validates the files on demand and returns `{root, report, token}`.
+- `director-ticket report ID` validates the files on demand and returns `{root, report, token}`.
   The token binds confirmation to that ticket and report snapshot. Open report uses the Director editor.
   Review actions remain visible even with a live dev or no remaining worktree.
 - Only after the user's go, `implement ID --confirm TOKEN --queue FILE` rechecks the snapshot under
@@ -947,7 +965,7 @@ a decision. Its revision starts at 1 and increases on every change.
   instruction or enabled `investigations` allows the lead to convert a ready review with
   `set --kind change --status todo` as lead and preserve the report path in a comment.
   A file or recommendation alone never grants approval. Away investigations remain report-only.
-- For the new brief, `claudex-dev ask <slug> --if-clean <original-base-oid> ...` requires the idle
+- For the new brief, `director-dev ask <slug> --if-clean <original-base-oid> ...` requires the idle
   dev in the original worktree, on its own branch, with a clean index and working tree, and both
   HEADs (worktree and main checkout) still at the original base. Otherwise send nothing and restart
   from the Markdown report in a fresh worktree, preserving any experiments.
@@ -1022,7 +1040,7 @@ a decision. Its revision starts at 1 and increases on every change.
   the slug was assigned (comments leave this unchanged), then a static **dev stopped** pill. A previously
   seen terminal that disappears shows **dev stopped** at once, even while a request is queued.
 - When a turn ends without the `--expect` file and an open, paused ticket names that dev,
-  `claudex-dev ask`, `run`, `reply` and `wait` exit 5 and print the ticket ID on stderr. Even `run` keeps the
+  `director-dev ask`, `run`, `reply` and `wait` exit 5 and print the ticket ID on stderr. Even `run` keeps the
   dev open without `--keep`.
 
 ### Away mandates and return summaries
@@ -1040,7 +1058,7 @@ pending summaries when starting again. Example entry (times are Unix seconds)
  "stopped_at":null,"returned_at":null,"summary":null}
 ```
 
-- `claudex-dev away show` returns JSON with `root`, `mandates` (including computed status
+- `director-dev away show` returns JSON with `root`, `mandates` (including computed status
   `active`, `expired` or `stopped`) and `ready` tickets (empty with `error` on a Board failure). All actions accept `--root DIR`.
   `start --tickets T-2,T-5 --until SECONDS --max-concurrent N [--note TEXT]` rechecks a
   nonempty, explicit subset of ready Lead or Dev todo tickets under the ticket lock. Exclude
@@ -1063,7 +1081,7 @@ pending summaries when starting again. Example entry (times are Unix seconds)
   one `away-ended` hint per ended mandate (M-ID, empty instance, deduplicate via
   `watch.away`), including after reload. Wake off still allows these return reminders alone.
   A reminder never authorizes dispatch. Leave existing turns running.
-- While active, `claudex-dev start|run|ask|reply` require `--mandate M-3`. Recheck the
+- While active, `director-dev start|run|ask|reply` require `--mandate M-3`. Recheck the
   project, deadline and current slug's open tickets (all selected, unpaused Dev tickets
   in todo, doing or review with no waits). Apply both concurrency limits under the
   number lock on launch (exit 75 when full). An ended or superseded ID never works.
@@ -1079,7 +1097,7 @@ pending summaries when starting again. Example entry (times are Unix seconds)
   Stop and summary each increment the revision. Resume stamps `returned_at` independently
   so it cannot invalidate a pending summary. Keep the latest card until the next start.
 
-### Private project events and `claudex-watch`
+### Private project events and `director-watch`
 
 `state.json` → `projects[<root>].lead.watch` is a boolean, on when absent. **Settings → Lead →
 Wake on events** applies on Save and stays with the project through Swap. Off suspends collection
@@ -1111,10 +1129,10 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
   (root, ticket ID or empty string, dev launch instance or empty string, kind). A new transition
   replaces that key with a fresh project-wide integer `revision` from `next`. Unchanged observations
   do nothing. Producers may add fields. Only recognised kinds can enter a lead batch.
-- The main copy runs `claudex-watch scan --root ROOT --data DIR --devs JSON` even with the tab
+- The main copy runs `director-watch scan --root ROOT --data DIR --devs JSON` even with the tab
   hidden or the lead busy. DIR is the private Director data folder. The dev snapshot contains
   `{slug, instance, state, turn}` for local live devs labelled for ROOT. `observe` takes a partial
-  snapshot from `claudex-dev` at turn boundaries so quick runs survive between scans.
+  snapshot from `director-dev` at turn boundaries so quick runs survive between scans.
   The optional dev field `started` is the terminal creation time in ms. A dev event may
   store the original `slug` to invalidate it on reassignment. Never interpolate it into a message.
   `watch` keeps the detector's ticket and instance observations across reloads.
@@ -1135,7 +1153,7 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
   readiness change frees the claim without acknowledging it. Both take the same ROOT and DIR.
   Without acknowledgement a crash leaves the batch replayable after expiry. A crash between
   send and ack can repeat a hint, so always check current state before acting.
-- `claudex-ticket board --queue FILE` includes `watch: {enabled, pending, last_woken}` for the
+- `director-ticket board --queue FILE` includes `watch: {enabled, pending, last_woken}` for the
   Board header, reading the private data beside FILE. Before the first delivery `last_woken` is null.
   An unreadable queue or settings file returns `watch: {error: true}` without blocking the Board.
 
@@ -1145,7 +1163,7 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
 `state.json`. Only literal true enables it. It stays with the project through Swap and requires
 **Wake on events**. Neither setting grants permission to push, merge or run external instructions.
 
-- `claudex-ticket ci ID --revision SHA [--pr URL]` records the full 40-hex pushed commit and
+- `director-ticket ci ID --revision SHA [--pr URL]` records the full 40-hex pushed commit and
   optional `https://github.com/OWNER/REPO/pull/N` on an open ticket. The ticket editor can do the
   same with `set ID --ci-revision SHA [--ci-pr URL]` in the same save as other edits.
   The `ci` command prints the CI object with a computed `enabled` flag from this Herdr's settings.
@@ -1155,7 +1173,7 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
   `state` (`not_followed`, `pending`, `failed`, `passed`), `final` (boolean) and
   `failures` (current failing runs as `{id, name, link}`). A failure can precede the last result.
   Closing stops follow-up and keeps the last evidence on the done card.
-- While enabled, the main tab runs `claudex-watch ci --root ROOT --data DIR` separately from
+- While enabled, the main tab runs `director-watch ci --root ROOT --data DIR` separately from
   local scans when `scan` returns `ci_due: true`. The private event file's `watch.ci` maps each SHA and optional PR to
   `{next_at, delay}` in Unix seconds and seconds respectively. Reserve one due target under
   lock, share one lookup among matching tickets and release locks before running Git or gh.
@@ -1167,10 +1185,10 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
 - Recheck settings, target and open state under lock before publishing. Each newly failing
   run queues a private `ci-failed` event with `sha`, `pr`, `name`, `link` and the run ID as
   `instance`. Drop obsolete failures before claiming. The lead receives a fixed hint with
-  ticket ID only and reads evidence with `claudex-ticket show ID`. No external text enters
+  ticket ID only and reads evidence with `director-ticket show ID`. No external text enters
   terminal input.
 
-## Status: `claudex-status` (read by the mod's headers)
+## Status: `director-status` (read by the mod's headers)
 
 The main copy holds status batches, account profiles and the displayed dev in memory per space.
 It forgets the displayed dev on detach or pane loss and releases the space's data on close.
@@ -1183,7 +1201,7 @@ multi-account mode. On both one-line and two-line banners,
 usage takes priority over other figures. Narrow banners replace remaining-usage bars with rounded
 percentages used (`5h`, `wk`). Both forms keep the reported percentage and available reset time on hover.
 
-`claudex-status <terminal>...` prints one JSON object: `{ "<terminal address>": Status, ... }`, never fails
+`director-status <terminal>...` prints one JSON object: `{ "<terminal address>": Status, ... }`, never fails
 (unknown fields are `null`), and answers in well under a second (it is called every few seconds per tab).
 
 ```json
@@ -1211,7 +1229,7 @@ percentages used (`5h`, `wk`). Both forms keep the reported percentage and avail
 }
 ```
 
-Sources: Claude = the snapshot `claudex-statusline` writes (`$XDG_CACHE_HOME/claudex/claude/<terminal>.json`, the
+Sources: Claude = the snapshot `director-statusline` writes (`$XDG_CACHE_HOME/claudex/claude/<terminal>.json`, the
 statusline JSON Claude Code pipes to it) + the transcript it points to (context, last Skill used); Codex = the
 rollout file of the session (`~/.codex/sessions/**/rollout-*.jsonl`: `turn_context`, `token_count` with
 `rate_limits`), matched by account and cwd. Prefer an explicit `codex resume ID` or a terminal session ID
@@ -1261,7 +1279,7 @@ Status cache and snapshot writes use private, unique files in the destination di
   (`{"dir": "~/.gemini/antigravity-cli" resolved, "label": <email of the newest applyAuthResult line of
   log/cli-*.log, else "default">, "default": true}`). `limits` as in `--profile agy`.
 
-### `claudex-status defaults --engine claude|codex|agy [--account DIR|default] [--json]`
+### `director-status defaults --engine claude|codex|agy [--account DIR|default] [--json]`
 
 Predict the model and effort of a new session without model or effort flags. Prints JSON with or
 without `--json`, exits 0 and writes no cache. `account` has the same shape as in Status. Without
@@ -1295,13 +1313,13 @@ Director default account (`~/.claude` or `~/.codex`), even when the caller uses 
   Codex uses rollout turn contexts across date folders. These observations are estimates.
   Unavailable values and labels are null, with source `unknown` for each missing field.
 
-### `claudex-status --profile <engine> [--account DIR]`
+### `director-status --profile <engine> [--account DIR]`
 
 What a role would run on before any of its sessions exists (the Devs banner with no dev opened): prints
 `{"engine": "codex", "account": {dir, label, default}, "limits": [{label, percent, resets_at}] | null}`, exit 0.
 `account` = DIR (default: `~/.claude` / `~/.codex`), labelled as in Status. `limits` = the account's last known usage:
 Codex uses the most recently modified rollout with usable limits across all date folders in `<home>/sessions`,
-caching results by file identity, size and modification time. Claude uses the newest `claudex-statusline`
+caching results by file identity, size and modification time. Claude uses the newest `director-statusline`
 snapshot whose `transcript_path` lies in DIR (5h and week). A window whose `resets_at` has passed reads 0 % with
 `resets_at` null. Unknown engine: every field null.
 
@@ -1310,17 +1328,17 @@ snapshot whose `transcript_path` lies in DIR (5h and week). A window whose `rese
 percent: 100 × (1 − remaining_fraction), resets_at: reset_time, group: the group's name}`, most used first (the text
 form "<group>\t<limit>\t<N>% remaining\t<reset>" is the fallback). They come from
 `$XDG_CACHE_HOME/claudex/agy-usage.json`; when it is older than 5 minutes, one detached
-`claudex-status _agy-usage` refreshes it (at most one every 2 minutes; a failure keeps the last limits). The call
-never waits for agy. The agy executable is `$CLAUDEX_AGY`, else config.json's top-level `"agy"` command cut after
+`director-status _agy-usage` refreshes it (at most one every 2 minutes; a failure keeps the last limits). The call
+never waits for agy. The agy executable is `$DIRECTOR_AGY`, else config.json's top-level `"agy"` command cut after
 its `agy`/`antigravity` word (a launcher such as `mise x -- agy` stays), else `agy` on PATH; none → limits null.
 
-### `claudex-status models --engine agy [--refresh] [--json]`
+### `director-status models --engine agy [--refresh] [--json]`
 
 Prints `[{"id": "…", "label": "…"}]`, the rows of `agy models` ("id<TAB>label"), cached a day in
 `$XDG_CACHE_HOME/claudex/agy-models.json` (`--refresh` asks again; a failure keeps the cache; none → `[]`). Settings
 calls it in the background for Antigravity's Model choices (ids passed as `--model`, labels shown).
 
-## `claudex-open [--menu] [--home DIR]`
+## `director-open [--menu] [--home DIR]`
 
 Open or show the Director tab. `--home DIR` sets `HERDR_APP_HOME` for every `herdr-app` call, including
 launcher checks and closure. Without it, inherit the environment.
@@ -1328,7 +1346,7 @@ Only the New tab launcher should pass `--menu`. Close its disposable tab
 only after successful opening and only if the same tab contains just `$HC_TERMINAL_ID` before and after.
 Without this flag leave the calling tab open. An unreachable Herdr returns 1.
 
-## `claudex-restart-lead [TERMINAL]`
+## `director-restart-lead [TERMINAL]`
 
 Asks the Director mod to restart a lead on its session with the saved settings, like Settings > "Save and restart
 lead". TERMINAL defaults to `$HC_TERMINAL_ID`, so a lead can restart itself. Writes
@@ -1349,11 +1367,11 @@ interrupt it polls every 75 ms for up to ten seconds for two consecutive observa
 terminal's interactive shell, then checks again just before sending. If verification fails it shows
 a notice and sends no launch command.
 
-## `claudex-statusline`
+## `director-statusline`
 
 Claude Code's `statusLine` command for sessions Director starts (passed with `--settings`): reads the statusline
 JSON on stdin, saves it as the snapshot above (key = `$HC_TERMINAL_ID`, atomic write), then runs the user's own
-statusline command with the same stdin and prints its output. Use `CLAUDEX_USER_STATUSLINE` when present
+statusline command with the same stdin and prints its output. Use `DIRECTOR_USER_STATUSLINE` when present
 (empty disables delegation), otherwise `statusLine.command` in the account's absolute
 `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`). Ignore project and project-local
 settings, relative config directories and self-references. With no delegated output, print a compact line.

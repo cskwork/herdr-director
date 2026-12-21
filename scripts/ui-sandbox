@@ -36,8 +36,8 @@ open    a view only a click reaches, through mods/cx-uitest (sandbox only): Clau
 size    narrow: a 1280x800 window at zoom 1. wide: the window maximized at zoom 0.56, laid out like a
         2560x1440 screen. demo: a 1240x775 (16:10) window at zoom 0.8, for the README pictures; reaching or
         leaving it reopens the window (terminals keep running). demo hides Herdr's sidebar.
-Sandbox folder: $CLAUDEX_UI_SANDBOX (default /tmp/claudex-ui-sandbox). Herdr shows it in paths, so keep it
-neutral (e.g. CLAUDEX_UI_SANDBOX=/tmp/acme for screenshots). Every command runs with HOME set to the sandbox's
+Sandbox folder: $DIRECTOR_UI_SANDBOX or $CLAUDEX_UI_SANDBOX (default /tmp/claudex-ui-sandbox). Herdr shows it in paths, so keep it
+neutral (e.g. DIRECTOR_UI_SANDBOX=/tmp/acme for screenshots). Every command runs with HOME set to the sandbox's
 userhome/ and its stand-in claude, codex and agy first on PATH: your ~/.config/herdr-app, ~/.local/bin and
 herdr-core are never written, and your ~/.claude, ~/.codex, ~/.gemini and keyring are never read.
 EOF
@@ -45,7 +45,11 @@ EOF
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 lib="$here/scripts/ui-sandbox-lib"
-sb="${CLAUDEX_UI_SANDBOX:-/tmp/claudex-ui-sandbox}"
+if [[ ${DIRECTOR_UI_SANDBOX+x} && ${CLAUDEX_UI_SANDBOX+x} && $DIRECTOR_UI_SANDBOX != "$CLAUDEX_UI_SANDBOX" ]]; then
+  echo "Warning: DIRECTOR_UI_SANDBOX and CLAUDEX_UI_SANDBOX differ. Using CLAUDEX_UI_SANDBOX." >&2
+fi
+sb="${CLAUDEX_UI_SANDBOX-${DIRECTOR_UI_SANDBOX-}}"
+sb="${sb:-/tmp/claudex-ui-sandbox}"
 mkdir -p "$(dirname "$sb")"
 sb="$(cd "$(dirname "$sb")" && pwd -P)/$(basename "$sb")"
 session=cxui-sandbox
@@ -87,9 +91,10 @@ check_socket "$home/herdr-app.sock"
 # (~/.gemini/antigravity-cli) are the fake ones made below, and fakebin comes first on PATH, so the stand-in
 # claude, codex and agy run instead of the real ones. Nothing is read from the person's accounts or keyring.
 sxenv=(-u HC_TERMINAL_SOCKET -u HC_TERMINAL_ID -u HC_SCOPE -u HC_SOCKET -u CLAUDE_CONFIG_DIR -u CODEX_HOME
+  -u DIRECTOR_CLAUDE -u DIRECTOR_CODEX -u DIRECTOR_AGY -u DIRECTOR_USER_STATUSLINE -u CLAUDEX_USER_STATUSLINE
   -u CLAUDEX_CLAUDE -u CLAUDEX_CODEX -u CLAUDEX_AGY -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME
   HOME="$userhome" PATH="$sb/fakebin:$PATH"
-  HERDR_APP_HOME="$home" HC_SESSION="$session" CLAUDEX_BIN="$sb/bin" CLAUDE_SKILLS="$sb/skills"
+  HERDR_APP_HOME="$home" HC_SESSION="$session" CLAUDEX_BIN="$sb/bin" DIRECTOR_BIN="$sb/bin" CLAUDE_SKILLS="$sb/skills"
   XDG_RUNTIME_DIR="$runtime" XDG_CACHE_HOME="$sb/cache" HERDR_APP_NO_UPDATE=1 HERDR_APP_NO_SOUND=1)
 # On Linux, resolve a relative Wayland display before replacing XDG_RUNTIME_DIR.
 display=${WAYLAND_DISPLAY:-wayland-0}
@@ -429,7 +434,7 @@ start() {
       *) usage >&2; exit 2 ;; esac
   done
   alive "$sb/app.pid" && die "already running (scripts/ui-sandbox stop first)"
-  [[ -e $sb ]] && die "$sb already exists; choose an unused CLAUDEX_UI_SANDBOX"
+  [[ -e $sb ]] && die "$sb already exists; choose an unused DIRECTOR_UI_SANDBOX"
   [[ -e "$(git -C "$here" rev-parse --absolute-git-dir)/claudex-install" ]] \
     && die "auto-update hooks are on for this checkout; the sandbox install would rewrite their state. Run it from another worktree."
   mkdir -m 700 "$sb"

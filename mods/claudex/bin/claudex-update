@@ -67,7 +67,7 @@ def write_cache(path: Path, result: dict) -> None:
 def git(source: str, *args: str) -> str:
     # No credential dialogs in Settings, and no second install via post-merge.
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="false", GCM_INTERACTIVE="never",
-               GIT_SSH_COMMAND="ssh -o BatchMode=yes", CLAUDEX_NO_AUTO_UPDATE="1")
+               GIT_SSH_COMMAND="ssh -o BatchMode=yes", CLAUDEX_NO_AUTO_UPDATE="1", DIRECTOR_NO_AUTO_UPDATE="1")
     result = subprocess.run(["git", "-C", source, *args], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, encoding="utf-8", errors="replace", timeout=15)
     if result.returncode:

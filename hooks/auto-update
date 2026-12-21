@@ -11,7 +11,10 @@ case "${0##*/}" in
   post-checkout) [ "${3:-}" = 1 ] || exit "$status" ;;
   post-rewrite) cat >/dev/null ;;  # drain any unread commit mappings
 esac
-[ "${CLAUDEX_NO_AUTO_UPDATE:-}" = 1 ] && exit "$status"
+if [[ ${DIRECTOR_NO_AUTO_UPDATE+x} && ${CLAUDEX_NO_AUTO_UPDATE+x} && $DIRECTOR_NO_AUTO_UPDATE != "$CLAUDEX_NO_AUTO_UPDATE" ]]; then
+  echo "Warning: DIRECTOR_NO_AUTO_UPDATE and CLAUDEX_NO_AUTO_UPDATE differ. Using CLAUDEX_NO_AUTO_UPDATE." >&2
+fi
+[ "${CLAUDEX_NO_AUTO_UPDATE-${DIRECTOR_NO_AUTO_UPDATE:-}}" = 1 ] && exit "$status"
 
 # Reinstall only when this checkout's user turned it on, say what changed, and never run an installer (or hook)
 # that differs from the one they last ran themselves: that one is pointed out and left to them.
@@ -36,7 +39,7 @@ update() {
     IFS= read -r -d '' CLAUDE_SKILLS
   } < "$state" || return 1
   head="$(git rev-parse HEAD)" || return 1
-  paths=(install.sh VERSION hooks mods/claudex skill/SKILL.md)
+  paths=(install.sh VERSION hooks mods/claudex skill)
   # Compare with the last successful install, including after a skipped or failed update.
   git diff --quiet "$previous" "$head" -- "${paths[@]}"
   rc=$?
@@ -54,7 +57,7 @@ update() {
   summary="$(printf '%s\n' "$changed" | head -n 3 | paste -sd, - | sed 's/,/, /g')"
   [ "$(printf '%s\n' "$changed" | wc -l)" -gt 3 ] && summary="$summary, …"
   echo "Claudex: updating the install (${previous:0:7}..${head:0:7}: $summary)." >&3
-  export HERDR_APP_HOME CLAUDEX_BIN CLAUDE_SKILLS
+  export HERDR_APP_HOME CLAUDEX_BIN CLAUDE_SKILLS DIRECTOR_BIN="$CLAUDEX_BIN"
   if [ "$tools" = no ]; then ./install.sh "$mode" --no-bin; else ./install.sh "$mode"; fi
 }
 

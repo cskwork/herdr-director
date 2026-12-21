@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Claudex: the Herdr mod (with its tools and the lead playbook), the Claude Code skill, a New tab entry
+# Install Director: the Herdr mod (with its tools and the lead playbook), the Claude Code skill, a New tab entry
 # (programs.json) and the editor keys (keys.json). What it installs is listed in data/claudex/install.json (the
 # manifest): a reinstall replaces only what it installed, refuses paths it does not own, and backs up local changes.
 usage() {
@@ -7,21 +7,28 @@ usage() {
 Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
        ./install.sh --check | --uninstall | --help
 
-  (no option)   copy the mod, tools, skill and playbook
+  (no option)   copy the mod, director-* and claudex-* tools, both Claude skills and the playbook
   --link        symlink for development and install the clone's README commit-msg hook
   --no-bin      skip the copies of the tools in ~/.local/bin (Director calls them from the mod folder;
                 they are only a convenience for your own shell)
   --hooks       opt in to auto-update: Git pull/merge/checkout/rebase in this checkout reinstall Director
   --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
   --backup      move existing paths Director did not install to data/claudex/backup/ instead of refusing
-  --check       only check the mod with herdr-app
+  --check       check the mod with herdr-app and verify both command families
   --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
+
+DIRECTOR_BIN (or CLAUDEX_BIN) selects the shell bin directory. Foreign director-* commands and
+skills are skipped even with --backup. The claudex and director skills share one playbook.
 EOF
 }
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 herdr="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-bin="${CLAUDEX_BIN:-$HOME/.local/bin}"
+if [[ ${DIRECTOR_BIN+x} && ${CLAUDEX_BIN+x} && $DIRECTOR_BIN != "$CLAUDEX_BIN" ]]; then
+  echo "Warning: DIRECTOR_BIN and CLAUDEX_BIN differ. Using CLAUDEX_BIN." >&2
+fi
+bin="${CLAUDEX_BIN-${DIRECTOR_BIN-}}"
+bin="${bin:-$HOME/.local/bin}"
 skills="${CLAUDE_SKILLS:-$HOME/.claude/skills}"
 action=install mode=copy hooks=keep tools=yes backup=no
 for arg in "$@"; do
@@ -62,13 +69,23 @@ fi
 
 if [ "$action" != uninstall ]; then
   herdr-app check "$here/mods/claudex"
+  for family in claudex director; do
+    for cmd in accounts dev open restart-lead status statusline ticket update watch; do
+      tool="$here/mods/claudex/bin/$family-$cmd"
+      [[ -f $tool && -r $tool ]] || { echo "Missing or unreadable tool: $tool" >&2; exit 1; }
+      if [[ $family = director && -L $tool && ! $tool -ef "$here/mods/claudex/bin/claudex-$cmd" ]]; then
+        echo "Unexpected alias target: $tool" >&2
+        exit 1
+      fi
+    done
+  done
   [ "$action" = check ] && exit 0
-  chmod +x "$here"/mods/claudex/bin/claudex-*
+  chmod +x "$here"/mods/claudex/bin/{claudex,director}-*
 fi
 
 # Files and JSON entries, planned in full (ownership, collisions, JSON validity) before the first change.
 python3 - "$action" "$here" "$herdr" "$bin" "$skills" "$mode" "$tools" "$backup" <<'PY'
-import hashlib, json, os, shutil, subprocess, sys, tempfile, time
+import fcntl, hashlib, json, os, runpy, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 action, here, herdr, bindir, skills, mode, tools, backup = sys.argv[1:9]
@@ -180,6 +197,11 @@ def load_json(p):
     return raw, doc
 
 
+# Serialize manifest edits with account links added by a running lead or dev.
+if data.is_dir():
+    data_fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(data_fd, fcntl.LOCK_EX)
+
 # The previous install: its manifest says which paths and JSON entries are Claudex's.
 try:
     old = json.loads(manifest.read_text())
@@ -211,30 +233,58 @@ if action == "uninstall" and legacy:
 
 targets = []  # (label, destination, source)
 account_links = set()
+skipped_skills = set()
+# A user may have replaced the entire skill directory with a link. Never prune through it.
+for path, entry in list(owned.items()):
+    if entry.get("label", "").startswith("skills/") and Path(path).parent.is_symlink():
+        del owned[path]
 if action == "install":
-    targets.append(("mods/claudex", herdr / "mods/claudex", here / "mods/claudex"))
+    mod = here / "mods/claudex"
+    targets.append(("mods/claudex", herdr / "mods/claudex", mod))
     if tools == "yes":
-        for tool in sorted((here / "mods/claudex/bin").glob("claudex-*")):
-            targets.append((f"bin/{tool.name}", bindir / tool.name, tool))
-    targets += [("skills/claudex/SKILL.md", skills / "claudex/SKILL.md", here / "skill/SKILL.md"),
-                ("skills/claudex/LEAD.md", skills / "claudex/LEAD.md", here / "mods/claudex/lead/LEAD.md"),
-                ("data/claudex/lead", data / "lead", here / "mods/claudex/lead")]
-    try:
-        accounts = json.loads((data / "config.json").read_text()).get("accounts", {}).get("claude")
-    except (OSError, ValueError, AttributeError, RecursionError):
-        accounts = None
-    for name in accounts if isinstance(accounts, list) else ():
-        if not isinstance(name, str) or not name.strip():
+        for family in ("claudex", "director"):
+            for tool in sorted((mod / "bin").glob(family + "-*")):
+                targets.append((f"bin/{tool.name}", bindir / tool.name, tool))
+    targets.append(("data/claudex/lead", data / "lead", mod / "lead"))
+    skill_names = []
+    for name, source in (("claudex", here / "skill"), ("director", here / "skill/director")):
+        dest = skills / name
+        # A skill is one unit. Never add a playbook to a stranger's directory or follow its link.
+        if dest.is_symlink() or (os.path.lexists(dest) and not dest.is_dir()):
+            skipped_skills.add(name)
+            print(f"  {dest} already exists: skill skipped", file=sys.stderr)
             continue
-        try:
-            account = Path(os.path.expanduser(name))
-            if not account.is_absolute() or not account.is_dir() or account.resolve() == (Path.home() / ".claude").resolve():
+        if name == "director" and dest.exists():
+            paths = [dest / "SKILL.md", dest / "LEAD.md"]
+            if not any(str(path) in owned for path in paths) or any(
+                    os.path.lexists(path) and owned.get(str(path), {}).get("fp") != fingerprint(path)
+                    for path in paths):
+                skipped_skills.add(name)
+                print(f"  {dest} already exists or was edited: skill skipped", file=sys.stderr)
                 continue
-            dest = (account / "skills").resolve() / "claudex"
+        skill_names.append(name)
+        targets += [(f"skills/{name}/SKILL.md", dest / "SKILL.md", source / "SKILL.md"),
+                    (f"skills/{name}/LEAD.md", dest / "LEAD.md", mod / "lead/LEAD.md")]
+
+    # Reuse account discovery without reading credentials or account labels.
+    catalog = runpy.run_path(str(mod / "bin/claudex-accounts"))
+    link_skill = runpy.run_path(str(mod / "bin/claudex-dev"))["link_claude_skill"]
+    cfg = catalog["_read_json"](data / "config.json")
+    accounts = catalog["account_dirs"]("claude", str(Path.home()), cfg, absolute_only=True)
+    # Keep launch-time links for accounts outside the catalog on subsequent installs.
+    for entry in owned.values():
+        if entry.get("label") in ("account/claudex", "account/director"):
+            accounts.add(str(Path(entry["path"]).parent.parent))
+    for folder in accounts:
+        try:
+            account = Path(folder)
+            if not account.is_absolute() or not account.is_dir():
+                continue
+            parent = (account / "skills").resolve()
+            if parent != skills.resolve():
+                account_links.update(parent / name for name in skill_names)
         except (OSError, ValueError, RuntimeError):
             continue
-        if dest != skills.resolve() / "claudex" and (not os.path.lexists(dest) or dest.is_symlink()):
-            account_links.add(dest)
 
 # Never write into the checkout itself, nor replace a folder that contains it.
 root = Path(os.path.realpath(here))
@@ -253,7 +303,21 @@ def wanted(src):
 
 plan, conflicts = [], []
 for label, dest, src in targets:
-    cur, want, rec = fingerprint(dest), wanted(src), owned.get(str(dest))
+    rec = owned.get(str(dest))
+    if label.startswith("bin/director-") and os.path.lexists(dest) and (
+            not rec or rec.get("label") != label or rec.get("fp") != fingerprint(dest)):
+        print(f"  {dest} already exists or was edited: alias skipped", file=sys.stderr)
+        owned.pop(str(dest), None)
+        continue
+    cur, want = fingerprint(dest), wanted(src)
+    if label == "mods/claudex" and cur and cur["kind"] == "dir":
+        # The mod is installed as one directory. A foreign command here would shadow the lead's PATH.
+        previous = (rec or {}).get("fp", {}).get("files", {})
+        for name, value in cur["files"].items():
+            if name.startswith("bin/director-") and previous.get(name) != value:
+                if (src / name).is_symlink() and value == "link:" + os.readlink(src / name):
+                    continue  # The same bundled relative alias in a gallery copy.
+                fail(f"{dest / name} is unmanaged. Skipping this install to keep the mod intact.")
     if cur is None:
         step = "install"
     elif cur == want:
@@ -274,7 +338,12 @@ if conflicts:
          + "Move them away, or rerun with --backup to move them to " + str(data / "backup") + " first.")
 
 keep_paths = {str(d) for _, d, _ in targets} | {str(d) for d in account_links}
-prune = []  # (path, entry, still unchanged?)
+# Skipped skills are outside this update, including their other file and any account links.
+for path, entry in owned.items():
+    label = entry.get("label", "")
+    if any(label.startswith(f"skills/{name}/") or label == f"account/{name}" for name in skipped_skills):
+        keep_paths.add(path)
+prune = []  # (path, still unchanged?)
 for path, e in owned.items():
     if path not in keep_paths:
         cur = fingerprint(Path(path))
@@ -393,13 +462,19 @@ try:
         elif src.is_dir():
             shutil.copytree(src, new, symlinks=True, ignore=lambda d, names: [n for n in names if ignored(n)])
         else:
-            shutil.copy2(src, new)
+            shutil.copy2(src, new, follow_symlinks=False)
     for (label, dest, src, want, step), box in zip([s for s in plan if s[4] != "keep"], staged):
         note = ""
         if step == "backup":
             note = f" (previous one moved to {move_to_backup(label, dest)})"
         new = box / dest.name
-        if os.path.lexists(dest) and (new.is_dir() and not new.is_symlink() or dest.is_dir() and not dest.is_symlink()):
+        if step == "install" and label.startswith(("bin/director-", "skills/director/")):
+            # Do not replace a foreign alias that appeared since preflight.
+            if new.is_symlink():
+                dest.symlink_to(os.readlink(new))
+            else:
+                os.link(new, dest)
+        elif os.path.lexists(dest) and (new.is_dir() and not new.is_symlink() or dest.is_dir() and not dest.is_symlink()):
             os.rename(dest, box / "old")  # a folder cannot be renamed over: swap it out, then drop it
             os.rename(new, dest)
             remove(box / "old")
@@ -412,25 +487,18 @@ try:
             state[str(dest)] = {"path": str(dest), "label": label, "fp": want}
             print(f"  {dest} (up to date)")
     for dest in sorted(account_links):
-        # Always a directory link, even in copy mode. Never replace a user's skill.
-        target = skills / "claudex"
-        want = {"kind": "link", "target": str(target)}
+        target = skills / dest.name
         try:
-            dest.parent.mkdir(exist_ok=True)
-            if dest.is_symlink():
-                previous = fingerprint(dest)
-                if previous != want and previous == owned.get(str(dest), {}).get("fp"):
-                    dest.unlink()
-            dest.symlink_to(target)
-            print(f"  {dest} -> {target}")
-        except FileExistsError:
-            if not dest.is_symlink() or fingerprint(dest) != want:
-                print(f"  {dest} already exists: left in place")
-                continue
+            entry = link_skill(dest, target, owned)
         except OSError as exc:
             print(f"  Could not link {dest}: {exc}", file=sys.stderr)
             continue
-        state[str(dest)] = {"path": str(dest), "label": "account/claudex", "fp": want}
+        if entry is None:
+            state.pop(str(dest), None)
+            print(f"  {dest} already exists: left in place")
+        else:
+            state[str(dest)] = entry
+            print(f"  {dest} -> {target}")
     for path, unchanged in prune:
         if unchanged:
             remove(path)
@@ -441,7 +509,7 @@ try:
     for path in [Path(p) for p in list(state) if p not in keep_paths and fingerprint(Path(p)) is None]:
         state.pop(str(path), None)
     if action == "uninstall":
-        for d in (skills / "claudex",):
+        for d in {Path(e["path"]).parent for e in owned.values() if e.get("label", "").startswith("skills/")}:
             try:
                 d.rmdir()
             except OSError:
@@ -580,7 +648,7 @@ case "$hooks" in
     fi ;;
 esac
 if [ "$tools" = yes ]; then
-  case ":$PATH:" in *":$bin:"*) ;; *) echo "Optional: add $bin to your PATH to run claudex-dev and the other tools from your shell." ;; esac
+  case ":$PATH:" in *":$bin:"*) ;; *) echo "Optional: add $bin to your PATH to run director-dev, claudex-dev and the other tools from your shell." ;; esac
 fi
 if ! command -v codex >/dev/null && ! command -v claude >/dev/null; then
   echo "Warning: neither Claude Code nor the Codex CLI was found. Install and sign in to one, then choose it for both roles in Settings." >&2

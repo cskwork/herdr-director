@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 USER_TIMEOUT_S = 10
-SELF = "claudex-statusline"
+SELF = ("claudex-statusline", "director-statusline")
 
 
 def cache_root() -> Path:
@@ -64,16 +64,21 @@ def _read_json(path: Path) -> dict:
 
 def user_command(data: dict) -> str | None:
     """The user's own statusline command (see the module docstring), or None."""
+    cmd = os.environ.get("DIRECTOR_USER_STATUSLINE")
     if "CLAUDEX_USER_STATUSLINE" in os.environ:
-        cmd = os.environ["CLAUDEX_USER_STATUSLINE"].strip()
-        return cmd if cmd and SELF not in cmd else None
+        if cmd is not None and cmd != os.environ["CLAUDEX_USER_STATUSLINE"]:
+            print("Warning: DIRECTOR_USER_STATUSLINE and CLAUDEX_USER_STATUSLINE differ. "
+                  "Using CLAUDEX_USER_STATUSLINE.", file=sys.stderr)
+        cmd = os.environ["CLAUDEX_USER_STATUSLINE"]
+    if cmd is not None:
+        return cmd.strip() if cmd.strip() and not any(name in cmd for name in SELF) else None
     config = os.environ.get("CLAUDE_CONFIG_DIR")
     folder = Path(os.path.expanduser(config)) if config else Path.home() / ".claude"
     if not folder.is_absolute():
         return None
     line = _read_json(folder / "settings.json").get("statusLine")
     cmd = line.get("command") if isinstance(line, dict) else None
-    return cmd if isinstance(cmd, str) and cmd.strip() and SELF not in cmd else None
+    return cmd if isinstance(cmd, str) and cmd.strip() and not any(name in cmd for name in SELF) else None
 
 
 def run_user(cmd: str, raw: bytes) -> str:
