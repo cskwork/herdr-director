@@ -2,6 +2,13 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.30] - 2026-12-21
+
+- Files: create and open a new file in the selected worktree (ef91d82)
+- Supersede queued ticket requests when the user reassigns or withdraws them (c771265)
+- Describe queued and dev starting in the README and contract (22c4491)
+- Distinguish queued requests, dev startup and history on cards and explain CI review (0aeb4e7)
+
 ## [0.1.29] - 2026-12-21
 
 - Add the per-project Decisions menu beside Integration (51ea13d)
