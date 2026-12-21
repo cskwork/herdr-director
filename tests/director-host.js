@@ -12,7 +12,7 @@ export function directorHost(element) {
   const directorTheme = load("theme", "directorTheme", {
     ...tokens, fonts: () => ["Helvetica Neue", "Menlo"], settings: () => ({}), theme: () => ({}),
   });
-  const components = load("components", "({ initControls, releaseControls, hover, focusRing, button, activitySignal, statusPill, agentTile, progressBar })",
+  const components = load("components", "({ initControls, releaseControls, hover, focusRing, transition, button, navTab, panelHeader, data, badge, iconButton, activitySignal, statusPill, agentTile, progressBar })",
     { ...tokens, div: element, h_flex: element, v_flex: element, svg: element });
-  return { ...components, directorTheme };
+  return { ...components, directorTheme, radius: tokens.radius, svg: element };
 }

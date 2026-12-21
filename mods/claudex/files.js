@@ -8,15 +8,16 @@
 // Untracked files count all their lines as added. Every git call is read-only (READ, see gitstat.js).
 // Refresh: watch the shown worktree, poll Git every 10 s and the project ticket count every 2 s on either tab.
 // Must not import main.js: the view it gets is the main class's instance (devs(), folder(), space(), onScreen()).
-import { hover } from "./components.js";
+import { agentTile, badge, button, data, hover, iconButton, initControls, navTab, panelHeader, progressBar, releaseControls, transition } from "./components.js";
+import { radius } from "./director.js";
 import { directorTheme } from "./theme.js";
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input, InputState } from "gpui-base";
-import { exec, props, settings, terminals, watchFolder } from "herdr";
+import { exec, openOverlay, props, run, settings, terminals, watchFolder } from "herdr";
 import { READ, EMPTY_TREE, RANK, parseWorktrees, parseNumstatZ, parseNameStatusZ, parseStatusZ, parseCounts, totals, devWorktree, stateOf as fileState } from "./gitstat.js";
 import { openEditor } from "./editor.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";
-import { limitName, usageLevel, usageLine, usageStatus } from "./terms.js";
+import { engineTint, limitName, usageLevel, usageLine, usageStatus } from "./terms.js";
 
 const VIEW_KEY = "claudex.files.view";      // localStorage: { "<abs folder>": { sel, filter, base, usage } }
 const PER_FOLDER = 500, TOTAL = 5000;       // "All" tree limits
@@ -24,9 +25,9 @@ const MAX_UNTRACKED = 400;                  // untracked files whose lines are c
 const MAX_ROWS = 2000;                      // rows of the "Changed" list
 const POLL_MS = 10000, DEBOUNCE_MS = 300;
 const FEW_WORKTREES = 6;                    // more than this: the selector shows the useful ones and "+N"
-const USAGE_ROWS = 4, USAGE_MAX_H = 190, USAGE_TRACK = 56; // Plan usage card: rows, height cap, bar width (px)
-// Usage colours by verdict level (terms.js: share used and pace): green, yellow when getting high or burning fast, red when nearly out.
-const USAGE_COLOR = { ok: (t) => t.ansi2, high: (t) => t.ansi3, out: (t) => t.ansi1 };
+const USAGE_ROWS = 4, TREE_HEIGHT = 28, CHANGE_HEIGHT = 40;
+const usageColor = (t, level, normal) => level === "out" ? t.danger : level === "high" ? t.attention : normal;
+const fileIcon = (t) => svg("mods/claudex/brand/file.svg").size(16).flex_none().text_color(t.muted);
 const MARK = { M: "M", T: "M", A: "A", C: "A", "?": "A", D: "D", R: "R", U: "U" };
 
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
@@ -127,6 +128,9 @@ export class FilesPart {
   }
 
   init(cx) {
+    initControls(this, cx, ["prev", "next", "refresh", "collapse", "files", "tickets", "notes", "ticket", "wt-more",
+      "filter-changed", "filter-all", "base-branch", "base-head", "new", "open-existing", "usage-show", "usage-hide"]
+      .map(id => "cxf-" + id));
     this.ready = true;
     this.tabKey = `claudex.files.tab.${this.view.space()?.id || props()?.space || this.view.folder()}`;
     this.showTickets = localStorage.getItem(this.tabKey) === "tickets";
@@ -140,6 +144,10 @@ export class FilesPart {
       const usage = JSON.stringify(this.view.planUsage?.() ?? null); // the main copy's poll, every 4 s
       if (usage !== this.usageSig) { this.usageSig = usage; cx.notify(); }
       if (this.followReview(cx)) return;
+      if (this.fromFiles && !this.tickets?.form && !this.tickets?.saving) {
+        this.switchTab(false, cx);
+        return;
+      }
       this.tickets?.poll(cx);
       const now = Date.now();
       if (back || (this.dirtyAt && now - this.dirtyAt >= DEBOUNCE_MS) || (!this.loading && now - this.lastAt >= POLL_MS)) { this.refresh(cx); return; }
@@ -151,6 +159,7 @@ export class FilesPart {
 
   async close() {
     this.closed = true;
+    if (this.directorFocus) releaseControls(this);
     this.endFile();
     this.treeScroll?.release();
     const state = this.view.reviewState();
@@ -163,7 +172,17 @@ export class FilesPart {
     const state = this.view.reviewState();
     if (!state) return false;
     state.files = this;
-    if (!state.branch) return false;
+    // Follow a newly displayed live terminal once. A manual checkout choice then sticks.
+    const address = this.view.shownDev?.(), changed = address !== this.shown;
+    this.shown = address;
+    if (!state.branch) {
+      if (!address || !changed || this.tickets?.form || this.tickets?.saving || this.newFile) return false;
+      const dev = this.devs().find(d => d.address === address);
+      const path = devWorktree(dev?.cwd || dev?.foreground?.cwd, this.worktrees);
+      if (!path) { this.shown = null; return false; }
+      this.select(path, cx);
+      return true;
+    }
     this.reviewBranch = state.branch;
     delete state.branch;
     if (this.showTickets) this.switchTab(false, cx);
@@ -174,6 +193,7 @@ export class FilesPart {
   switchTab(tickets, cx) {
     if (tickets === this.showTickets) return;
     this.endFile();
+    this.fromFiles = false;
     this.showTickets = tickets;
     localStorage.setItem(this.tabKey, tickets ? "tickets" : "files");
     this.cancelWatch();
@@ -207,10 +227,18 @@ export class FilesPart {
     this.reviewBranch = null;
     if (path !== this.sel) {
       this.endFile();
-      this.sel = path; this.stats = null; this.saveView();
-      this.refresh(cx);
+      this.sel = path; this.stats = null; this.error = null; this.saveView();
+      if (!this.showTickets) this.refresh(cx);
     }
+    if (this.showTickets) this.switchTab(false, cx);
     cx.notify();
+  }
+  collapse() {
+    // Let the bar remember the native pane closure, just as when using Herdr's close control.
+    // Never close the focused pane implicitly or guess between two copies.
+    if (props()?.overlay || this.tickets?.form || this.tickets?.saving || this.newFile || !this.view.onScreen()) return;
+    const matches = this.view.inTab().filter(p => this.view.filesOf([p]));
+    if (matches.length === 1 && matches[0].pane) run("pane.close", { pane: matches[0].pane });
   }
   setFilter(f, cx) {
     if (f !== this.filter) { this.filter = f; this.saveView(); if (f === "all") this.refresh(cx); }
@@ -298,7 +326,7 @@ export class FilesPart {
         if (this.view.onScreen()) this.tickets.poll(cx);
         if (this.reviewBranch) {
           const target = list.find((w) => w !== main && w.branch === this.reviewBranch);
-          if (target) { this.sel = target.path; this.stats = null; this.saveView(); }
+          if (target) { this.sel = target.path; this.stats = null; this.saveView(); cx.notify(); }
           this.reviewBranch = null;
         }
         if (!list.some((w) => w.path === this.sel)) this.sel = devWorktree(folder, list) || project;
@@ -308,9 +336,9 @@ export class FilesPart {
         if (this.local) { this.cancelWatch(); this.ignored.clear(); await this.loadTree(folder, cx); return; }
         const root = this.sel;
         this.watch(root, cx);
-        const stats = await this.measure(root, main);
+        const mode = this.baseMode, stats = await this.measure(root, main);
         if (this.closed || this.showTickets) return;
-        if (this.sel !== root) { this.again = true; return; }
+        if (this.sel !== root || mode !== this.baseMode) { this.again = true; return; }
         this.stats = stats; this.error = stats.error || null;
         if (this.filter === "all") await this.loadTree(root, cx);
       } catch (e) {
@@ -519,12 +547,12 @@ export class FilesPart {
       })
       .on_mouse_down_out((_e, cx) => { this.endFile(); cx.notify(); })
       .children(warnings.map(text => div().text_color(t.ansi3).child(text)))
-      .child(div().h(26).px(6).rounded(5).border_1().border_color(form.error ? t.ansi1 : t.accent)
+      .child(div().h(32).px(8).rounded(radius.action).bg(t.backdrop).border_1().border_color(form.error ? t.danger : t.action)
         .cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(Input.new(form.input).h_full().w_full().text_size(12.5).text_color(t.foreground)))
+        .child(Input.new(form.input).h_full().w_full().font_family(t.type.data).text_size(t.type.code).text_color(t.text)))
       .when(Boolean(form.error), el => el.child(h_flex().items_center().gap(6)
         .child(div().text_color(t.ansi1).child(form.error))
-        .when(Boolean(form.existing), row => row.child(this.seg(t, "cxf-open-existing", "Open", false, form.existing, cx => {
+        .when(Boolean(form.existing), row => row.child(this.choice(t, "cxf-open-existing", "Open", false, form.existing, cx => {
           if (form === this.newFile) { this.endFile(); this.open(form.existing); cx.notify(); }
         }).on_mouse_down("left", (_e, cx) => cx.stop_propagation())))));
   }
@@ -538,12 +566,17 @@ export class FilesPart {
       .on_click((_e, cx) => action(cx)).child(text);
   }
 
-  counts(t, v, dir, font) {
+  choice(t, id, label, on, tip, action) {
+    return button(t, this, id, label, (_, cx) => action(cx)).h(24).px(5).text_size(11.5)
+      .border_color(on ? t.action : t.stroke).text_color(on ? t.action : t.secondary).tooltip(tip);
+  }
+
+  counts(t, v, dir) {
     if (!v || (!v.bin && !v.a && !v.d)) return null;
-    const box = h_flex().flex_none().gap(4).text_size(11).font_family(font).when(dir, (el) => el.opacity(0.7));
+    const box = h_flex().flex_none().gap(12).text_size(12).font_family(t.type.data).when(dir, el => el.opacity(0.8));
     if (v.bin) return box.child(div().text_color(t.dim).child("bin"));
-    return box.when(v.a > 0, (el) => el.child(div().text_color(t.ansi2).child(`+${thousands(v.a)}`)))
-      .when(v.d > 0, (el) => el.child(div().text_color(t.ansi1).child(`−${thousands(v.d)}`)));
+    return box.when(v.a != null, (el) => el.child(div().text_color(t.working).child(`+${thousands(v.a)}`)))
+      .when(v.d != null, (el) => el.child(div().text_color(t.danger).child(`−${thousands(v.d)}`)));
   }
 
   devTag(t, d, live = TicketsPart.liveDevs(this.tickets?.root || this.mainPath, [d])) {
@@ -563,7 +596,28 @@ export class FilesPart {
     const dot = div().id(`cxf-dev-${d.address}`).size(6).flex_none().rounded_full().tooltip(tip)
       .bg(st === "working" ? t.working : st === "blocked" ? t.ansi3 : t.dim)
       .when(st === "working" && !t.reducedMotion, (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
-    return { dot, tip, name };
+    return { dot, tip, name, number, tickets, address: d.address,
+      slug: slug && live.get(slug)?.address === d.address ? slug : null };
+  }
+
+  // Follow the selected terminal when several share a checkout. A stopped review may
+  // still own its branch, but never borrow its number for a replacement terminal.
+  inspectorAgent(w, tags) {
+    const tag = tags.find(tag => tag.address === this.shown) || tags[0];
+    const ticket = tag ? tag.tickets[0] : !this.tickets?.error && w.path !== this.mainPath
+      && this.tickets?.open?.find(item => item.status === "review" && item.dev && w.branch === `claudex/${item.dev}`);
+    if (!tag && !ticket) return null;
+    return { tag, ticket, number: tag ? tag.number : TicketsPart.devNumber(ticket.dev_number),
+      slug: tag ? tag.slug : ticket.dev };
+  }
+
+  openTicket(ticket, path, cx) {
+    if (this.sel !== path || !this.tickets || this.tickets.error || this.tickets.saving || this.tickets.form) return;
+    const current = this.tickets.open?.find(item => item.id === ticket.id);
+    if (!current) return;
+    this.switchTab(true, cx);
+    this.tickets.startForm(current, cx);
+    this.fromFiles = true;
   }
 
   worktreeName(w) {
@@ -576,12 +630,11 @@ export class FilesPart {
     const name = this.worktreeName(w);
     const tip = [isMain ? "Main checkout" : "", w.path, w.branch ? `Branch ${w.branch}` : w.detached ? "Detached HEAD" : "",
       ...tags.map((tag) => tag.tip)].filter(Boolean).join("\n");
-    return h_flex().id(`cxf-wt-${w.path}`).flex_none().max_w_full().gap(5).px(7).h(22).items_center().rounded(7)
-      .cursor_pointer().border_1().border_color(on ? t.accent : t.border).text_size(11.5).text_color(on ? t.foreground : t.dim)
-      .hover((s) => s.bg(t.hover)).tooltip(tip)
-      .on_click((_e, cx) => this.select(w.path, cx))
-      .children(tags.map((tag) => tag.dot))
+    const label = h_flex().gap(4).min_w(0).items_center().children(tags.map(tag => tag.dot))
       .child(div().min_w(0).truncate().child(name));
+    return button(t, this, `cxf-wt-${w.path}`, label, (_, cx) => this.select(w.path, cx))
+      .max_w_full().h(24).px(8).text_size(11.5).border_color(on ? t.action : t.stroke)
+      .text_color(on ? t.action : t.secondary).tooltip(tip);
   }
 
   worktreeTags(t) {
@@ -600,24 +653,22 @@ export class FilesPart {
     const many = this.worktrees.length > FEW_WORKTREES;
     const shown = many && !this.allWorktrees ? this.worktrees.filter(mine) : this.worktrees;
     const hidden = this.worktrees.length - shown.length;
-    return h_flex().flex_none().flex_wrap().gap(4).px(8).py(5).items_center().border_b_1().border_color(t.border)
+    return h_flex().id("cxf-worktrees").flex_none().flex_wrap().gap(4).px(12).py(8).items_center().content_start().max_h(72).overflow_y_scrollbar()
       .children(shown.map((w) => this.wtChip(t, w, byWt.get(w.path) || [])))
-      .when(many && (hidden > 0 || this.allWorktrees), (el) => el.child(this.seg(t, "cxf-wt-more", this.allWorktrees ? "Fewer" : `+${hidden}`, false,
+      .when(many && (hidden > 0 || this.allWorktrees), (el) => el.child(this.choice(t, "cxf-wt-more", this.allWorktrees ? "Fewer" : `+${hidden}`, false,
         this.allWorktrees ? "Show the main checkout, Director worktrees and worktrees with a dev only" : "Show every worktree of the repository",
         (cx) => { this.allWorktrees = !this.allWorktrees; cx.notify(); })));
   }
 
-  fileRow(t, it, font) {
-    const name = it.rel.split("/").pop(), dir = parent(it.rel);
-    const state = fileState(it.code), color = gitColor(state, t), deleted = it.code === "D", nums = this.counts(t, it, false, font);
-    return h_flex().id(`cxf-f-${it.rel}`).h(24).flex_none().px(6).gap(6).items_center().rounded(5)
-      .tooltip(deleted ? "Deleted" : it.from ? `${it.rel}\nRenamed from ${it.from}` : it.rel)
-      .when(!deleted, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
-      .child(h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
-        .child(div().flex_shrink_1().min_w(0).truncate().when(Boolean(color), (el) => el.text_color(color)).when(deleted, (el) => el.line_through()).child(name))
-        .when(Boolean(dir), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir))))
-      .when(Boolean(nums), (el) => el.child(nums))
-      .child(div().flex_none().w(10).text_size(11).text_color(color || t.dim).child(MARK[it.code] || it.code));
+  fileRow(t, it) {
+    const color = gitColor(fileState(it.code), t), deleted = it.code === "D", nums = this.counts(t, it);
+    return h_flex().id(`cxf-f-${it.rel}`).h(CHANGE_HEIGHT).flex_none().px(8).gap(8).items_center().rounded(radius.action)
+      .tooltip(deleted ? `${it.rel} · Deleted` : it.from ? `${it.rel}\nRenamed from ${it.from}` : it.rel)
+      .when(!deleted, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
+      .child(fileIcon(t))
+      .child(data(t, it.rel, 12).flex_1().min_w(0).truncate().text_ellipsis_middle().when(deleted, el => el.line_through()))
+      .child(data(t, MARK[it.code] || it.code, 11).flex_none().text_color(color || t.muted))
+      .when(Boolean(nums), el => el.child(nums));
   }
 
   // GPUI consumes each element once. Cache the flattened paths until a folder changes,
@@ -633,24 +684,24 @@ export class FilesPart {
     return out;
   }
 
-  treeRow(t, { path, entry, depth, open }, font, S) {
+  treeRow(t, { path, entry, depth, open }, S) {
     const ignored = this.ignored.get(parent(path))?.names.has(entry.name);
     const it = entry.dir ? null : S?.byRel?.get(path);
     const state = entry.dir ? S?.dirStates?.[path] : it ? fileState(it.code) : null;
     const color = ignored ? t.dim : entry.dir ? fade(gitColor(state, t), "b3") : gitColor(state, t);
-    const nums = this.counts(t, entry.dir ? S?.dirLines?.[path] : it, entry.dir, font);
-    return h_flex().id(`cxf-t-${path}`).h(24).flex_none().pl(6 + depth * 14).pr(6).gap(6).items_center().rounded(5).cursor_pointer()
+    const nums = this.counts(t, entry.dir ? S?.dirLines?.[path] : it, entry.dir);
+    return h_flex().id(`cxf-t-${path}`).h(TREE_HEIGHT).flex_none().pl(8 + depth * 12).pr(8).gap(4).items_center().rounded(radius.action).font_family(t.type.data).cursor_pointer()
       .when(Boolean(ignored), el => el.tooltip("Ignored by git"))
       .when(path === this.selected, el => el.bg(t.selected || t.hover))
       .hover((s) => s.bg(t.hover))
-      .child(div().w(10).flex_none().text_size(10).text_color(ignored ? fade(t.dim, "b3") : t.dim).child(entry.dir ? (open ? "▾" : "▸") : ""))
+      .child(entry.dir ? div().w(16).flex_none().text_color(ignored ? fade(t.muted, "b3") : t.muted).child(open ? "▾" : "▸") : fileIcon(t))
       .child(div().flex_1().min_w(0).truncate().when(Boolean(color), (el) => el.text_color(color)).child(entry.dir ? `${entry.name}/` : entry.name))
       .when(Boolean(nums), (el) => el.child(nums))
       .when(Boolean(it), (el) => el.child(div().flex_none().w(10).text_size(11).text_color(color || t.dim).child(MARK[it.code] || it.code)));
   }
 
   fileList(t, tree, S, rows, count) {
-    const root = this.sel, s = settings(), font = t.type?.data, id = tree ? "cxf-tree" : "cxf-changed";
+    const root = this.sel, s = settings(), id = tree ? "cxf-tree" : "cxf-changed";
     const key = (i) => tree ? (rows[i].entry.dir ? "d" : "f") + rows[i].path
       : (rows[i].code === "D" ? "x" : "f") + rows[i].rel;
     // Lazy lists need an explicit height. Measure the space left by the header and any limit notes.
@@ -658,8 +709,8 @@ export class FilesPart {
       .on_size_change(({ height }, cx) => {
         if (height !== this.viewportHeight) { this.viewportHeight = height; cx.notify(); }
       })
-      .child(v_virtual_list(id, count, 24, key, ({ start, end }) => rows.slice(start, end)
-        .map((row) => tree ? this.treeRow(t, row, font, S) : this.fileRow(t, row, font)))
+      .child(v_virtual_list(id, count, tree ? TREE_HEIGHT : CHANGE_HEIGHT, key, ({ start, end }) => rows.slice(start, end)
+        .map((row) => tree ? this.treeRow(t, row, S) : this.fileRow(t, row)))
         .w_full().h(Math.max(1, (this.viewportHeight || 0) / (s.zoom || 1))).flex_none()
         .when(Boolean(tree && this.treeScroll), el => el.track_scroll(this.treeScroll))
         .on_item_click((key, cx) => {
@@ -670,122 +721,167 @@ export class FilesPart {
       .child(Scrollbar.vertical(id).absolute().inset_0());
   }
 
-  place(t, w) {
-    const bar = h_flex().flex_none().px(10).gap(6).h(26).items_center().text_size(11.5).text_color(t.dim)
-      .border_b_1().border_color(t.border);
-    if (this.local) return bar.tooltip(this.sel)
-      .child(div().flex_1().min_w(0).truncate().text_ellipsis_middle().text_color(t.foreground).child(this.sel))
-      .child(div().flex_none().child("local folder, not git"));
+  place(t, w, agent) {
+    const block = v_flex().flex_none().px(16).pt(12).pb(4).gap(8);
+    if (this.local) return block.tooltip(this.sel).child(data(t, this.sel).truncate().text_ellipsis_middle())
+      .child(div().text_color(t.secondary).child("Local folder outside Git"));
     const branch = w.branch || `detached ${w.head?.slice(0, 7) || "HEAD"}`;
-    return bar.tooltip(`${w.path}\n${branch}\nTickets: ${this.tickets.path}`)
-      .child(div().flex_none().text_color(t.accent).child("Git"))
-      .child(div().max_w(130).min_w(0).truncate().text_color(t.foreground).child(base(this.mainPath)))
-      .child(div().flex_none().child("·"))
-      .child(div().flex_1().min_w(0).truncate().font_family(t.type?.data).text_ellipsis_middle().child(branch))
-      .when(w.path !== this.mainPath, (el) => el.child(div().flex_none().text_size(10.5).px(5).rounded(5)
-        .border_1().border_color(t.border).child("worktree")));
+    const title = h_flex().items_center().gap(8).min_w(0).h(28);
+    if (agent) {
+      title.child(agentTile(t, agent.number, 28))
+        .when(!agent.number, el => el.child(div().min_w(0).truncate().child(agent.tag?.name || agent.slug)))
+        .when(!agent.tag, el => el.child(badge(t, "Review", t.review)))
+        .child(div().flex_1())
+        .when(Boolean(agent.ticket), el => el.child(data(t, agent.ticket.id).text_color(t.secondary).tooltip(agent.ticket.title)));
+      if (agent.tag) title.tooltip(agent.tag.tip);
+    } else {
+      title.child(div().flex_1().min_w(0).truncate().font_semibold().text_size(t.type.control).child(base(this.mainPath)))
+        .child(badge(t, w.path === this.mainPath ? "Main checkout" : "Worktree"));
+    }
+    return block.child(title)
+      .child(h_flex().gap(8).items_center().text_color(t.secondary)
+        .tooltip(`Git · ${base(this.mainPath)}\n${w.path}\n${branch}\nTickets: ${this.tickets?.path}`)
+        .child(svg("mods/claudex/brand/branch.svg").size(16).flex_none())
+        .child(data(t, w.branch ? this.worktreeName(w) : branch)
+          .min_w(0).truncate().text_ellipsis_middle()));
   }
 
-  // The Plan usage card sits under either tab at a fixed height, so the list above keeps the room left and scrolls.
-  render(t) {
-    t = t || directorTheme();
-    const root = this.renderTab(t);
-    // A ticket being edited here needs the whole height.
+  header(t, w) {
+    const actions = [iconButton(t, this, "cxf-refresh", this.loading ? "…" : "⟳", "Refresh now", (_, cx) => {
+      if (this.ready) { this.tickets?.refresh(cx); this.refresh(cx); }
+      cx.notify();
+    })];
+    if (w && this.worktrees.length > 1) {
+      const index = this.worktrees.indexOf(w), length = this.worktrees.length;
+      for (const [id, glyph, direction, step] of [["prev", "‹", "Previous", -1], ["next", "›", "Next", 1]]) {
+        const next = this.worktrees[(index + step + length) % length];
+        actions.push(iconButton(t, this, "cxf-" + id, glyph, `${direction} worktree · ${this.worktreeName(next)}`,
+          (_, cx) => this.select(next.path, cx)).text_size(t.type.section).font_normal());
+      }
+    }
+    if (!props()?.overlay && !this.tickets?.form && !this.tickets?.saving && !this.newFile)
+      actions.push(iconButton(t, this, "cxf-collapse", "×", "Hide Inspector · reopen from the top bar", () => this.collapse())
+        .accessibility_label("Hide Inspector").text_size(t.type.section).font_normal());
+    return panelHeader(t, "Inspector", { actions }).py(8).gap(4);
+  }
+
+  tabs(t, agent) {
+    const count = this.tickets?.error ? "!" : this.tickets?.open?.length ?? "…";
+    const tabs = h_flex().flex_none().px(8).items_center().border_b_1().border_color(t.divider)
+      .child(navTab(t, this, "cxf-files", "Files", !this.showTickets, (_, cx) => this.switchTab(false, cx))
+        .flex_1().px(4).tooltip("Browse files"))
+      .child(navTab(t, this, "cxf-tickets", "Tickets", this.showTickets, (_, cx) => this.switchTab(true, cx), count)
+        .flex_1().px(4).tooltip(this.tickets?.error || "Open project tickets across all worktrees"));
+    const slug = agent?.slug, root = this.tickets?.root;
+    if (root && slug && /^[a-z0-9_-]+$/.test(slug)) {
+      const label = agent.number ? `Dev ${String(agent.number).padStart(2, "0")} · ${slug}` : slug;
+      tabs.child(button(t, this, "cxf-notes", "Notes", () => {
+        openOverlay({ mod: "claudex", kind: "dialog", width: 580, height: 0.68,
+          props: { part: "inbox", space: this.view.space()?.id, folder: root, slug, label } });
+      }, "ghost").flex_1().px(4).text_color(t.secondary).tooltip(`View or leave notes for ${label}`));
+    }
+    return tabs;
+  }
+
+  // The branch and list share one transition. Never pair a new checkout with stale rows.
+  render(t = directorTheme()) {
+    const w = this.worktrees.find(x => x.path === this.sel);
+    const tags = w ? this.worktreeTags(t) : new Map();
+    const agent = w && this.inspectorAgent(w, tags.get(w.path) || []);
     const editing = this.showTickets && (this.tickets?.form || this.tickets?.saving);
-    return this.ready && !editing ? root.child(this.usageCard(t)) : root;
+    const root = v_flex().id("cxf").size_full().min_h(0).overflow_hidden().bg(t.panel).text_color(t.text)
+      .font_family(t.type.ui).text_size(12.5).border_1().border_color(t.stroke).rounded(radius.panel)
+      .child(this.header(t, w));
+    if (!this.ready) return root;
+    const pending = w && !this.showTickets && !this.stats && this.loading;
+    const body = v_flex().id("cxf-inspection").flex_1().min_h(0).overflow_hidden()
+      .opacity(pending && !t.reducedMotion ? 0.65 : 1);
+    if (!editing && (this.local || w)) body.child(this.place(t, w, agent));
+    body.child(this.tabs(t, agent));
+    if (this.showTickets && this.tickets) {
+      const live = TicketsPart.liveDevs(this.tickets.root, this.devs(), engine => this.view.engineTint(t, engine));
+      body.child(this.tickets.render(t, this.seg.bind(this), live));
+    } else {
+      this.renderFiles(body, t, w, tags);
+      const ticket = agent?.ticket;
+      if (ticket) {
+        const busy = this.tickets.form || this.tickets.saving;
+        body.child(div().flex_none().px(16).py(8).child(button(t, this, "cxf-ticket", `Open ticket ${ticket.id}`,
+          busy ? null : (_, cx) => this.openTicket(ticket, w.path, cx), "secondary", "→").w_full().justify_start()
+          .tooltip(busy ? "Finish editing the current ticket first" : ticket.title)));
+      }
+    }
+    root.child(transition(t, body, "opacity", "view"));
+    return editing ? root : root.child(this.usageCard(t));
   }
 
-  usageBar(t, l) {
-    const used = Math.max(0, Math.min(100, Number(l.percent))), level = usageLevel(l), color = USAGE_COLOR[level](t);
-    return h_flex().id(`cxf-usage-bar-${l.label}`).flex_none().gap(4).items_center().tooltip(usageLine(l))
-      .child(div().flex_none().text_color(t.dim).child(l.label === "week" ? "wk" : limitName(l.label)))
-      .child(div().flex_none().w(USAGE_TRACK).h(4).rounded(2).bg(t.selected || t.border)
-        .child(div().h_full().rounded(2).w(Math.max(used > 0 ? 2 : 0, Math.round(USAGE_TRACK * used / 100))).bg(color)))
-      .child(div().flex_none().w(30).text_color(level !== "ok" ? color : t.dim).child(`${Math.round(used)}%`));
+  usageBar(t, limit, tint, id) {
+    const used = Math.max(0, Math.min(100, Number(limit.percent))), level = usageLevel(limit);
+    return h_flex().id(id).flex_1().min_w(0).gap(8).items_center().tooltip(usageLine(limit))
+      .child(div().flex_none().text_color(t.muted).child(limit.label === "week" ? "wk" : limitName(limit.label)))
+      .child(div().flex_1().min_w(0).child(progressBar(t, used, usageColor(t, level, tint))))
+      .child(data(t, `${Math.round(used)}%`, 12).flex_none().text_color(usageColor(t, level, t.text)));
   }
 
-  usageRow(t, row) {
-    const status = usageStatus(row.limits), level = status?.level ?? "ok";
+  usageRow(t, row, index) {
+    const status = usageStatus(row.limits), tint = engineTint(row.engine, t);
     const account = row.account ? `${row.account.label}${row.account.default ? " (default account)" : ""}` : "Default account";
     const who = row.roles.length > 1 ? "Lead and devs" : row.roles[0] === "lead" ? "Lead" : "Devs";
-    const tip = [`${row.name} · ${who}`, `Account: ${account}`, ...row.limits.map((l) => usageLine(l)), status?.text].filter(Boolean).join("\n");
-    const two = row.limits.slice(0, 2);
-    return v_flex().id(`cxf-usage-${row.engine}-${row.account?.label ?? ""}`).gap(2).py(3).tooltip(tip)
-      .child(h_flex().gap(6).items_center()
-        .child(div().flex_none().font_semibold().text_color(this.view.engineTint?.(t, row.engine) || t.foreground).child(row.name))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(cut(row.account?.label ?? "default", 28)))
-        .child(div().flex_none().text_color(level === "ok" ? t.dim : USAGE_COLOR[level](t)).child(status?.label ?? "")))
-      .child(h_flex().gap(10).items_center().children(two.map((l) => this.usageBar(t, l))));
+    const tip = [`${row.name} · ${who}`, `Account: ${account}`, ...row.limits.map(l => usageLine(l)), status?.text].filter(Boolean).join("\n");
+    const id = `cxf-usage-${row.engine}-${index}`;
+    return v_flex().id(id).gap(4).py(4).tooltip(tip)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().text_size(13).font_semibold().child(row.name))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(cut(row.account?.label ?? "default", 28)))
+        .child(div().flex_none().text_color(usageColor(t, status?.level, t.secondary)).child(status?.label ?? "")))
+      .child(h_flex().gap(16).items_center().children(row.limits.slice(0, 2).map(l => this.usageBar(t, l, tint, id + "-" + l.label))));
   }
 
   usageCard(t) {
-    if (this.usageHidden) return h_flex().flex_none().h(22).px(8).items_center().border_t_1().border_color(t.border)
-      .child(div().flex_1())
-      .child(this.seg(t, "cxf-usage-show", "Usage ▴", false, "Show the Plan usage card", (cx) => this.showUsage(true, cx)));
+    const hidden = this.usageHidden;
+    const card = v_flex().id("cxf-usage").flex_none().border_t_1().border_color(t.divider).px(16).py(4).text_size(11.5)
+      .child(button(t, this, hidden ? "cxf-usage-show" : "cxf-usage-hide", "Plan usage",
+        (_, cx) => this.showUsage(hidden, cx), "ghost").px(0).text_size(t.type.body)
+        .tooltip(hidden ? "Show the Plan usage card" : "Hide the Plan usage card")
+        .child(div().flex_1()).child(div().text_color(t.secondary).child(hidden ? "▸" : "▾")));
+    if (hidden) return card;
     const rows = this.view.planUsage?.();
-    const note = (text) => div().text_color(t.dim).child(text);
-    const card = v_flex().id("cxf-usage").flex_none().max_h(USAGE_MAX_H).overflow_hidden().px(10).pt(2).pb(6)
-      .border_t_1().border_color(t.border).text_size(11)
-      .child(h_flex().h(22).items_center().gap(6)
-        .child(div().flex_1().font_semibold().text_color(t.dim).child("Plan usage"))
-        .child(h_flex().id("cxf-usage-hide").flex_none().px(5).h(18).items_center().rounded(4).cursor_pointer().text_color(t.dim)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Hide the Plan usage card")
-          .on_click((_e, cx) => this.showUsage(false, cx)).child("▾")));
-    if (rows == null) return card.child(note("Waiting for the first usage report…"));
-    if (!rows.length) return card.child(note("No usage reported yet: it shows after each agent's first session"));
-    return card.children(rows.slice(0, USAGE_ROWS).map((row) => this.usageRow(t, row)));
+    if (!rows?.length) return card.child(div().pb(8).text_color(t.muted)
+      .child(rows == null ? "Waiting for the first usage report…" : "No usage reported yet: it shows after each agent's first session"));
+    return card.child(v_flex().id("cxf-usage-rows").max_h(this.newFile ? 96 : 156).overflow_y_scrollbar()
+      .children(rows.slice(0, USAGE_ROWS).map((row, i) => this.usageRow(t, row, i))));
   }
 
-  renderTab(t) {
-    const root = v_flex().id("cxf").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5);
-    const S = this.stats && this.stats.root === this.sel ? this.stats : null;
-    const w = this.worktrees.find((x) => x.path === this.sel);
-    const count = this.tickets?.error ? "!" : this.tickets?.open?.length ?? "…";
-    const header = h_flex().h(32).flex_none().px(8).gap(4).items_center().border_b_1().border_color(t.border)
-      .child(this.seg(t, "cxf-files", "Files", !this.showTickets, "Browse files", (cx) => this.switchTab(false, cx)))
-      .child(this.seg(t, "cxf-tickets", "Tickets", this.showTickets,
-        this.tickets?.error || "Open project tickets across all worktrees", (cx) => this.switchTab(true, cx))
-        .gap(5).child(div().flex_none().text_size(10.5).px(5).rounded(5).border_1().border_color(t.dim).child(String(count))))
-      .child(div().flex_1())
-      .when(Boolean(this.loading), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("…")))
-      .child(h_flex().id("cxf-refresh").flex_none().px(6).h(22).items_center().rounded(5).cursor_pointer().text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Refresh now")
-        .on_click((_e, cx) => { if (this.ready) { this.tickets?.refresh(cx); this.refresh(cx); } cx.notify(); }).child("⟳"));
-    root.child(header);
-    if (!this.ready) return root; // not initialised (herdr-app check)
-    if (this.local || w) root.child(this.place(t, w));
-    if (this.showTickets && this.tickets) {
-      const live = TicketsPart.liveDevs(this.tickets.root, this.devs(), engine => this.view.engineTint(t, engine));
-      return root.child(this.tickets.render(t, this.seg.bind(this), live));
-    }
-    const list = v_flex().id("cxf-list").flex_1().min_h(0).overflow_hidden().px(4).py(2);
+  renderFiles(root, t, w, tags) {
+    const S = this.stats?.root === this.sel ? this.stats : null;
+    const list = v_flex().id("cxf-list").flex_1().min_h(0).overflow_hidden().px(8).py(4);
     const note = (text, color) => div().p(8).text_size(12).text_color(color || t.dim).child(text);
     if (!w && this.error) return root.child(list.child(note(this.error, t.ansi1)));
     if (!this.local && !w) return root.child(list.child(note("Loading…")));
     if (this.local) return this.renderTree(root, list, note, t);
-    const tags = this.worktreeTags(t);
     const warnings = (tags.get(this.sel) || []).map(tag => `${tag.name} is working in this worktree`);
     const tip = [`New file in ${this.worktreeName(w)}`, ...warnings].join("\n");
     root.child(this.selector(t, tags));
     const isMain = this.sel && this.sel === this.mainPath;
     const mainName = this.worktrees.find((x) => x.path === this.mainPath)?.branch || "main";
-    root.child(h_flex().flex_none().flex_wrap().gap(4).px(8).py(4).items_center()
+    root.child(h_flex().flex_none().flex_wrap().gap(4).px(12).pb(4).items_center()
       .when(Boolean(this.sel) && !isMain && Boolean(w), (el) => el
-        .child(this.seg(t, "cxf-base-branch", `Since ${cut(mainName, 18)}`, this.baseMode === "branch",
+        .child(this.choice(t, "cxf-base-branch", `Since ${cut(mainName, 18)}`, this.baseMode === "branch",
           `This worktree's commits and uncommitted work, from where it left ${mainName}`, (cx) => this.setBase("branch", cx)))
-        .child(this.seg(t, "cxf-base-head", "Uncommitted", this.baseMode === "head", "Only the changes not committed yet (vs HEAD)", (cx) => this.setBase("head", cx))))
+        .child(this.choice(t, "cxf-base-head", "Uncommitted", this.baseMode === "head", "Only the changes not committed yet (vs HEAD)", (cx) => this.setBase("head", cx))))
       .child(div().flex_1())
       .child(h_flex().flex_none().gap(4)
-        .child(this.seg(t, "cxf-filter-changed", "Changed", this.filter === "changed", "Changed files only", (cx) => this.setFilter("changed", cx)))
-        .child(this.seg(t, "cxf-filter-all", "All", this.filter === "all", "Every file, with the counts of the changed ones", (cx) => this.setFilter("all", cx)))
-        .child(this.seg(t, "cxf-new", "+", Boolean(this.newFile), tip, cx => this.beginFile(cx)).text_size(15).text_color(t.foreground))));
+        .child(this.choice(t, "cxf-filter-changed", "Changed", this.filter === "changed", "Changed files only", (cx) => this.setFilter("changed", cx)))
+        .child(this.choice(t, "cxf-filter-all", "All", this.filter === "all", "Every file, with the counts of the changed ones", (cx) => this.setFilter("all", cx)))
+        .child(this.choice(t, "cxf-new", "+", Boolean(this.newFile), tip, cx => this.beginFile(cx)).text_size(15).text_color(t.foreground))));
     if (this.newFile) list.child(this.newFileRow(t, this.newFile, warnings));
     if (S && !S.error) {
-      root.child(h_flex().id("cxf-totals").flex_none().px(10).h(22).gap(5).items_center().text_size(11.5).text_color(t.dim).tooltip(S.label)
-        .child(div().flex_none().child(`${plural(S.sum.files, "file")} ·`))
-        .child(div().flex_none().text_color(t.ansi2).child(`+${thousands(S.sum.a)}`))
-        .child(div().flex_none().text_color(t.ansi1).child(`−${thousands(S.sum.d)}`))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).child(S.label)));
+      root.child(h_flex().id("cxf-totals").flex_none().px(16).h(32).gap(16).items_center()
+        .text_size(t.type.control).text_color(t.secondary).tooltip(S.label)
+        .child(div().flex_1().min_w(0).truncate().child(plural(S.sum.files, "changed file")))
+        .child(data(t, `+${thousands(S.sum.a)}`).text_color(t.working))
+        .child(data(t, `−${thousands(S.sum.d)}`).text_color(t.danger)));
+      if (/^(No commits|No common)/.test(S.label)) root.child(note(S.label, t.attention));
     }
     if (!S) return root.child(list.child(this.error ? note(this.error, t.ansi1) : note("Loading…")));
     if (S.error) return root.child(list.child(note(S.error, t.ansi1)));

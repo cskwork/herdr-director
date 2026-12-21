@@ -7,9 +7,10 @@
 // local edits the file reloads silently. Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, Aa = match case), Ctrl+G
 // goes to a line ("42" or "42:7"), Esc closes the bar (the bar's on_key_down: the Editor keeps its own Esc).
 // Files over 1 MB and binary files are refused: readTextFile stops at 1 MiB and saving a cut file would lose data.
-import { hover } from "./components.js";
+import { badge, button, data, initControls, releaseControls } from "./components.js";
+import { radius } from "./director.js";
 import { directorTheme } from "./theme.js";
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState } from "gpui-base";
 import { exec, props, readTextFile, writeTextFile, watchFolder, settings, shared, setShared, terminals, home, appHome, nextCommand, openOverlay, closeOverlay, window } from "herdr";
 import { READ, parseWorktrees, devWorktree } from "./gitstat.js";
@@ -151,6 +152,8 @@ export class EditorPart {
   }
 
   init(cx) {
+    initControls(this, cx, ["save", "close", "recover", "discard", "reload", "force", "pend-save", "pend-drop", "pend-keep",
+      "case", "prev", "next", "find-close", "goto-close", "st-find", "st-goto", "st-wrap"].map(id => "cxe-" + id));
     const P = props() || {};
     const overlay = P.overlay; // props() belongs to the calling copy: capture the id here
     this.root = norm(P.root || P.folder || "");
@@ -219,6 +222,7 @@ export class EditorPart {
   // Called (through the main view's close) when the window closes: free the state and the registry.
   async close() {
     this.closed = true;
+    if (this.directorFocus) releaseControls(this);
     // Herdr gives close a short, separate cleanup window. Start a fresh write here.
     const final = this.draft && (this.dirty || this.draft.saved) && !this.recovery && !this.discarding
       ? checkpoint(this.draft, this.base, this.text) : null;
@@ -286,8 +290,8 @@ export class EditorPart {
     const selection = prior?.selected_range(), s = settings();
     const code = EditorState.new({ language: this.lang, value: text, tab_size: TAB4.has(this.lang) ? 4 : 2,
       font_family: t.type.data, font_size: s.font_size, soft_wrap: shared(WRAP) === true,
-      syntax: { keyword: t.ansi5, string: t.ansi2, "string.escape": t.ansi6, comment: t.dim, function: t.ansi4, type: t.ansi3,
-        number: t.ansi1, constant: t.ansi6, boolean: t.ansi6, heading: t.ansi4, link: t.ansi6, code: t.ansi2, quote: t.dim } });
+      syntax: { keyword: t.review, string: t.working, "string.escape": t.doing, comment: t.muted, function: t.doing, type: t.attention,
+        number: t.danger, constant: t.doing, boolean: t.doing, heading: t.doing, link: t.doing, code: t.working, quote: t.muted } });
     code.on("change", (_e, cx) => {
       if (this.code !== code) return;
       this.setText(this.code.value());
@@ -552,36 +556,32 @@ except FileNotFoundError:
 
   // ── Drawing ──
   btn(t, id, text, action, primary, danger) {
-    return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(5).cursor_pointer().text_size(12)
-      .when(Boolean(primary), (el) => el.bg(danger ? t.danger : t.primary).text_color(danger ? t.background : t.ink))
-      .when(!primary, (el) => hover(t, el.border_1().border_color(t.border).text_color(t.foreground), this, id, t.hover, 5))
-      .on_mouse_down("left", stop)
-      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(text);
+    const variant = primary ? (danger ? "danger" : "primary") : "secondary";
+    return button(t, this, id, text, (_e, cx) => { cx.stop_propagation(); action(cx); }, variant)
+      .on_mouse_down("left", stop);
   }
 
-  // A small borderless button (find bar and status bar); `on` = active (toggle).
   chip(t, id, text, action, on, tip) {
-    return h_flex().id(id).h(22).px(6).flex_none().items_center().justify_center().rounded(4).cursor_pointer().text_size(11.5)
-      .text_color(on ? t.accent_foreground : t.muted).when(Boolean(on), (el) => el.bg(t.accent)).when(!on, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .when(Boolean(tip), (el) => el.tooltip(tip))
-      .on_mouse_down("left", stop)
-      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); cx.notify(); }).child(text);
+    return button(t, this, id, text, (_e, cx) => { cx.stop_propagation(); action(cx); cx.notify(); }, "ghost")
+      .h(28).px(8).text_size(12).text_color(on ? t.action : t.secondary)
+      .when(Boolean(on), el => el.bg(t.tile).border_color(t.action))
+      .when(Boolean(tip), el => el.tooltip(tip)).on_mouse_down("left", stop);
   }
 
   field(t, id, state, w) {
-    return div().id(id).w(w).h(26).px(8).flex_none().flex().items_center().rounded(5).border_1().border_color(t.accent).bg(t.background)
-      .cursor_text().on_mouse_down("left", stop).child(Input.new(state).h_full().w_full().text_size(12.5).text_color(t.foreground));
+    return div().id(id).w(w).h(32).px(8).min_w(80).flex().items_center().rounded(radius.action).border_1().border_color(t.action).bg(t.backdrop)
+      .cursor_text().on_mouse_down("left", stop).child(Input.new(state).h_full().w_full().font_family(t.type.data).text_size(t.type.code).text_color(t.text));
   }
 
   findBar(t) {
     const n = this.matches.length, q = this.findInput.value();
     const at = this.idx >= 0 ? ` · line ${lineOf(this.starts, this.matches[this.idx].start) + 1}` : "";
     const count = !q ? "" : !n ? "No results" : `${this.idx >= 0 ? this.idx + 1 : "?"} / ${n >= MAX_MATCHES ? `${MAX_MATCHES}+` : n}${at}`;
-    return h_flex().id("cxe-find").h(36).flex_none().px(12).gap(6).items_center().bg(t.chrome).border_b_1().border_color(t.border)
+    return h_flex().id("cxe-find").h(48).flex_none().px(16).gap(8).items_center().bg(t.panel).border_b_1().border_color(t.divider)
       .on_key_down((e, cx) => { if (e.key === "escape") { this.closeBars(); cx.stop_propagation(); cx.notify(); } })
       .child(this.field(t, "cxe-find-field", this.findInput, 300))
       .child(this.chip(t, "cxe-case", "Aa", (cx) => { this.caseSensitive = !this.caseSensitive; this.search(true, cx); }, this.caseSensitive, "Match case"))
-      .child(div().min_w(150).text_size(11.5).text_color(q && !n ? t.ansi1 : t.dim).child(count))
+      .child(div().min_w(150).text_size(11.5).text_color(q && !n ? t.danger : t.muted).child(count))
       .child(this.chip(t, "cxe-prev", "↑", (cx) => this.step(-1, cx), false, "Previous (Shift+Enter)"))
       .child(this.chip(t, "cxe-next", "↓", (cx) => this.step(1, cx), false, "Next (Enter)"))
       .child(div().flex_1())
@@ -589,11 +589,11 @@ except FileNotFoundError:
   }
 
   gotoBar(t) {
-    return h_flex().id("cxe-goto").h(36).flex_none().px(12).gap(8).items_center().bg(t.chrome).border_b_1().border_color(t.border)
+    return h_flex().id("cxe-goto").h(48).flex_none().px(16).gap(8).items_center().bg(t.panel).border_b_1().border_color(t.divider)
       .on_key_down((e, cx) => { if (e.key === "escape") { this.closeBars(); cx.stop_propagation(); cx.notify(); } })
       .child(div().text_size(12).text_color(t.muted).child("Go to line"))
       .child(this.field(t, "cxe-goto-field", this.gotoInput, 160))
-      .child(div().text_size(11.5).text_color(t.dim).child(`1 – ${this.starts.length}`))
+      .child(div().text_size(11.5).text_color(t.muted).child(`1 – ${this.starts.length}`))
       .child(div().flex_1())
       .child(this.chip(t, "cxe-goto-close", "✕", () => this.closeBars(), false, "Close (Esc)"));
   }
@@ -602,15 +602,13 @@ except FileNotFoundError:
     const r = this.sel ?? { start: 0, end: 0 }, line = lineOf(this.starts, r.start);
     const sep = () => div().text_color(t.border).child("│");
     const picked = r.end - r.start;
-    const state = this.saving ? ["Saving…", t.dim] : this.saveError ? [this.saveError, t.ansi1]
-      : this.dirty ? ["● Modified", t.ansi3] : [this.msg || "Saved", t.dim];
-    return h_flex().id("cxe-status").h(26).flex_none().px(10).gap(8).items_center().border_t_1().border_color(t.border).bg(t.chrome)
-      .text_size(11.5).text_color(t.muted)
-      .child(div().flex_none().child(`Ln ${line + 1}, Col ${r.start - this.starts[line] + 1}`))
-      .when(picked > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(`(${picked} selected)`)))
-      .child(sep()).child(div().flex_none().child(label(this.file, this.lang)))
-      .child(sep()).child(div().flex_none().child(`${this.starts.length} line${this.starts.length === 1 ? "" : "s"}`))
-      .child(sep()).child(div().flex_1().min_w(0).truncate().text_color(state[1]).child(state[0]))
+    return h_flex().id("cxe-status").flex_none().flex_wrap().px(16).py(4).gap(8).items_center()
+      .border_t_1().border_color(t.divider).bg(t.panel).text_size(12).text_color(t.secondary)
+      .child(data(t, `Ln ${line + 1}, Col ${r.start - this.starts[line] + 1}`, 12))
+      .when(picked > 0, el => el.child(data(t, `(${picked} selected)`, 12).text_color(t.muted)))
+      .child(sep()).child(div().child(label(this.file, this.lang)))
+      .child(sep()).child(data(t, `${this.starts.length} line${this.starts.length === 1 ? "" : "s"}`, 12))
+      .child(div().flex_1())
       .child(this.chip(t, "cxe-st-find", "Find  Ctrl+F", (cx) => this.openFind(cx), this.findOpen))
       .child(this.chip(t, "cxe-st-goto", "Line  Ctrl+G", (cx) => this.openGoto(cx), this.gotoOpen))
       .child(this.chip(t, "cxe-st-wrap", "Wrap", () => this.toggleWrap(), shared(WRAP) === true, "Wrap long lines at the window width"));
@@ -636,7 +634,7 @@ except FileNotFoundError:
     if (isMain) tags.push(this.tag(t, "cxe-tag-main", "main checkout", null, "The repository's main checkout"));
     for (const d of devs) {
       const st = stateOf(d);
-      tags.push(this.tag(t, `cxe-tag-${d.address}`, cut(d.labels?.["claudex.task"] || d.name || d.address, 32), st === "working" ? t.working : st === "blocked" ? t.ansi3 : t.dim,
+      tags.push(this.tag(t, `cxe-tag-${d.address}`, cut(d.labels?.["claudex.task"] || d.name || d.address, 32), st === "working" ? t.working : st === "blocked" ? t.attention : t.muted,
         `${d.name || d.address} · ${d.labels?.["claudex.engine"] || "dev"} · ${st || "no status"}`));
     }
     if (!isMain && !devs.length) {
@@ -647,37 +645,48 @@ except FileNotFoundError:
   }
 
   tag(t, id, text, dot, tip) {
-    return h_flex().id(id).flex_none().gap(4).px(6).h(18).items_center().rounded(5).text_size(11).border_1().border_color(t.border).text_color(t.muted)
+    return h_flex().id(id).gap(4).px(8).h(24).items_center().rounded(radius.action).bg(t.tile).text_size(12).text_color(t.secondary)
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(Boolean(dot), (el) => el.child(div().size(6).flex_none().rounded_full().bg(dot)))
-      .child(text);
+      .child(div().min_w(0).truncate().child(text));
+  }
+
+  saveState(t) {
+    if (this.saving) return badge(t, "Saving…");
+    if (this.saveError) return badge(t, "! Save failed", t.danger);
+    if (this.recovery) return badge(t, "Draft", t.attention);
+    if (this.conflict) return badge(t, "Disk changed", t.attention);
+    if (this.dirty) return badge(t, "● Modified", t.attention);
+    if (this.msg) return badge(t, this.msg);
+    return badge(t, "✓ Saved", t.working);
   }
 
   render(t) {
     t = t || directorTheme();
     this.nextPalette = t;
     const s = settings();
-    const root = v_flex().id("cxe").size_full().min_h(0).overflow_hidden().rounded(8).bg(t.background).text_color(t.foreground)
-      .border_1().border_color(t.border);
-    if (!this.findInput) return root.child(div().p(12).text_size(12.5).text_color(t.dim).child("Loading…")); // not initialised
-    const name = this.file ? this.file.split("/").pop() : "";
+    const root = v_flex().id("cxe").size_full().min_h(0).overflow_hidden().rounded(radius.dialog).bg(t.backdrop).text_color(t.text)
+      .font_family(t.type.ui).border_1().border_color(t.stroke);
+    if (!this.findInput) return root.child(div().p(12).text_size(12.5).text_color(t.muted).child("Loading…")); // not initialised
+    const path = this.file ? this.folderOf() + this.file.split("/").pop() : "";
     const armed = Date.now() - this.armed < 3000;
     const { tags, working } = this.whereTags(t);
-    const banner = (text, ...btns) => h_flex().flex_none().px(10).py(6).gap(8).items_center().flex_wrap().bg(t.hover)
+    const banner = (text, ...btns) => h_flex().flex_none().px(16).py(12).gap(8).items_center().flex_wrap().bg(t.tile)
       .child(div().flex_1().min_w(200).text_size(12).child(text)).children(btns);
     return root
       .on_key_down((e, cx) => { const c = KEYS[e.keystroke]; if (c) { cx.stop_propagation(); this.key(c, cx); cx.notify(); } })
-      .child(h_flex().h(40).flex_none().px(14).gap(10).items_center().border_b_1().border_color(t.border).bg(t.chrome)
-        .child(h_flex().flex_1().min_w(0).gap(8).items_center()
-          .when(this.dirty, (el) => el.child(div().flex_none().text_size(10).text_color(t.ansi3).child("●")))
-          .child(div().flex_none().font_bold().text_size(14).child(name))
-          .child(div().flex_shrink_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).font_family(t.type.data).child(this.folderOf()))
+      .child(h_flex().flex_none().px(16).py(12).gap(12).items_center().flex_wrap().border_b_1().border_color(t.divider).bg(t.panel)
+        .child(h_flex().flex_1().min_w(160).gap(8).items_center().overflow_hidden()
+          .child(svg("mods/claudex/brand/file.svg").size(20).flex_none().text_color(t.secondary))
+          .child(data(t, path, t.type.control).min_w(80).truncate().text_ellipsis_middle().tooltip(this.file || ""))
           .children(tags))
-        .when(this.dirty && !this.recovery, (el) => el.child(this.btn(t, "cxe-save", this.saving ? "…" : "Save  Ctrl+S", (cx) => this.save(cx), true)))
-        .child(this.btn(t, "cxe-close", armed ? "Close without saving?" : "Close", (cx) => this.closeEditor(cx), armed, true)))
-      .when(working, (el) => el.child(h_flex().flex_none().px(14).h(24).items_center().text_size(11.5).text_color(t.ansi3)
-        .border_b_1().border_color(t.border).child("A dev is working in this worktree: it may change this file while you edit it.")))
-      .when(Boolean(this.draftError), (el) => el.child(div().flex_none().p(8).text_size(12).text_color(t.ansi1).child(this.draftError)))
+        .when(Boolean(this.code), el => el.child(this.saveState(t)))
+        .when(this.dirty && !this.recovery, el => el.child(this.btn(t, "cxe-save", this.saving ? "Saving…" : "Save  Ctrl+S", cx => this.save(cx), true)))
+        .child(this.btn(t, "cxe-close", armed ? "Close without saving?" : "Close", cx => this.closeEditor(cx), armed, true)))
+      .when(working, el => el.child(div().flex_none().px(16).py(8).text_size(13).text_color(t.attention)
+        .border_b_1().border_color(t.divider).child("A dev is working in this worktree and may change this file while you edit it.")))
+      .when(Boolean(this.saveError), el => el.child(div().flex_none().px(16).py(8).text_size(13).text_color(t.danger).child(this.saveError)))
+      .when(Boolean(this.draftError), (el) => el.child(div().flex_none().p(8).text_size(12).text_color(t.danger).child(this.draftError)))
       .when(this.recovery, (el) => el.child(banner(this.conflict ? "Unsaved draft. The file changed on disk." : "Unsaved draft for this file.",
         this.btn(t, "cxe-recover", "Recover draft", (cx) => { this.recovery = false; cx.notify(); }, true),
         this.btn(t, "cxe-discard", "Discard draft", (cx) => this.discard(cx, { file: this.file })))))
@@ -692,8 +701,8 @@ except FileNotFoundError:
       .when(Boolean(this.code && this.gotoOpen && this.gotoInput), (el) => el.child(this.gotoBar(t)))
       .child(this.recovery || this.discarding ? div().flex_1() : this.code
         ? div().flex_1().min_h(0).on_mouse_down("left", stop)
-            .child(Editor.new(this.code).font_family(t.type.data).text_size(s.font_size).size_full())
-        : div().flex_1().p(12).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error || "Loading…"))
+            .child(Editor.new(this.code).font_family(t.type.data).text_size(s.font_size).text_color(t.text).size_full())
+        : div().flex_1().p(12).text_size(12.5).text_color(this.error ? t.danger : t.muted).child(this.error || "Loading…"))
       .when(Boolean(this.code && !this.recovery), (el) => el.child(this.statusBar(t)));
   }
 }

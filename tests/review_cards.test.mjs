@@ -36,7 +36,7 @@ function host() {
     return el;
   }
   const cx = {
-    spawn(fn) { tasks.push(fn(cx)); }, notify() {}, stop_propagation() {},
+    focus_handle: () => ({ release() {} }), spawn(fn) { tasks.push(fn(cx)); }, notify() {}, stop_propagation() {},
     timer: { every(ms, fn) { timers.push({ ms, fn }); } },
   };
   const h = {
@@ -505,7 +505,7 @@ test("Board, List and Files share the verified live number and task and reject a
       board.view.boardView = boardView;
       h.main.renderBoard({});
     }
-    files.render({});
+    files.render();
   };
   render();
   assert.equal(h.labels.filter(s => s === "Dev #7").length, 3);

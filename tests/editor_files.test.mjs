@@ -17,13 +17,15 @@ function load(name, part, imports) {
 
 function ui() {
   const labels = [], clicks = new Map(), lists = [], heights = new Map();
-  const tooltips = [], loops = [], keys = new Map(), colors = new Map();
+  const tooltips = [], loops = [], keys = new Map(), colors = new Map(), transitions = [], fills = [];
   let settingsCalls = 0, inRow = false;
   function element() {
     let id, color;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (method === "id") id = args[0];
       if (method === "text_color") color = args[0];
+      if (method === "bg") fills.push(args[0]);
+      if (method === "transition") transitions.push([id, args[0], args[1].duration]);
       if (method === "h") heights.set(id, args[0]);
       if (method === "on_size_change") args[0]({ height: 600 }, { notify() {} });
       if (method === "when" && args[0]) args[1](el);
@@ -51,7 +53,7 @@ function ui() {
     settings() { settingsCalls++; return { font_family: "Test", zoom: 1.5 }; },
     ...directorHost(element), shared: () => false, home: () => "/home", props: () => ({}),
   };
-  return { imports, labels, clicks, keys, lists, heights, tooltips, loops, colors, settingsCalls: () => settingsCalls };
+  return { imports, labels, clicks, keys, lists, heights, tooltips, loops, colors, transitions, fills, settingsCalls: () => settingsCalls };
 }
 
 function fixture(t) {
@@ -162,7 +164,7 @@ test("checkpoint while dirty, final edit on host close, recovery, failed save an
   controls.beforeSave = () => { throw Error("Permission denied"); };
   c.save(cx);
   await flush();
-  c.statusBar({});
+  c.render();
   assert.ok(view.labels.some(label => /^Failed: .*Permission denied/.test(label)));
   assert.equal(c.dirty, true);
   assert.equal(names().length, 1);
@@ -515,7 +517,8 @@ test("Files puts the open count after Tickets and keeps loading, zero and error 
     labels.length = 0;
     part.tickets = tickets;
     part.render();
-    assert.deepEqual(labels.slice(0, 3), ["Files", "Tickets", count]);
+    const start = labels.indexOf("Files");
+    assert.deepEqual(labels.slice(start, start + 3), ["Files", "Tickets", count]);
     if (tickets.error) assert.ok(tooltips.includes(tickets.error));
   }
   let selected;
@@ -525,7 +528,7 @@ test("Files puts the open count after Tickets and keeps loading, zero and error 
 });
 
 test("worktree chips show a branch with state dots, keeping dev and ticket details on hover", () => {
-  const { part, labels, tooltips, loops, clicks } = files();
+  const { part, labels, tooltips, loops, clicks, imports } = files();
   const path = "/repo/.claudex/worktrees/auth", task = "Refactor session handling into an auth service";
   part.worktrees = [{ path: "/repo", branch: "main" }, { path, branch: "claudex/auth" }];
   part.view.engineName = () => "Claude Code";
@@ -535,7 +538,7 @@ test("worktree chips show a branch with state dots, keeping dev and ticket detai
     { address: "t2", name: "cx-docs", foreground: { cwd: path }, status: "blocked" },
   ];
   part.tickets.open = [{ id: "T-6", dev: "auth", title: "Rotate refresh tokens" }];
-  part.selector({});
+  part.selector(imports.directorTheme());
   assert.deepEqual(labels, ["main", "auth"]);
   assert.deepEqual(loops, ["opacity"]);
   assert.ok(tooltips.some(tip => tip.includes("Main checkout") && tip.includes("/repo")));
@@ -549,11 +552,11 @@ test("worktree chips show a branch with state dots, keeping dev and ticket detai
 });
 
 test("Files tracks live dev numbers in worktree tooltips and the Tickets map", () => {
-  const { part, tooltips } = files();
+  const { part, tooltips, imports } = files();
   const labels = { "claudex.role": "dev", "claudex.project": "/repo", "claudex.number": "5", "claudex.slug": "auth", "claudex.task": "Fix login" };
   part.devs = () => [{ address: "t1", name: "cx-auth", state: "live", cwd: "/repo", status: "working", labels }];
   part.tickets.open = [{ id: "T-1", dev: "auth", title: "Check sessions", dev_number: 2 }];
-  part.selector({});
+  part.selector(imports.directorTheme());
   assert.equal(tooltips.filter(tip => tip.includes("Dev #5 · auth") && tip.includes("Fix login")
     && tip.includes("T-1 · Check sessions")).length, 2, "both dot and chip");
   part.view.engineTint = () => "#4E8DEB";
@@ -593,11 +596,11 @@ test("Files restores the saved worktree on startup, even after a failed initial 
   const both = { code: 0, stdout: main + "worktree " + path + "\nbranch refs/heads/claudex/auth-refactor\n" };
   let result = both;
   const FilesPart = load("files", "FilesPart", {
-    ...git, exec: async () => result,
+    ...ui().imports, ...git, exec: async () => result,
     localStorage: { getItem: key => key === "claudex.files.view" ? saved : null },
     TicketsPart: class { constructor(root) { this.root = root; } poll() {} },
   });
-  const tasks = [], cx = { timer: { every() {} }, notify() {}, spawn(fn) { tasks.push(fn(cx)); } };
+  const tasks = [], cx = { focus_handle: () => ({ release() {} }), timer: { every() {} }, notify() {}, spawn(fn) { tasks.push(fn(cx)); } };
   async function start() {
     const part = new FilesPart({ folder: () => root, space: () => ({ id: "s" }), reviewState: () => ({}), onScreen: () => true });
     part.watch = () => {};
@@ -652,7 +655,7 @@ test("Changed draws only visible rows, uses one font lookup, ignores deleted and
   part.render();
   const list = lists[0];
   assert.equal(list.count, 2000);
-  assert.equal(list.height, 24);
+  assert.equal(list.height, 40);
   assert.equal(labels.includes("file0"), false);
   assert.equal(list.draw(1, 21).length, 20);
   assert.equal(settingsCalls(), 1);
@@ -724,7 +727,7 @@ test("All checks one batch per folder in the selected worktree without delaying 
   async function flush() { while (tasks.length) await tasks.shift(); }
   let release;
   const wait = new Promise(resolve => { release = resolve; });
-  const { part, lists, tooltips, colors } = files(async (cmd, args, opts) => {
+  const { part, lists, tooltips, colors, imports } = files(async (cmd, args, opts) => {
     if (args.some(arg => arg.includes("check-ignore"))) {
       checks.push(opts.cwd);
       await wait;
@@ -742,7 +745,7 @@ test("All checks one batch per folder in the selected worktree without delaying 
     lists.length = 0;
     colors.clear();
     tooltips.length = 0;
-    part.render({ dim: "#888888", ansi2: "#00ff00" });
+    part.render({ ...imports.directorTheme(), dim: "#888888", ansi2: "#00ff00" });
     const list = lists.at(-1);
     list.draw(0, list.count);
     return tooltips.filter(tip => tip === "Ignored by git").length;
@@ -787,7 +790,7 @@ test("All checks one batch per folder in the selected worktree without delaying 
   assert.equal(checks.length, before);
 });
 
-test("the Plan usage card shows each account's 5h and week bars, and hides to a Usage chip remembered per project", () => {
+test("the Plan usage card shows each account's 5h and week bars, and collapses to a heading remembered per project", () => {
   const store = new Map();
   const { part, labels, tooltips, clicks } = files(undefined, store);
   const draw = () => { labels.length = 0; tooltips.length = 0; clicks.clear(); part.render(); };
@@ -809,7 +812,7 @@ test("the Plan usage card shows each account's 5h and week bars, and hides to a 
   clicks.get("cxf-usage-hide")({}, { notify() {} });
   assert.deepEqual(JSON.parse(store.get("claudex.files.view"))["/repo"], { sel: "/repo", filter: "changed", base: "branch", usage: false });
   draw();
-  assert.ok(!labels.includes("Plan usage") && labels.includes("Usage ▴"));
+  assert.ok(labels.includes("Plan usage") && !labels.includes("Codex") && clicks.has("cxf-usage-show"));
   const again = files(undefined, store).part;
   again.loadView();
   assert.equal(again.usageHidden, true);
@@ -821,4 +824,127 @@ test("the Plan usage card shows each account's 5h and week bars, and hides to a 
   Object.assign(part, { showTickets: true, tickets: { form: {}, render: () => ui().imports.div() } });
   draw();
   assert.ok(!labels.includes("Plan usage") && !labels.includes("Usage ▴"));
+});
+
+test("Inspector follows the displayed dev once, switches branch and rows together and respects reduced motion", () => {
+  const { part, imports, labels, lists, clicks, transitions } = files();
+  const path = "/repo/auth", cx = { notify() {} };
+  part.worktrees.push({ path, branch: "claudex/auth" });
+  part.view.reviewState = () => ({});
+  part.view.shownDev = () => "t2";
+  part.devs = () => [{ cwd: path + "/src", address: "t2", labels: { "claudex.number": "2" } }];
+  part.stats = { root: part.sel, items: [{ rel: "old.txt" }], sum: git.totals([]) };
+  part.refresh = () => { part.loading = true; };
+  assert.equal(part.followReview(cx), true);
+  assert.equal(part.sel, path);
+  part.render();
+  assert.ok(labels.includes("Inspector") && labels.includes("Dev 02") && labels.includes("auth"));
+  assert.equal(lists.length, 0);
+  assert.ok(transitions.some(([id, prop, ms]) => id === "cxf-inspection" && prop === "opacity" && ms === 160));
+  transitions.length = 0;
+  const items = [{ rel: "src/login.js", a: 12, d: 3, code: "M" }];
+  part.stats = { root: path, items, sum: git.totals(items) };
+  part.render(imports.directorTheme(null, true));
+  lists.at(-1).draw(0, 1);
+  for (const text of ["1 changed file", "src/login.js", "+12", "−3", "M"]) assert.ok(labels.includes(text), text);
+  assert.deepEqual(transitions, []);
+  clicks.get("cxf-next")({}, cx);
+  assert.equal(part.sel, "/repo");
+  assert.equal(part.followReview(cx), false, "manual selection sticks");
+  clicks.clear();
+  part.render();
+  clicks.get("cxf-prev")({}, cx);
+  assert.equal(part.sel, path);
+});
+
+test("Inspector opens the existing inbox and ticket for a verified dev and preserves a hidden draft", () => {
+  let overlay;
+  const { part, labels, clicks } = files(undefined, new Map(), { openOverlay: spec => { overlay = spec; } });
+  const path = "/repo/auth", ticket = { id: "T-9", dev: "auth", title: "Login", status: "review", dev_instance: "first", dev_number: 4 };
+  const dev = { address: "t2", state: "live", cwd: path, labels: { "claudex.role": "dev", "claudex.project": "/repo",
+    "claudex.number": "2", "claudex.slug": "auth", "claudex.task": ticket.title, "claudex.instance": "first" } };
+  part.worktrees.push({ path, branch: "claudex/auth" });
+  part.sel = path;
+  part.view.space = () => ({ id: "space" });
+  part.devs = () => [dev];
+  const draw = () => { labels.length = 0; clicks.clear(); part.render(); };
+  Object.assign(part.tickets, { open: [ticket], poll() {}, startForm(item) { this.form = { ticket: item }; } });
+  draw();
+  for (const text of ["Dev 02", "Notes", "T-9", "Open ticket T-9"]) assert.ok(labels.includes(text), text);
+  clicks.get("cxf-notes")();
+  assert.deepEqual(overlay.props, { part: "inbox", space: "space", folder: "/repo", slug: "auth", label: "Dev 02 · auth" });
+  const open = clicks.get("cxf-ticket"), cx = { notify() {} };
+  part.tickets.form = { ticket: { id: "T-5" } };
+  open({}, cx);
+  assert.equal(part.tickets.form.ticket.id, "T-5");
+  part.tickets.form = null;
+  open({}, cx);
+  assert.equal(part.showTickets, true);
+  assert.equal(part.tickets.form.ticket, ticket);
+  part.tickets.form = null;
+  part.showTickets = false;
+  dev.labels["claudex.instance"] = "replacement";
+  draw();
+  assert.ok(!labels.includes("T-9") && !clicks.has("cxf-ticket"));
+  part.devs = () => [];
+  draw();
+  assert.ok(labels.includes("Dev 04") && labels.includes("Review") && clicks.has("cxf-ticket"));
+  part.tickets.error = "Cannot read the board";
+  draw();
+  assert.ok(!clicks.has("cxf-ticket") && !clicks.has("cxf-notes"));
+});
+
+test("Hide Inspector only closes a unique Files pane on screen and protects ticket drafts", () => {
+  const calls = [], { part, clicks } = files(undefined, new Map(), { run: (...args) => calls.push(args) });
+  const panes = [{ pane: "terminal" }, { pane: "inspector", files: true }];
+  Object.assign(part.view, { onScreen: () => true, inTab: () => panes, filesOf: list => list.find(p => p.files) });
+  part.render();
+  const hide = clicks.get("cxf-collapse");
+  part.tickets.form = {};
+  hide();
+  part.tickets.form = null;
+  panes.push({ pane: "second", files: true });
+  hide();
+  panes.pop();
+  assert.deepEqual(calls, []);
+  hide();
+  assert.deepEqual(calls, [["pane.close", { pane: "inspector" }]]);
+});
+
+test("Plan bars follow engine colors until an individual window needs a warning", () => {
+  const { part, imports, fills } = files();
+  for (const appearance of ["dark", "light"]) {
+    const theme = imports.directorTheme({ theme: () => ({ appearance }) });
+    for (const [engine, percent, color] of [["claude", 12, theme.action], ["codex", 25, theme.doing], ["agy", 43, theme.review],
+      ["claude", 78, theme.attention], ["agy", 98, theme.danger]]) {
+      fills.length = 0;
+      part.usageRow(theme, { engine, name: engine, roles: ["lead"], limits: [{ label: "5h", percent }] }, 0);
+      assert.equal(fills.at(-1), color);
+    }
+  }
+});
+
+test("Editor shows the full relative path and save state through editing, a failed write and retry", async t => {
+  const { open, file, view, cx, controls, flush } = fixture(t);
+  const editor = await open();
+  editor.root = file.slice(0, file.lastIndexOf("/"));
+  const draw = () => { view.labels.length = 0; view.clicks.clear(); editor.render(); };
+  draw();
+  assert.ok(view.labels.includes(file.split("/").slice(-2).join("/")) && view.labels.includes("✓ Saved"));
+  editor.code.type("local edit");
+  await flush();
+  draw();
+  assert.ok(view.labels.includes("● Modified") && view.clicks.has("cxe-save"));
+  controls.beforeSave = () => { throw Error("Read-only"); };
+  view.clicks.get("cxe-save")({}, cx);
+  draw();
+  assert.ok(view.labels.includes("Saving…"));
+  await flush();
+  draw();
+  assert.ok(view.labels.includes("! Save failed") && view.labels.some(s => s.includes("Read-only")));
+  controls.beforeSave = null;
+  view.clicks.get("cxe-save")({}, cx);
+  await flush();
+  draw();
+  assert.ok(view.labels.some(s => s.startsWith("Saved at ")) && !view.labels.includes("! Save failed"));
 });
