@@ -41,12 +41,22 @@ update() {
   } < "$state" || return 1
   # Git has already changed the checkout. Serialize the reinstall, and discard stale
   # instructions if another install changed destinations or disabled hooks while we waited.
-  exec 9>>"$HERDR_APP_HOME/data/claudex/install.lock" || return 1
+  local data="$HERDR_APP_HOME/data" gate
+  gate="$data/.director-install.lock"
+  [[ -d $data && ! -L $data && ! -L $gate ]] || return 1
+  exec 8>>"$gate" || return 1
+  python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX)' || return 1
+  if [[ -e $data/.director-migration/active || -e $data/director ]]; then
+    echo "Director: maintenance in progress. Automatic reinstall skipped." >&3
+    return 0
+  fi
+  [[ -d $data/claudex && ! -L $data/claudex && ! -L $data/claudex/install.lock ]] || return 1
+  exec 9>>"$data/claudex/install.lock" || return 1
   python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' || return 1
   [ -f "$state" ] && [ "$(git hash-object "$state")" = "$snapshot" ] || return 0
-  export _DIRECTOR_LOCK_FD=9
+  export _DIRECTOR_GATE_FD=8 _DIRECTOR_LOCK_FD=9
   head="$(git rev-parse HEAD)" || return 1
-  paths=(install.sh VERSION hooks mods/claudex skill)
+  paths=(install.sh VERSION hooks migration mods/claudex mods/director skill)
   # Compare with the last successful install, including after a skipped or failed update.
   git diff --quiet "$previous" "$head" -- "${paths[@]}"
   rc=$?
@@ -55,9 +65,13 @@ update() {
     echo "Claudex: auto-update could not compare ${previous:0:7} with HEAD; run ./install.sh to update by hand." >&3
     return 0
   fi
-  if ! git diff --quiet "$previous" "$head" -- install.sh hooks; then
-    echo "Claudex: install.sh or hooks/ changed since your last install, so nothing was run. Review" \
-      "\`git diff ${previous:0:7} ${head:0:7} -- install.sh hooks\`, then run ./install.sh." >&3
+  local review=(install.sh hooks migration mods/claudex/bin/claudex-update)
+  if [[ -e mods/director/mod.json || ! -f mods/claudex/mod.json ]] ||
+     ! git diff --quiet "$previous" "$head" -- "${review[@]}" ||
+     ! git diff --quiet HEAD -- "${review[@]}" ||
+     [[ -n $(git ls-files --others --exclude-standard -- migration) ]]; then
+    echo "Claudex: install.sh or hooks/ changed, or upgrade code needs review, so nothing was run. Review" \
+      "\`git diff ${previous:0:7} ${head:0:7} -- install.sh hooks migration mods/claudex/bin/claudex-update\`, then run ./install.sh." >&3
     return 0
   fi
   changed="$(git diff --name-only "$previous" "$head" -- "${paths[@]}")"

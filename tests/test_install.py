@@ -52,8 +52,8 @@ def clone(tmp_path):
 
     seed = tmp_path / "seed"
     git("init", "-q", "-b", "main", seed, cwd=tmp_path)
-    for folder in ("mods", "skill", "hooks"):
-        shutil.copytree(ROOT / folder, seed / folder, symlinks=True)
+    for folder in ("mods", "skill", "hooks", "migration"):
+        shutil.copytree(ROOT / folder, seed / folder, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy2(ROOT / "install.sh", seed)
     shutil.copy2(ROOT / "VERSION", seed)
     git("add", ".", cwd=seed)

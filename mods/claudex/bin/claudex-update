@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -245,7 +246,78 @@ def require_idle(data: Path, *, no_sessions=False) -> None:
         raise ValueError(f"Update deferred, retry when idle ({reason}).")
 
 
-def apply(path: Path, source: str, current: str, manifest: dict, lock_fd: int) -> dict:
+def installation_locks(data: Path, *, inherit=False, maintenance=False):
+    """The home gate survives the data rename. Never queue for it holding only the old lock."""
+    parent = data.parent
+    gate = parent / ".director-install.lock"
+    lock = data / "install.lock"
+    keys = ("_DIRECTOR_GATE_FD", "_DIRECTOR_LOCK_FD")
+    fds = [os.getenv(key) for key in keys] if inherit else [None, None]
+    if (fds[0] is None) != (fds[1] is None):
+        raise ValueError("Incomplete installation lock handoff")
+
+    def check_layout():
+        if (parent.is_symlink() or data.is_symlink() or (data / "install.json").is_symlink()
+                or (parent / ".director-migration").is_symlink()):
+            raise ValueError(f"Unsafe installation path: {data}")
+        if os.path.lexists(parent / "director"):
+            raise ValueError(f"Director data already exists. Check both installations in {parent}")
+        if not maintenance and os.path.lexists(parent / ".director-migration/active"):
+            raise ValueError("Upgrade in progress. Resume or roll back maintenance first.")
+
+    def acquire(path, inherited):
+        fd = (os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+              if inherited is None else int(inherited))
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                    or not os.path.samestat(info, path.lstat())):
+                raise ValueError(f"Wrong installation lock: {path}")
+            fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if inherited is not None else 0))
+            if not os.path.samestat(info, path.lstat()):
+                raise ValueError(f"Changed installation lock: {path}")
+            return fd
+        except BaseException:
+            if inherited is None:
+                os.close(fd)
+            raise
+
+    check_layout()
+    parent.mkdir(parents=True, exist_ok=True)
+    first = acquire(gate, fds[0])
+    try:
+        check_layout()
+        data.mkdir(exist_ok=True)
+        second = acquire(lock, fds[1])
+    except BaseException:
+        if fds[0] is None:
+            os.close(first)
+        raise
+    return first, second
+
+
+def target_commit(source: str) -> str:
+    branch = git(source, "branch", "--show-current")
+    try:
+        remote = git(source, "config", "--get", f"branch.{branch}.remote")
+        git(source, "fetch", "--", remote)
+        target = git(source, "rev-parse", "--verify", "@{upstream}^{commit}")
+        git(source, "merge-base", "--is-ancestor", "HEAD", target)
+    except ValueError:
+        raise ValueError(f"Cannot fast-forward from upstream. {diverged_hint(source)}") from None
+    return target
+
+
+def namespace_change(source, previous, target):
+    def paths(commit):
+        return set(git(source, "ls-tree", "--name-only", commit, "--",
+                       "mods/claudex/mod.json", "mods/director/mod.json").splitlines())
+    future = paths(target)
+    return ("mods/director/mod.json" in future
+            or "mods/claudex/mod.json" in paths(previous) - future)
+
+
+def apply(path: Path, source: str, current: str, manifest: dict, gate_fd: int, lock_fd: int) -> dict:
     require_clone(source)
     if not git(source, "branch", "--show-current"):
         raise ValueError("Detached HEAD. Check out a branch before updating.")
@@ -266,23 +338,42 @@ def apply(path: Path, source: str, current: str, manifest: dict, lock_fd: int) -
 
     if "--link" in flags:
         require_idle(path.parent)
-    try:
-        git(source, "pull", "--ff-only")
-    except ValueError:
-        raise ValueError(f"Cannot fast-forward with git pull --ff-only. {diverged_hint(source)}") from None
-    changed = bool(git(source, "diff", "--name-only", previous, "HEAD", "--", "install.sh", "hooks"))
+    head = git(source, "rev-parse", "HEAD")
+    branch = git(source, "branch", "--show-current")
+    target = target_commit(source)
+    if (branch != git(source, "branch", "--show-current") or head != git(source, "rev-parse", "HEAD")
+            or git(source, "status", "--porcelain", "--untracked-files=no")):
+        raise ValueError("Checkout changed while fetching")
+    env = dict(os.environ, _DIRECTOR_GATE_FD=str(gate_fd), _DIRECTOR_LOCK_FD=str(lock_fd),
+               HERDR_APP_HOME=str(path.parents[2]))
+    if namespace_change(source, previous, target):
+        # Only the already installed preparation release may run before the switch.
+        helper = Path(source) / "migration/upgrade.py"
+        if (not helper.is_file() or helper.is_symlink() or (Path(source) / "migration").is_symlink()
+                or not git(source, "ls-files", "--", "migration/upgrade.py")
+                or git(source, "ls-files", "--others", "--", "migration/*.py")):
+            raise ValueError("Maintenance required. Review the upgrade helper before updating.")
+        result = subprocess.run([sys.executable, "-B", helper, "--stage", target], cwd=source, env=env,
+                                pass_fds=(gate_fd, lock_fd), capture_output=True, text=True)
+        raise ValueError(result.stderr.strip() or "Maintenance required. Checkout unchanged.")
+    if "--link" in flags:
+        require_idle(path.parent)
+    git(source, "merge", "--ff-only", "--no-overwrite-ignore", target)
+    changed = bool(git(source, "diff", "--name-only", previous, "HEAD", "--", "install.sh", "hooks", "migration"))
     version = (Path(source) / "VERSION").read_text(encoding="utf-8").strip()
     if not re.fullmatch(VERSION, version):
         raise ValueError("Invalid VERSION after git pull")
-    env = dict(os.environ, _DIRECTOR_LOCK_FD=str(lock_fd), HERDR_APP_HOME=str(path.parents[2]))
     # A GUI or shell may carry unrelated overrides. Use the installer's recorded destinations.
     if manifest.get("files") or manifest.get("destinations"):
         for key in ("DIRECTOR_BIN", "CLAUDEX_BIN", "CLAUDE_SKILLS"):
             env.pop(key, None)
-    result = subprocess.run(["./install.sh", *flags], cwd=source, env=env, pass_fds=(lock_fd,), stdin=subprocess.DEVNULL,
+    result = subprocess.run(["./install.sh", *flags], cwd=source, env=env, pass_fds=(gate_fd, lock_fd), stdin=subprocess.DEVNULL,
                             capture_output=True, encoding="utf-8", errors="replace")
     if result.returncode:
         raise ValueError(f"install.sh failed: {result.stderr.strip() or result.stdout.strip() or result.returncode}")
+    # An installer from a later release can move data. Never recreate the old cache tree.
+    if not os.path.samestat(os.fstat(lock_fd), (path.parent / "install.lock").lstat()):
+        raise ValueError("Installation changed during update. Skipping cache refresh.")
     check(path, source, version, 0)
     return {"from": current, "to": version, "installer_changed": changed, "restart_lead": True}
 
@@ -302,10 +393,8 @@ def main() -> int:
         os.environ.pop(name, None)
     data = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app").absolute() / "data/claudex"
     try:
-        data.mkdir(parents=True, exist_ok=True)
-        lock = (data / "install.lock").open("a")
-        fcntl.flock(lock, fcntl.LOCK_EX)
-    except OSError as exc:
+        gate_fd, lock_fd = installation_locks(data)
+    except (OSError, ValueError) as exc:
         print(f"claudex-update: cannot lock installation: {exc}", file=sys.stderr)
         return 1
     manifest = read_json(data / "install.json")
@@ -322,7 +411,7 @@ def main() -> int:
         elif args.cmd == "changelog":
             result = changelog(path, source, current)
         else:
-            result = apply(path, source, current, manifest, lock.fileno())
+            result = apply(path, source, current, manifest, gate_fd, lock_fd)
     except ERRORS as exc:
         print(f"claudex-update: {exc}", file=sys.stderr)
         return 1

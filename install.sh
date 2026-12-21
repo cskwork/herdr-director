@@ -15,7 +15,7 @@ Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
   --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
   --backup      move existing paths Director did not install to data/claudex/backup/ instead of refusing
   --check       check the mod with herdr-app and verify both command families
-  --rollback    restore the previous verified copy installation
+  --rollback    undo upgrade preparation or restore the previous verified copy installation
   --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
 
 DIRECTOR_BIN (or CLAUDEX_BIN) selects the shell bin directory. Foreign director-* commands and
@@ -25,9 +25,6 @@ EOF
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 herdr="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-if [[ ${DIRECTOR_BIN+x} && ${CLAUDEX_BIN+x} && $DIRECTOR_BIN != "$CLAUDEX_BIN" ]]; then
-  echo "Warning: DIRECTOR_BIN and CLAUDEX_BIN differ. Using CLAUDEX_BIN." >&2
-fi
 bin="${CLAUDEX_BIN-${DIRECTOR_BIN-}}"
 bin="${bin:-$HOME/.local/bin}"
 skills="${CLAUDE_SKILLS:-$HOME/.claude/skills}"
@@ -70,26 +67,21 @@ if [ "${#missing[@]}" -gt 0 ]; then
 fi
 
 if [ "$action" != check ]; then
-  # Hold the same open file description through the shell's hook writes, including when
-  # called from apply or a Git hook that already owns it. Never create a lock in the clone.
-  lock="$herdr/data/claudex/install.lock"
-  python3 -c 'from pathlib import Path
-import sys
-lock = Path(sys.argv[2])
-if Path(sys.argv[1]) in lock.resolve().parents:
-    sys.exit(f"{lock} overlaps this checkout")
-lock.parent.mkdir(parents=True, exist_ok=True)' "$here" "$lock"
-  if [ -z "${_DIRECTOR_LOCK_FD:-}" ]; then
-    exec 9>>"$lock"
-    _DIRECTOR_LOCK_FD=9
+  # Acquire both locks once and keep them through publication and the hook writes.
+  # A previous updater may be holding only the movable lock. Never invert lock order.
+  helper="$here/migration/upgrade.py"
+  if [[ -z ${_DIRECTOR_GATE_FD:-} || -z ${_DIRECTOR_LOCK_FD:-} ]]; then
+    exec python3 -B "$helper" --installer "$action" "$herdr" "$@"
   fi
-  python3 -c 'import fcntl, os, sys
-fd = int(sys.argv[1])
-if not os.path.samestat(os.fstat(fd), os.stat(sys.argv[2])):
-    sys.exit("Wrong installation lock")
-fcntl.flock(fd, fcntl.LOCK_EX)' "$_DIRECTOR_LOCK_FD" "$lock"
+  if [[ $action = rollback && -e $herdr/data/.director-migration/active ]]; then
+    exec python3 -B "$helper" --rollback --home "$herdr"
+  fi
+  python3 -B "$helper" --guard "$action" "$herdr"
 fi
 
+if [[ ${DIRECTOR_BIN+x} && ${CLAUDEX_BIN+x} && $DIRECTOR_BIN != "$CLAUDEX_BIN" ]]; then
+  echo "Warning: DIRECTOR_BIN and CLAUDEX_BIN differ. Using CLAUDEX_BIN." >&2
+fi
 if [[ $action = install || $action = check ]]; then
   herdr-app check "$here/mods/claudex"
   for family in claudex director; do

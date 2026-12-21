@@ -459,7 +459,8 @@ If both differ, the old value wins with a warning, even when it is empty.
 
 Director checks for new releases after startup and about once an hour. When **Update to v…** appears in the bar,
 hover over it to see what's new, then click it. Commit or stash any tracked changes in your Director clone first.
-The button pulls the latest version and reruns the installer with your saved options.
+The button fetches and inspects the upstream revision before advancing your clone and reinstalling
+with your saved options.
 It waits for other installations in the same Herdr home. If a message is pending in any open
 Director space, let it finish and click Update again. Updating leaves agents running.
 To pick up the new startup prompt, you can click **Restart lead** when the lead is idle.
@@ -476,6 +477,19 @@ defer the pull if a lead or dev is busy, a notification is pending or Director c
 session status. Retry when idle. Let sends finish and avoid starting work during the pull.
 For the first upgrade from an older updater, or before pulling by hand, wait for all projects
 to be idle yourself. Git's automatic reinstall hook runs after the checkout has changed.
+
+**Maintenance required** means a release changes the installation paths. Let the updater exit,
+finish all sessions, save drafts and close the app. Keep the same Herdr home. Run the printed
+`--plan` command to inspect the revision, then `--resume` to prepare the upgrade. The helper
+under `data/.director-migration/` verifies the installed commit and pins managed links to
+a private copy before advancing the checkout. Preparation leaves project and app data in place.
+Use the same helper with `--rollback` or run `./install.sh --rollback` to undo preparation.
+If the checkout has moved, the old files stay pinned so the commands still work.
+
+Older updaters and manual pulls can remove linked files before the installer starts.
+If tools disappear, run `./install.sh` from the updated clone for the standalone recovery command.
+Keep the clone, its Git history and the private recovery directory. Recovery stops if it cannot
+verify the original installation. Avoid starting work until maintenance finishes.
 
 **Lead outdated** means the running lead has an older or unknown playbook. **Lead hasn't read
 the playbook** means Director has no acknowledgement of the current playbook after the first

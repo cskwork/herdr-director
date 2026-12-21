@@ -438,11 +438,14 @@ def ensure_claude_skill(data: Path, account: str) -> None:
     if not account or not Path(account).is_absolute():
         return
     folder = None
+    locks = ()
     try:
         account_dir = Path(account)
         if not account_dir.is_dir() or account_dir.resolve() == (Path.home() / ".claude").resolve():
             return
         if data.is_dir():
+            update = runpy.run_path(str(Path(__file__).resolve().with_name("claudex-update")))
+            locks = update["installation_locks"](data)
             folder = ticket_api().Folder(os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
             folder.lock()
         manifest = _read_json(data / "install.json")
@@ -480,6 +483,8 @@ def ensure_claude_skill(data: Path, account: str) -> None:
     finally:
         if folder:
             folder.close()
+        for fd in reversed(locks):
+            os.close(fd)
 
 
 def _canon_dev(dev: dict) -> dict:
