@@ -8,6 +8,7 @@ import builtins
 import contextlib
 import fcntl
 import hashlib
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
@@ -229,7 +230,7 @@ def git(*args, cwd=None):
 def private_words():
     """Fail closed if we can't identify the project or read its metadata."""
     cwd = Path.cwd()
-    words = {cwd.name}
+    projects, branches, titles, slugs = {cwd.name}, set(), set(), set()
     try:
         trees = git("worktree", "list", "--porcelain", "-z").split("\0")
         root = Path(trees[0].removeprefix("worktree "))
@@ -240,63 +241,85 @@ def private_words():
             raise
         trees = []
         root = next((p for p in folders if (p / ".director").exists()), cwd)
-    words.add(root.name)
+    projects.add(root.name)
     if not root.is_absolute():
         raise ValueError()
     for entry in trees:
         if entry.startswith("worktree "):
-            words.add(Path(entry[9:]).name)
+            projects.add(Path(entry[9:]).name)
         if entry.startswith("branch refs/heads/"):
             branch = entry[len("branch refs/heads/"):]
-            words.update((branch, branch.split("/")[-1]))
+            branches.update((branch, branch.split("/")[-1]))
     meta = root / ".director"
     if meta.is_symlink():
         raise ValueError()
     tickets = read(meta / "tickets.json", {"tickets": []})["tickets"]
     for ticket in tickets:
-        words.update((ticket["title"], ticket.get("dev") or ""))
+        titles.add(ticket["title"])
+        slugs.add(ticket.get("dev") or "")
     for name in ("worktrees", "runs"):
         directory = meta / name
         if directory.is_symlink():
             raise ValueError()
         if directory.exists():
-            words.update(p.name for p in directory.iterdir())
+            slugs.update(p.name for p in directory.iterdir())
     project = hashlib.sha256(str(root).encode()).hexdigest()
     inboxes = DATA / "inboxes" / project
     if inboxes.is_dir():
-        words.update(path.stem for path in inboxes.glob("*.json"))
+        slugs.update(path.stem for path in inboxes.glob("*.json"))
     events = read(DATA / "events" / (project + ".json"), {})
     devs = events.get("watch", {}).get("devs", {})
-    words.update(dev["slug"] for dev in devs.values())
-    return words
+    slugs.update(dev["slug"] for dev in devs.values())
+    return {
+        "project name": {p for p in projects if p.casefold() not in ("director", "herdr-director")},
+        "ticket title": titles,
+        "dev name": slugs,
+        "branch": {b for b in branches if b.casefold() not in ("main", "master", "trunk", "develop", "dev")},
+    }
 
 
-def normalized(text):
-    return re.sub(r"[\W_]", "", unicodedata.normalize("NFKC", text).casefold())
+def tokens(text):
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+
+
+class UnsafeText(ValueError):
+    """Only fixed rule names may appear in a local refusal."""
 
 
 def lead_text(values):
-    words = private_words()
     clean = []
     for value in values:
         text = unicodedata.normalize("NFKC", value).strip()
         # One printable line, rendered as indented code. No links except the exact repository.
         probe = re.sub(r"(?<!\S)https://github\.com/leo-kling/herdr-director/?(?=\s|$)", "", text)
-        if (len(value) > 240 or not 0 < len(text) <= 240 or not value.isprintable() or not text.isprintable()
-                or re.search(r"[/\\~@]|%[0-9a-f]{2}|\w\.\w|\w+:\S|\b(?:www|localhost)\b", probe, re.I)
-                or re.search(r"(?i)gh[pousr]_|github_pat_|\bsk[-_]|xox[baprs]-|AKIA|ASIA[A-Z0-9]{16}|AIza|-----BEGIN|"
-                             r"\b(?:bearer|password|token|secret|api[-_ ]?key)\b\s*[:= ]\s*\S+|"
-                             r"[a-f\d]{16,}|[\w+=-]{24,}|(?=[\w-]{14,})(?=\w*\d)\w*[a-z]", probe)
-                or not normalized(text)):
-            raise ValueError()
+        if (len(value) > 240 or len(text) > 240 or not value.isprintable() or not text.isprintable()
+                or not tokens(text)):
+            raise UnsafeText("expected a single printable line of 1–240 characters")
+        if "@" in probe:
+            raise UnsafeText("email or mention")
+        if "://" in probe:
+            raise UnsafeText("link")
+        if re.search(r"[/\\~]|%[0-9a-f]{2}", probe, re.I):
+            raise UnsafeText("path")
+        if re.search(r"\w\.\w|\w+:\S|\b(?:www|localhost)\b", probe, re.I):
+            raise UnsafeText("link")
+        if re.search(r"(?i)gh[pousr]_|github_pat_|\bsk[-_]|xox[baprs]-|AKIA|ASIA[A-Z0-9]{16}|AIza|-----BEGIN|"
+                     r"\b(?:bearer|password|token|secret|api[-_ ]?key)\b\s*[:= ]\s*\S+|"
+                     r"[a-f\d]{16,}|[\w+=-]{24,}|(?=[\w-]{14,})(?=\w*\d)\w*[a-z]", probe):
+            raise UnsafeText("secret-like text")
         clean.append(text)
-    public = " ".join(clean)
-    joined = normalized(public)
-    for word in words:
-        key = normalized(word)
-        if key and (key in joined if len(key) >= 4 else
-                    re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", public, re.I)):
-            raise ValueError()
+    # Ignore separators inside a name, but require complete words on both sides.
+    parts = tokens(" ".join(clean))
+    joined = "".join(parts)
+    boundaries = {0, *accumulate(map(len, parts))}
+    for rule, names in private_words().items():
+        for name in names:
+            key = "".join(tokens(name))
+            start = joined.find(key) if key else -1
+            while start >= 0:
+                if start in boundaries and start + len(key) in boundaries:
+                    raise UnsafeText(rule)
+                start = joined.find(key, start + 1)
     return clean
 
 
@@ -499,6 +522,8 @@ def main():
     else:
         try:
             fields = lead_text((args.summary, args.expected, args.actual))
+        except UnsafeText as exc:
+            parser.error(f"Report refused ({exc}). Use generic public wording.")
         except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError):
             parser.error("Cannot verify generic public wording. Omit private details and check project metadata.")
         if enqueue(current, dict(component=args.component, text=fields)):

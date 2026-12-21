@@ -146,6 +146,40 @@ def test_refuse_before_queue_or_gh(app, text):
     assert not app.calls.exists() and not app.queue.exists()
 
 
+@pytest.mark.parametrize(("project", "branch", "summary"), [
+    ("Director", "main", "The remaining devs never start"),
+    ("Director", "main", "Opening the main view fails"),
+    ("Director", "master", "Director fails to load the master view"),
+    ("herdr-director", "trunk", "Herdr Director fails on trunk"),
+    ("start", "develop", "Develop mode stalls while starting"),
+    ("ui", "dev", "The dev fails to build"),
+    ("start", "end", "Restarting leaves updates pending"),
+])
+def test_generic_report_on_default_branches_and_word_boundaries(app, project, branch, summary):
+    app.project = app.project.rename(app.home / project)
+    subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/" + branch], cwd=app.project, env=app.env, check=True)
+    app.enable()
+    app.report(summary)
+    assert summary in app.posted(1)[0]["body"]
+
+
+@pytest.mark.parametrize(("text", "reason"), [
+    ("acme-shop crashes", "project name"), ("Acme Shop crashes", "project name"),
+    ("AcmeShop crashes", "project name"), ("On ACME_shop", "project name"),
+    ("HiddenBranch fails", "branch"), ("The hidden **feature** fails", "ticket title"),
+    ("Sample Slug stops", "dev name"), ("FakeDev stops", "dev name"),
+    ("File /tmp/example.txt", "path"), ("Mail demo@example.invalid", "email"),
+    ("Key ghp_fixture", "secret-like"), ("See example.invalid", "link"),
+    ("See https://example.invalid", "link"),
+])
+def test_refusal_explains_only_the_rule(app, text, reason):
+    app.project = app.project.rename(app.home / "acme-shop")
+    app.config.write_text('{"enabled":true,"generation":"fixture"}')
+    result = app.report(text, code=2)
+    assert reason in result.stderr.lower() and text not in result.stderr
+    assert not app.calls.exists() and not app.queue.exists()
+
+
 @pytest.mark.parametrize(("mode", "status"), [
     ("HTTP 401", "expired"), ("gh auth login", "Sign in"), ("scope", "Grant"), ("disabled", "unavailable"),
     ("unknown", "unverified"), ("offline", "Temporary"),

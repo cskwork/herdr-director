@@ -592,9 +592,14 @@ issues pause delivery. Network errors are temporary. Resume without changing con
 
 `director-issue report --component NAME --summary TEXT --expected TEXT --actual TEXT` accepts
 a known component (see `--help`) and three generic single lines of at most 240 characters each.
-Off is a no-op. Refuse unsafe text or unreadable project context with exit 2. Crash hooks supply
-only fixed identifiers and Director frames. No diagnostic strings, argument values or project
-data enter a crash report. The mod supplies a fixed site and exception kind.
+Off is a no-op. Refuse unsafe text or unreadable project context with exit 2. Report the rule
+locally without echoing the input. Match private names at word boundaries, ignoring case and
+internal separators. Exempt the project names `director` and `herdr-director` and the default
+branch names `main`, `master`, `trunk`, `develop` and `dev`.
+
+Crash hooks supply only fixed identifiers and Director frames. No diagnostic strings,
+argument values or project data enter a crash report. The mod supplies a fixed site and
+exception kind.
 
 A detached worker uses the existing github.com login through noninteractive `gh`. It searches
 open and closed issues by versioned fingerprint before posting to `leo-kling/herdr-director`.

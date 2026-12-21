@@ -417,6 +417,8 @@ It never signs you in or asks for a token.
 - The lead can also describe a Director malfunction in three public lines of up to 240 characters
   each (summary, expected and actual behavior). Director refuses paths, mentions, email addresses,
   external links, likely secrets and recognized project names, branches, ticket titles and dev names.
+  The local error identifies the rule without echoing your text. Names match whole words even
+  when case or separators change. Public Director names and common default branches are allowed.
   This filter cannot recognize every private detail. Use generic wording only.
 - Each report includes a fingerprint. Director searches open and closed issues, skips duplicates
   without commenting and opens at most three issues per installation in 24 hours.
