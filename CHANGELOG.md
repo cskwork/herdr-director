@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.44] - 2026-12-21
+
+- Introduce Director and explain how to delegate product decisions in Herdr (37a4f84)
+
 ## [0.1.43] - 2026-12-21
 
 - Reuse Director navigation icons on the Board and check linked decision counts (0bf213d)
