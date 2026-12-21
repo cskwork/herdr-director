@@ -2,6 +2,19 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.52] - 2026-12-21
+
+- feat(director): guide upgrades and finish the sandbox and release cutover (8590215)
+- feat(migration): integrate Director cutover and first-open project recovery (55efeb2)
+- feat(director): switch Herdr views, storage and lead messages to Director (78a6420)
+- feat(director): switch Python tools and lead sessions to the Director runtime (14bea04)
+- docs(migration): agree on Director runtime names across CLI and UI (968919f)
+- refactor(director): move the mod, commands and skill to their Director paths (2280a86)
+- feat(migration): prepare verified upgrades before changing linked checkouts (ace3821)
+- feat(migration): plan reversible project, worktree and report migrations (b3b3e1c)
+- feat(migration): journal home changes and rebind verified Herdr panes (ca2e330)
+- test(migration): freeze the pre-cutover baseline and define transaction interfaces (3799b7a)
+
 ## [0.1.51] - 2026-12-21
 
 - fix(director): fill the Inspector pane and identify devs by engine (30bd34f)
