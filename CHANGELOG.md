@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.47] - 2026-12-21
+
+- Point the README clone URL at the renamed herdr-director repository (f1225d1)
+
 ## [0.1.46] - 2026-12-21
 
 - feat: add Director command, environment and skill aliases alongside Claudex (be5d71a)
