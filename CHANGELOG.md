@@ -2,6 +2,12 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.43] - 2026-12-21
+
+- Reuse Director navigation icons on the Board and check linked decision counts (0bf213d)
+- Tighten Director section labels and separate decision metadata (87f4828)
+- Redesign the Director Board, ticket drawer and decision flow (7bf1e3d)
+
 ## [0.1.42] - 2026-12-21
 
 - Redesign Director navigation, controls and project settings (5cd027d)
