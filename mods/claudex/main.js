@@ -294,6 +294,9 @@ function applyUpdate(cx, space, version) {
   redraw();
   cx.spawn(async () => {
     try {
+      // Queued composer text lives only in this module. The CLI cannot see it before a reload.
+      if ([...live.values()].some(s => s.message?.pending || s.sending?.()))
+        throw new Error("Update deferred, retry when idle. A message is pending.");
       const { to } = await updateTool("apply");
       if (!to) throw new Error("Missing version from claudex-update apply");
       if (installation?.mode === "link") installation = { mode: "link", version: to };
@@ -649,7 +652,7 @@ export default class Claudex extends View {
         const ps = panes(), inSpace = new Set((space.tabs ?? []).map((t) => t.id));
         const here = (ps.find((p) => p.focused && inSpace.has(p.tab) && p.cwd) || ps.find((p) => inSpace.has(p.tab) && p.cwd))?.cwd;
         this.spaceFolder = norm(P.folder || here || space.folder || home());
-        this.live = { folder: this.spaceFolder };
+        this.live = { folder: this.spaceFolder, sending: () => this.deliveringEvents || this.deliveringTickets };
         live.set(space.id, this.live);
         try { this.owned = JSON.parse(localStorage.getItem("claudex.panes")) || {}; } catch { this.owned = {}; }
         this.mine();

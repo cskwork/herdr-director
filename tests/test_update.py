@@ -47,6 +47,19 @@ def clone(tmp_path, monkeypatch):
     data = app / "data/claudex"
     data.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path))
+    hc = tmp_path / "hc"
+    hc.write_text("""#!/usr/bin/env python3
+import json, os, sys
+terms = json.loads(os.environ.get("TEST_TERMS", "[]"))
+if sys.argv[1] == "ls":
+    print(json.dumps({"terminals": [{"address": t["address"]} for t in terms]}))
+elif sys.argv[1] == "get":
+    print(json.dumps(next(t for t in terms if t["address"] == sys.argv[2])))
+else:
+    sys.exit(1)
+""")
+    hc.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("HERDR_APP_HOME", str(app))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -292,3 +305,37 @@ def test_apply_reports_installer_failure(clone):
     release(c)
     assert "install stopped" in update("apply", exit_code=1)
     assert not c.cache.exists()
+
+
+@pytest.mark.parametrize("busy", ["dev", "lead", "queue", "claim", "pending", "unknown"])
+def test_link_defers_before_touching_checkout(clone, monkeypatch, busy):
+    c = clone
+    release(c)
+    info = json.loads(c.manifest.read_text())
+    c.manifest.write_text(json.dumps({**info, "mode": "link"}))
+    data = c.manifest.parent
+    lead = {"address": "t1", "state": "live", "labels": {"claudex.marker": "claudex-lead-root"},
+            "status": {"state": "idle"}}
+    dev = {"address": "t2", "state": "live", "labels": {"claudex.role": "dev"},
+           "name": "cx-other", "status": {"state": "done"}}
+    if busy in ("dev", "lead"):
+        (dev if busy == "dev" else lead)["status"]["state"] = "working"
+    elif busy == "pending":
+        lead["pending_send"] = True
+    elif busy == "queue":
+        (data / "ticket-queue.json").write_text('{"events":[{"root":"/other"}]}')
+    elif busy == "claim":
+        (data / "events").mkdir()
+        (data / "events/test.json").write_text(json.dumps({"claim": {"until": time.time() + 120}}))
+    else:
+        dev.pop("status")
+    monkeypatch.setenv("TEST_TERMS", json.dumps([lead, dev]))
+    before = git(c.repo, "rev-parse", "HEAD")
+    assert "deferred, retry when idle" in update("apply", exit_code=1)
+    assert git(c.repo, "rev-parse", "HEAD") == git(c.repo, "rev-parse", "origin/main") == before
+    assert (c.repo / "VERSION").read_text() == "1.0.9\n"
+    assert not c.calls.exists()
+    if busy == "dev":
+        dev["status"]["state"] = "idle"
+        monkeypatch.setenv("TEST_TERMS", json.dumps([lead, dev]))
+        assert update("apply")["to"] == "1.0.10"

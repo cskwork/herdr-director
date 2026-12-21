@@ -20,10 +20,11 @@ fi
 # that differs from the one they last ran themselves: that one is pointed out and left to them.
 # Messages go to fd 3 (Git's stderr); the installer's own output is dropped.
 update() {
-  local gitdir state format previous mode tools head rc changed summary paths
+  local gitdir state format previous mode tools head rc changed summary paths snapshot
   gitdir="$(git rev-parse --absolute-git-dir)" || return 1
   state="$gitdir/claudex-install"
   [ -f "$state" ] || return 0
+  snapshot="$(git hash-object "$state")" || return 1
   IFS= read -r -d '' format < "$state" || format=
   if [ "$format" != claudex-hooks-2 ]; then
     echo "Claudex: auto-update is now opt-in; run ./install.sh --hooks to keep it, or --no-hooks." >&3
@@ -38,6 +39,12 @@ update() {
     IFS= read -r -d '' CLAUDEX_BIN &&
     IFS= read -r -d '' CLAUDE_SKILLS
   } < "$state" || return 1
+  # Git has already changed the checkout. Serialize the reinstall, and discard stale
+  # instructions if another install changed destinations or disabled hooks while we waited.
+  exec 9>>"$HERDR_APP_HOME/data/claudex/install.lock" || return 1
+  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' || return 1
+  [ -f "$state" ] && [ "$(git hash-object "$state")" = "$snapshot" ] || return 0
+  export _DIRECTOR_LOCK_FD=9
   head="$(git rev-parse HEAD)" || return 1
   paths=(install.sh VERSION hooks mods/claudex skill)
   # Compare with the last successful install, including after a skipped or failed update.
@@ -58,7 +65,9 @@ update() {
   [ "$(printf '%s\n' "$changed" | wc -l)" -gt 3 ] && summary="$summary, …"
   echo "Claudex: updating the install (${previous:0:7}..${head:0:7}: $summary)." >&3
   export HERDR_APP_HOME CLAUDEX_BIN CLAUDE_SKILLS DIRECTOR_BIN="$CLAUDEX_BIN"
-  if [ "$tools" = no ]; then ./install.sh "$mode" --no-bin; else ./install.sh "$mode"; fi
+  local args=("$mode") diagnostic
+  if [ "$tools" = no ]; then args+=(--no-bin); fi
+  diagnostic="$(./install.sh "${args[@]}" 2>&1 >/dev/null)" || { echo "$diagnostic" >&3; return 1; }
 }
 
 update 3>&2 </dev/null >/dev/null 2>&1 ||

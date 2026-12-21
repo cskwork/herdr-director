@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -66,7 +67,7 @@ def write_cache(path: Path, result: dict) -> None:
 
 def git(source: str, *args: str) -> str:
     # No credential dialogs in Settings, and no second install via post-merge.
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="false", GCM_INTERACTIVE="never",
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="false", GCM_INTERACTIVE="never", GIT_OPTIONAL_LOCKS="0",
                GIT_SSH_COMMAND="ssh -o BatchMode=yes", CLAUDEX_NO_AUTO_UPDATE="1", DIRECTOR_NO_AUTO_UPDATE="1")
     result = subprocess.run(["git", "-C", source, *args], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, encoding="utf-8", errors="replace", timeout=15)
@@ -188,7 +189,63 @@ def diverged_hint(source: str) -> str:
     return "Check the upstream and branch history."
 
 
-def apply(path: Path, source: str, current: str, manifest: dict) -> dict:
+def require_idle(data: Path, *, no_sessions=False) -> None:
+    """Scan all local projects, including hidden leads and pane-less devs. Fail closed."""
+    deadline = time.monotonic() + 10
+
+    def hc(*args):
+        env = os.environ.copy()
+        env.pop("HC_SCOPE", None)
+        env.pop("HC_TERMINAL_ID", None)
+        result = subprocess.run(["hc", *args, "--json"], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=min(2, max(.01, deadline - time.monotonic())))
+        if result.returncode:
+            raise ValueError()
+        return json.loads(result.stdout)
+
+    def private(path):
+        try:
+            return json.loads(path.read_bytes())
+        except FileNotFoundError:
+            return {}
+
+    reason = None
+    try:
+        leads = private(data / "leads.json")
+        terms = hc("ls")["terminals"]
+        if not isinstance(terms, list) or not isinstance(leads, dict):
+            raise ValueError()
+        for row in terms:
+            if row.get("state") in ("dead", "exited"):
+                continue
+            address = row.get("address") or row["name"]
+            term = hc("get", address)
+            if term["state"] in ("dead", "exited"):
+                continue
+            if term["state"] != "live" or (row.get("address") and term["address"] != address):
+                raise ValueError()
+            labels = term.get("labels") or {}
+            markers = [labels.get("claudex.marker"), *(term.get("argv") or [])]
+            if not (labels.get("claudex.role") in ("dev", "lead")
+                    or any(str(m).startswith("claudex-lead-") for m in markers)
+                    or term.get("address", address) in leads):
+                continue
+            status = term.get("status") or {}
+            if (no_sessions or status.get("state") not in ("idle", "done")
+                    or term.get("pending_send") or status.get("pending_send")):
+                reason = "a Director session is running" if no_sessions else "a Director session is busy"
+                break
+        if not no_sessions and (private(data / "ticket-queue.json").get("events") or any(
+                (private(p).get("claim") or {}).get("until", 0) > time.time()
+                for p in (data / "events").glob("*.json"))):
+            reason = "a send is pending"
+    except (*ERRORS, KeyError, TypeError, AttributeError, RecursionError):
+        reason = "could not verify Director sessions"
+    if reason:
+        raise ValueError(f"Update deferred, retry when idle ({reason}).")
+
+
+def apply(path: Path, source: str, current: str, manifest: dict, lock_fd: int) -> dict:
     require_clone(source)
     if not git(source, "branch", "--show-current"):
         raise ValueError("Detached HEAD. Check out a branch before updating.")
@@ -207,6 +264,8 @@ def apply(path: Path, source: str, current: str, manifest: dict) -> dict:
     if options.get("bin") is False:
         flags.append("--no-bin")
 
+    if "--link" in flags:
+        require_idle(path.parent)
     try:
         git(source, "pull", "--ff-only")
     except ValueError:
@@ -215,7 +274,12 @@ def apply(path: Path, source: str, current: str, manifest: dict) -> dict:
     version = (Path(source) / "VERSION").read_text(encoding="utf-8").strip()
     if not re.fullmatch(VERSION, version):
         raise ValueError("Invalid VERSION after git pull")
-    result = subprocess.run(["./install.sh", *flags], cwd=source, stdin=subprocess.DEVNULL,
+    env = dict(os.environ, _DIRECTOR_LOCK_FD=str(lock_fd), HERDR_APP_HOME=str(path.parents[2]))
+    # A GUI or shell may carry unrelated overrides. Use the installer's recorded destinations.
+    if manifest.get("files") or manifest.get("destinations"):
+        for key in ("DIRECTOR_BIN", "CLAUDEX_BIN", "CLAUDE_SKILLS"):
+            env.pop(key, None)
+    result = subprocess.run(["./install.sh", *flags], cwd=source, env=env, pass_fds=(lock_fd,), stdin=subprocess.DEVNULL,
                             capture_output=True, encoding="utf-8", errors="replace")
     if result.returncode:
         raise ValueError(f"install.sh failed: {result.stderr.strip() or result.stdout.strip() or result.returncode}")
@@ -236,7 +300,14 @@ def main() -> int:
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                  "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
         os.environ.pop(name, None)
-    data = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app") / "data/claudex"
+    data = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app").absolute() / "data/claudex"
+    try:
+        data.mkdir(parents=True, exist_ok=True)
+        lock = (data / "install.lock").open("a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError as exc:
+        print(f"claudex-update: cannot lock installation: {exc}", file=sys.stderr)
+        return 1
     manifest = read_json(data / "install.json")
     source = manifest.get("source")
     current = installed_version(data, manifest)
@@ -251,7 +322,7 @@ def main() -> int:
         elif args.cmd == "changelog":
             result = changelog(path, source, current)
         else:
-            result = apply(path, source, current, manifest)
+            result = apply(path, source, current, manifest, lock.fileno())
     except ERRORS as exc:
         print(f"claudex-update: {exc}", file=sys.stderr)
         return 1

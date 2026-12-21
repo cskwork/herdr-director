@@ -5,7 +5,7 @@
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
-       ./install.sh --check | --uninstall | --help
+       ./install.sh --check | --rollback | --uninstall | --help
 
   (no option)   copy the mod, director-* and claudex-* tools, both Claude skills and the playbook
   --link        symlink for development and install the clone's README commit-msg hook
@@ -15,6 +15,7 @@ Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
   --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
   --backup      move existing paths Director did not install to data/claudex/backup/ instead of refusing
   --check       check the mod with herdr-app and verify both command families
+  --rollback    restore the previous verified copy installation
   --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
 
 DIRECTOR_BIN (or CLAUDEX_BIN) selects the shell bin directory. Foreign director-* commands and
@@ -35,6 +36,7 @@ for arg in "$@"; do
   case "$arg" in
     --link|copy) mode="$arg" ;;
     --check) action=check ;;
+    --rollback) action=rollback ;;
     --uninstall) action=uninstall ;;
     --hooks) hooks=yes ;;
     --no-hooks) hooks=no ;;
@@ -50,7 +52,7 @@ for var in herdr bin skills; do [[ ${!var} = /* ]] || printf -v "$var" '%s/%s' "
 # Everything needed is checked before anything is changed.
 missing=()
 need() { command -v "$1" >/dev/null 2>&1 || missing+=("$1: $2"); }
-if [ "$action" != uninstall ]; then need herdr-app "install Herdr first"; fi
+if [[ $action = install || $action = check ]]; then need herdr-app "install Herdr first"; fi
 if [ "$action" != check ]; then
   need python3 "Python 3.9 or newer"
   if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
@@ -67,7 +69,28 @@ if [ "${#missing[@]}" -gt 0 ]; then
   exit 1
 fi
 
-if [ "$action" != uninstall ]; then
+if [ "$action" != check ]; then
+  # Hold the same open file description through the shell's hook writes, including when
+  # called from apply or a Git hook that already owns it. Never create a lock in the clone.
+  lock="$herdr/data/claudex/install.lock"
+  python3 -c 'from pathlib import Path
+import sys
+lock = Path(sys.argv[2])
+if Path(sys.argv[1]) in lock.resolve().parents:
+    sys.exit(f"{lock} overlaps this checkout")
+lock.parent.mkdir(parents=True, exist_ok=True)' "$here" "$lock"
+  if [ -z "${_DIRECTOR_LOCK_FD:-}" ]; then
+    exec 9>>"$lock"
+    _DIRECTOR_LOCK_FD=9
+  fi
+  python3 -c 'import fcntl, os, sys
+fd = int(sys.argv[1])
+if not os.path.samestat(os.fstat(fd), os.stat(sys.argv[2])):
+    sys.exit("Wrong installation lock")
+fcntl.flock(fd, fcntl.LOCK_EX)' "$_DIRECTOR_LOCK_FD" "$lock"
+fi
+
+if [[ $action = install || $action = check ]]; then
   herdr-app check "$here/mods/claudex"
   for family in claudex director; do
     for cmd in accounts dev open restart-lead status statusline ticket update watch; do
@@ -83,9 +106,41 @@ if [ "$action" != uninstall ]; then
   chmod +x "$here"/mods/claudex/bin/{claudex,director}-*
 fi
 
+# Older updaters pass only --link / --no-bin. Keep explicit overrides for manual moves.
+if [[ $action = install && -f $herdr/data/claudex/install.json ]]; then
+  {
+    IFS= read -r -d '' saved_bin && IFS= read -r -d '' saved_skills || exit 1
+  } < <(python3 - "$herdr/data/claudex/install.json" <<'PY'
+import json, os, sys
+from pathlib import Path
+try:
+    info = json.loads(Path(sys.argv[1]).read_bytes())
+    for key in ("bin", "skills"):
+        paths = set()
+        for entry in info.get("files", []):
+            label = entry.get("label", "")
+            if label.startswith(key + "/"):
+                path = Path(entry["path"])
+                if not path.is_absolute() or path.name != Path(label).name:
+                    raise ValueError()
+                paths.add(str(path.parent if key == "bin" else path.parent.parent))
+        saved = info.get("destinations", {}).get(key)
+        if saved:
+            paths.add(saved)
+        if len(paths) > 1 or any(not os.path.isabs(p) or "\0" in p for p in paths):
+            raise ValueError()
+        sys.stdout.buffer.write(os.fsencode(next(iter(paths), "")) + b"\0")
+except (AttributeError, KeyError, TypeError, ValueError, OSError):
+    sys.exit(f"{sys.argv[1]}: invalid manifest or conflicting destinations")
+PY
+  )
+  if [[ ! ${CLAUDEX_BIN+x} && ! ${DIRECTOR_BIN+x} && -n $saved_bin ]]; then bin="$saved_bin"; fi
+  if [[ ! ${CLAUDE_SKILLS+x} && -n $saved_skills ]]; then skills="$saved_skills"; fi
+fi
+
 # Files and JSON entries, planned in full (ownership, collisions, JSON validity) before the first change.
 python3 - "$action" "$here" "$herdr" "$bin" "$skills" "$mode" "$tools" "$backup" <<'PY'
-import fcntl, hashlib, json, os, runpy, shutil, subprocess, sys, tempfile, time
+import ctypes, errno, fcntl, hashlib, json, os, runpy, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 action, here, herdr, bindir, skills, mode, tools, backup = sys.argv[1:9]
@@ -116,13 +171,17 @@ def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest() + ("+x" if p.stat().st_mode & 0o111 else "")
 
 
+def unreadable(error):
+    raise error
+
+
 def fingerprint(p):
     """What is at p, enough to tell whether it changed since Director put it there."""
     if p.is_symlink():
         return {"kind": "link", "target": os.readlink(p)}
     if p.is_dir():
         files = {}
-        for root, dirs, names in os.walk(p):
+        for root, dirs, names in os.walk(p, onerror=unreadable):
             r = Path(root)
             for name in sorted(dirs + names):
                 f = r / name
@@ -301,7 +360,7 @@ def wanted(src):
     return fingerprint(src)
 
 
-plan, conflicts = [], []
+plan, conflicts, observed = [], [], {}
 for label, dest, src in targets:
     rec = owned.get(str(dest))
     if label.startswith("bin/director-") and os.path.lexists(dest) and (
@@ -310,6 +369,7 @@ for label, dest, src in targets:
         owned.pop(str(dest), None)
         continue
     cur, want = fingerprint(dest), wanted(src)
+    observed[dest] = cur
     if label == "mods/claudex" and cur and cur["kind"] == "dir":
         # The mod is installed as one directory. A foreign command here would shadow the lead's PATH.
         previous = (rec or {}).get("fp", {}).get("files", {})
@@ -345,7 +405,7 @@ for path, entry in owned.items():
         keep_paths.add(path)
 prune = []  # (path, still unchanged?)
 for path, e in owned.items():
-    if path not in keep_paths:
+    if action != "rollback" and path not in keep_paths:
         cur = fingerprint(Path(path))
         if cur is not None:
             prune.append((Path(path), cur == e.get("fp")))
@@ -356,6 +416,8 @@ json_rec = {}
 notes = []
 for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_PROGRAM),
                                     ("keys.json", None, KEYS, KEYS)):
+    if action == "rollback":
+        break
     p = herdr / name
     raw, doc = load_json(p)
     new = json.loads(json.dumps(doc))
@@ -405,12 +467,95 @@ for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_P
     if new != doc:
         json_plan.append((p, raw, new))
 
-# Apply. Every replacement is staged beside its destination first, so a failed copy changes nothing.
-stamp = time.strftime("%Y%m%d-%H%M%S")
-backups = data / "backup" / stamp
+# Only the payload changes on rollback. Reuse publication and verification, without
+# replaying JSON writes, hook setup, or an old snapshot of account registrations.
+previous = (old or {}).get("rollback", "")
+if previous and (not isinstance(previous, str) or not previous.startswith(".publish-") or "/" in previous):
+    fail("Invalid rollback directory in install.json")
 state = dict(owned)
-json_state = dict(recorded)  # what the manifest says about the JSON entries, updated once they are written
-staged = []
+json_state = dict(recorded)
+if action == "rollback":
+    if not previous or old.get("mode") != "copy" or (data / previous).is_symlink():
+        fail("No previous copy installation available.")
+    link = False
+    _, record = load_json(data / previous / "previous.json")
+    if not record.get("changes"):
+        fail("Missing rollback record.")
+    keep_paths = set(state)
+    restore_entries = {}
+    for i, change in enumerate(record["changes"]):
+        dest = Path(change["path"])
+        before, after = change["before"], change["after"]
+        if (not dest.is_absolute() or str(dest.parent.resolve()) != change["parent"] or fingerprint(dest) != after
+                or (after and owned.get(str(dest), {}).get("fp") != after)):
+            fail(f"{dest} changed since installation. Rollback stopped.")
+        observed[dest] = after
+        restore_entries[dest] = change["entry"]
+        plan.append((change["label"], dest, data / previous / str(i), before, "restore"))
+
+# Pruned shell copies are part of the previous release as well.
+for path, unchanged in prune:
+    if action == "install" and unchanged:
+        entry = owned[str(path)]
+        observed[path] = entry["fp"]
+        plan.append((entry["label"], path, None, None, "prune"))
+
+# Try the directories first, so an unavailable swap can defer before touching any shell copies.
+plan.sort(key=lambda item: item[0] not in ("mods/claudex", "data/claudex/lead"))
+staged = {}
+changes = []
+transaction = None
+backups = None
+can_rollback = (action == "install" and not link and old and old.get("mode") == "copy"
+                and (observed.get(herdr / "mods/claudex") or {}).get("kind") == "dir")
+
+
+def verify(path, expected):
+    if fingerprint(path) != expected:
+        raise RuntimeError(f"{path} changed or failed verification")
+
+
+def copy_payload(src, dest, *, clean=False):
+    if src.is_dir() and not src.is_symlink():
+        ignore = (lambda d, names: [n for n in names if ignored(n)]) if clean else None
+        shutil.copytree(src, dest, symlinks=True, ignore=ignore)
+    else:
+        shutil.copy2(src, dest, follow_symlinks=False)
+
+
+def exchange(a, b):
+    """False only for a missing API or unsupported filesystem. Never mask I/O failures."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        swap, cwd = getattr(libc, "renameatx_np", None), -2
+    elif sys.platform.startswith("linux"):
+        swap, cwd = getattr(libc, "renameat2", None), -100
+    else:
+        return False
+    if not swap:
+        return False
+    # Darwin RENAME_SWAP and Linux RENAME_EXCHANGE both have value 2.
+    if swap(cwd, os.fsencode(a), cwd, os.fsencode(b), 2) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+        return False
+    raise OSError(code, os.strerror(code), str(a))
+
+
+def swap_directory(dest, new):
+    if exchange(dest, new):
+        return
+    idle = runpy.run_path(str(here / "mods/claudex/bin/claudex-update"))["require_idle"]
+    idle(data, no_sessions=True)
+    displaced = new.with_name(new.name + ".displaced")
+    os.rename(dest, displaced)
+    try:
+        os.rename(new, dest)
+    except BaseException:
+        os.rename(displaced, dest)
+        raise
+    os.rename(displaced, new)
 
 
 def git(*args):
@@ -438,54 +583,142 @@ def save():
             "mode": "link" if link else "copy", "installed_at": int(time.time()),
             "options": {"bin": tools == "yes"}, "files": list(state.values()), "json": json_state,
             "created": created}
+    info["destinations"] = {"bin": str(bindir), "skills": str(skills)}
+    if action == "rollback":
+        info = {**old, **record["release"], "files": list(state.values())}
+        info.pop("rollback", None)
+    elif can_rollback:
+        if changes:
+            info["rollback"] = transaction.name
+        elif previous:
+            info["rollback"] = previous
     write_atomic(manifest, json.dumps(info, indent=2) + "\n")
-    print(f"  {manifest} (v{version or '?'} {info['commit']})")
 
 
-def move_to_backup(label, dest):
-    target = backups / label
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(dest), str(target))
-    return target
-
-
-try:
+def prepare():
+    global transaction, backups
     for label, dest, src, want, step in plan:
         if step == "keep":
             continue
+        if transaction is None:
+            transaction = Path(tempfile.mkdtemp(dir=data, prefix=".publish-"))
         dest.parent.mkdir(parents=True, exist_ok=True)
-        box = Path(tempfile.mkdtemp(dir=dest.parent, prefix=f".{dest.name}.claudex-"))
-        staged.append(box)
-        new = box / dest.name
-        if link:
-            os.symlink(src, new)
-        elif src.is_dir():
-            shutil.copytree(src, new, symlinks=True, ignore=lambda d, names: [n for n in names if ignored(n)])
-        else:
-            shutil.copy2(src, new, follow_symlinks=False)
-    for (label, dest, src, want, step), box in zip([s for s in plan if s[4] != "keep"], staged):
-        note = ""
-        if step == "backup":
-            note = f" (previous one moved to {move_to_backup(label, dest)})"
-        new = box / dest.name
-        if step == "install" and label.startswith(("bin/director-", "skills/director/")):
-            # Do not replace a foreign alias that appeared since preflight.
-            if new.is_symlink():
-                dest.symlink_to(os.readlink(new))
+        before = observed[dest]
+        directory = any(fp and fp["kind"] == "dir" for fp in (before, want))
+        # Never stage a discoverable mod, even for an initial link install.
+        parent = transaction if directory or label == "mods/claudex" else dest.parent
+        if parent.stat().st_dev != dest.parent.stat().st_dev:
+            raise RuntimeError(f"Cannot stage {dest} outside mods on the same filesystem")
+        saved = transaction / str(len(changes))
+        # A successful directory exchange leaves the previous payload at its final
+        # rollback path, even if the process stops immediately after the syscall.
+        new = saved if directory else Path(tempfile.mkdtemp(dir=parent, prefix=".stage-")) / "payload"
+        staged[dest] = (new, saved, directory)
+        if want:
+            if link:
+                os.symlink(src, new)
             else:
-                os.link(new, dest)
-        elif os.path.lexists(dest) and (new.is_dir() and not new.is_symlink() or dest.is_dir() and not dest.is_symlink()):
-            os.rename(dest, box / "old")  # a folder cannot be renamed over: swap it out, then drop it
-            os.rename(new, dest)
-            remove(box / "old")
-        else:
-            os.replace(new, dest)
-        state[str(dest)] = {"path": str(dest), "label": label, "fp": want}
-        print(f"  {dest}{note}")
+                copy_payload(src, new, clean=action == "install")
+            verify(new, want)
+        if before and not directory:
+            copy_payload(dest, saved)
+            verify(saved, before)
+        if step == "backup":
+            if backups is None:
+                (data / "backup").mkdir(exist_ok=True)
+                backups = Path(tempfile.mkdtemp(dir=data / "backup", prefix=time.strftime("%Y%m%d-%H%M%S-")))
+            target = backups / label
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copy_payload(dest, target)
+            verify(target, before)
+            print(f"  {dest} backed up to {target}")
+        changes.append(dict(label=label, path=str(dest), parent=str(dest.parent.resolve()),
+                            before=before, after=want, entry=owned.get(str(dest))))
+    if transaction:
+        release = {k: v for k, v in (old or {}).items() if k in (
+            "version", "commit", "commit_date", "source", "dirty", "mode", "installed_at", "options", "destinations")}
+        write_atomic(transaction / "previous.json", json.dumps(dict(release=release, changes=changes)))
+
+
+published = []
+
+
+def publish():
     for label, dest, src, want, step in plan:
-        if step == "keep":
-            state[str(dest)] = {"path": str(dest), "label": label, "fp": want}
-            print(f"  {dest} (up to date)")
+        before = observed[dest]
+        verify(dest, before)
+        if step != "keep":
+            new, saved, directory = staged[dest]
+            if not want and directory:
+                os.rename(dest, saved)
+            elif not want:
+                remove(dest)
+            elif not before:
+                if new.is_symlink():
+                    dest.symlink_to(os.readlink(new))
+                elif directory:
+                    os.rename(new, dest)
+                else:
+                    os.link(new, dest)
+            elif directory:
+                swap_directory(dest, new)
+            else:
+                os.replace(new, dest)
+            published.append(dest)
+            if directory and before:
+                verify(saved, before)
+            verify(dest, want)
+        if action == "rollback":
+            entry = restore_entries[dest]
+        else:
+            entry = {"path": str(dest), "label": label, "fp": want} if want else None
+        if entry:
+            state[str(dest)] = entry
+        else:
+            state.pop(str(dest), None)
+        print(f"  {dest}" + (" (up to date)" if step == "keep" else ""))
+
+
+def recover():
+    for dest in reversed(published):
+        new, saved, directory = staged[dest]
+        change = changes[int(saved.name)]
+        try:
+            verify(dest, change["after"])
+            if not change["before"]:
+                remove(dest)
+            elif directory and change["after"] is None:
+                os.rename(saved, dest)
+            elif directory:
+                swap_directory(dest, saved)
+            else:
+                copy_payload(saved, new)
+                os.replace(new, dest)
+            verify(dest, change["before"])
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"Could not restore {dest}: {exc}", file=sys.stderr)
+
+
+def retire_previous(folder):
+    """Only retire the previous known generation. Leave edits and interrupted attempts alone."""
+    try:
+        if folder.is_symlink():
+            return
+        items = json.loads((folder / "previous.json").read_bytes())["changes"]
+        for i, change in enumerate(items):
+            verify(folder / str(i), change["before"])
+        for i, change in enumerate(items):
+            if change["before"]:
+                remove(folder / str(i))
+        (folder / "previous.json").unlink()
+        folder.rmdir()
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        pass
+
+
+try:
+    prepare()
+    publish()
     for dest in sorted(account_links):
         target = skills / dest.name
         try:
@@ -500,6 +733,8 @@ try:
             state[str(dest)] = entry
             print(f"  {dest} -> {target}")
     for path, unchanged in prune:
+        if unchanged and action == "install":
+            continue
         if unchanged:
             remove(path)
             print(f"  removed {path}")
@@ -527,17 +762,31 @@ try:
     json_state.update(json_rec)
     for line in notes:
         print(line)
-except (OSError, RuntimeError, shutil.Error) as e:
-    print(f"Install stopped: {e}", file=sys.stderr)
+    for change in changes:
+        verify(Path(change["path"]), change["after"])
     save()
-    sys.exit(1)
+except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+    if action == "uninstall":
+        save()
+    else:
+        recover()
+    if transaction:
+        print(f"Staging retained at {transaction}", file=sys.stderr)
+    fail(f"Install stopped: {e}")
 finally:
-    for box in staged:
-        shutil.rmtree(box, ignore_errors=True)
-save()
+    # Only disposable file staging. A directory here could be the sole old copy.
+    for new, _, directory in staged.values():
+        if not directory:
+            shutil.rmtree(new.parent, ignore_errors=True)
+if transaction and not can_rollback:
+    shutil.rmtree(transaction, ignore_errors=True)
+if previous and (transaction or action == "uninstall"):
+    retire_previous(data / previous)
+print(f"  {manifest}")
 PY
 
 # Git shares hooks across worktrees. The README check applies to the whole clone, auto-update per checkout.
+[ "$action" != rollback ] || exit 0
 update_hooks=(hooks/auto-update '# Claudex auto-update hook' post-merge post-checkout post-rewrite)
 docs_hook=(hooks/commit-msg-docs '# Claudex README hook' commit-msg)
 hooks_ctx() { # sets gitdir, common, dir, state; fails outside a Git checkout

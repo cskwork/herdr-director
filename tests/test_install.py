@@ -58,7 +58,8 @@ def clone(tmp_path):
     shutil.copy2(ROOT / "VERSION", seed)
     git("add", ".", cwd=seed)
     git("commit", "-qm", "base", cwd=seed)
-    git("clone", "-q", seed, repo, cwd=tmp_path)
+    # Do not hardlink loose objects while Git's background maintenance packs the seed.
+    git("clone", "--no-local", "-q", seed, repo, cwd=tmp_path)
     git("checkout", "-qb", "next")
     (repo / "mods/claudex/main.js").write_text("// updated")
     (repo / "mods/claudex/lead/LEAD.md").write_text("new lead")
@@ -897,3 +898,152 @@ def test_account_link_ownership_and_discovery(clone, flags):
     assert foreign.readlink() == c.skills / "director"
     c.install("--uninstall")
     assert foreign.is_symlink() and old.is_symlink() and not new.is_symlink()
+
+
+def patch_installer(c, match, replacement):
+    path = c.repo / "install.sh"
+    text = path.read_text()
+    assert text.count(match) == 1
+    path.write_text(text.replace(match, replacement))
+
+
+def test_live_exchange_rerun_and_rollback(clone):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    c = clone
+    c.install()
+    old = manifest(c)
+    mod = c.app / "mods/claudex"
+    paths = [mod / "main.js", mod / "mod.json", mod / "bin/director-dev",
+             c.data / "lead/LEAD.md", c.skills / "director/LEAD.md"]
+    initial = [p.read_bytes() for p in paths]
+    c.git("checkout", "-q", "next")
+    stop = Event()
+
+    def reader():
+        count = 0
+        while not stop.is_set():
+            for path in paths:
+                with path.open("rb") as f:
+                    assert f.read(1)
+            assert all(p == mod for p in mod.parent.iterdir())
+            count += 1
+        return count
+
+    with ThreadPoolExecutor(1) as pool:
+        reads = pool.submit(reader)
+        try:
+            c.install()
+            assert paths[0].read_text() == "// updated"
+            assert (c.tools / "claudex-new").exists()
+            retained = manifest(c)["rollback"]
+            c.install()
+            assert manifest(c)["rollback"] == retained
+            (c.data / "config.json").write_text('{"keep":"new"}')
+            c.install("--rollback")
+        finally:
+            stop.set()
+        assert reads.result() > 0
+    assert [p.read_bytes() for p in paths] == initial
+    assert manifest(c)["commit"] == old["commit"]
+    assert not (c.tools / "claudex-new").exists()
+    assert (c.data / "config.json").read_text() == '{"keep":"new"}'
+    assert c.install("--rollback", check=False).returncode
+    c.install()
+    assert paths[0].read_text() == "// updated"
+
+
+@pytest.mark.parametrize("when", ["before", "after", "manifest"])
+def test_failed_exchange_keeps_previous_install(clone, when):
+    c = clone
+    c.install()
+    mod = c.app / "mods/claudex"
+    original = (mod / "main.js").read_bytes()
+    old = manifest(c)
+    c.git("checkout", "-q", "next")
+    marker = {"before": "    publish()", "after": "    for dest in sorted(account_links):",
+              "manifest": "    write_atomic(manifest, json.dumps(info, indent=2) + \"\\n\")"}[when]
+    patch_installer(c, marker, '    raise OSError("injected")\n' + marker)
+    result = c.install(check=False)
+    assert result.returncode and "injected" in result.stderr
+    assert (mod / "main.js").read_bytes() == original
+    assert manifest(c) == old and not (c.tools / "claudex-new").exists()
+    assert (c.data / "lead/LEAD.md").read_bytes() == (mod / "lead/LEAD.md").read_bytes()
+
+
+def test_unsupported_exchange_defers_even_if_idle_and_restores_failed_rename(clone):
+    c = clone
+    c.install()
+    c.git("checkout", "-q", "next")
+    main = c.app / "mods/claudex/main.js"
+    old = main.read_bytes()
+    patch_installer(c, "def exchange(a, b):", "def exchange(a, b):\n    return False")
+    script(c.home / "hc", """if [ "$1" = ls ]; then echo '{"terminals":[{"address":"t1"}]}'
+else echo '{"address":"t1","state":"live","labels":{"claudex.role":"dev"},"status":{"state":"idle"}}'; fi""")
+    result = c.install(check=False)
+    assert result.returncode and "retry when idle" in result.stderr
+    assert main.read_bytes() == old
+    assert any(p.read_text() == "// updated" for p in c.data.glob(".publish-*/*/main.js"))
+    script(c.home / "hc", """echo '{"terminals":[]}'""")
+    match = "        os.rename(new, dest)\n    except BaseException:"
+    patch_installer(c, match, '        raise OSError("second rename")\n    except BaseException:')
+    assert "second rename" in c.install(check=False).stderr
+    assert main.read_bytes() == old
+    patch_installer(c, '        raise OSError("second rename")\n    except BaseException:', match)
+    c.install()
+    assert main.read_text() == "// updated"
+
+
+def test_first_installs_serialize_through_preflight(clone):
+    from concurrent.futures import ThreadPoolExecutor
+
+    c = clone
+    shutil.rmtree(c.app)
+    script(c.home / "herdr-app", """
+        mkdir "$HOME/active" || exit 99
+        sleep 0.3
+        rmdir "$HOME/active"
+    """)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: c.install(check=False), range(2)))
+    assert all(r.returncode == 0 for r in results), results
+    assert manifest(c)["mode"] == "copy"
+    assert "rollback" not in manifest(c)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_apply_inherits_lock_and_preserves_legacy_destinations(clone, linked):
+    c = clone
+    script(c.home / "hc", """echo '{"terminals":[]}'""")
+    c.install("--hooks", *(["--link"] if linked else []))
+    info = manifest(c)
+    del info["destinations"]
+    (c.data / "install.json").write_text(json.dumps(info))
+    (c.seed / "mods/claudex/main.js").write_text("// release")
+    c.git("commit", "-qam", "release", cwd=c.seed)
+    result = c.run(c.tools / "director-update", "apply", HERDR_APP_HOME=str(c.app))
+    assert json.loads(result.stdout)["to"] == info["version"]
+    assert manifest(c)["destinations"] == {"bin": str(c.tools), "skills": str(c.skills)}
+    assert (c.app / "mods/claudex/main.js").read_text() == "// release"
+    assert (c.tools / "director-dev").is_file() and (c.skills / "director/LEAD.md").is_file()
+    assert not (c.home / ".local/bin").exists()
+
+
+def test_rollback_verifies_both_copies_before_publishing(clone):
+    c = clone
+    c.install()
+    c.git("checkout", "-q", "next")
+    c.install()
+    mod = c.app / "mods/claudex/main.js"
+    current = manifest(c)
+    saved = c.data / current["rollback"]
+    skill = c.skills / "claudex/SKILL.md"
+    skill.write_text("my edits")
+    assert c.install("--rollback", check=False).returncode
+    assert skill.read_text() == "my edits" and mod.read_text() == "// updated"
+    skill.write_text("new skill")
+    next(saved.glob("*/main.js")).write_text("// corrupt")
+    result = c.install("--rollback", check=False)
+    assert result.returncode and "verification" in result.stderr
+    assert mod.read_text() == "// updated" and manifest(c) == current

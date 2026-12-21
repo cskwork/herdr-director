@@ -447,10 +447,10 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
 
 ### Upgrading from Claudex
 
-Update as usual. There is nothing to migrate. Use `director-dev`, `director-ticket` and the other
-`director-*` commands. `claudex-*` still works, including in old briefs. The `director` and `claudex`
-skills read the same playbook. All project files, worktrees, accounts and settings stay where they are.
-Messages still start with `Claudex:` so running leads can read them.
+For a linked checkout, wait for an idle moment before the first update. There is nothing to migrate.
+Use `director-dev`, `director-ticket` and the other `director-*` commands. `claudex-*` still works,
+including in old briefs. The `director` and `claudex` skills read the same playbook. All project files,
+worktrees, accounts and settings stay where they are. Messages still start with `Claudex:` so running leads can read them.
 
 Every `CLAUDEX_*` environment variable also accepts `DIRECTOR_*`. Set one spelling per option.
 If both differ, the old value wins with a warning, even when it is empty.
@@ -460,7 +460,22 @@ If both differ, the old value wins with a warning, even when it is empty.
 Director checks for new releases after startup and about once an hour. When **Update to v…** appears in the bar,
 hover over it to see what's new, then click it. Commit or stash any tracked changes in your Director clone first.
 The button pulls the latest version and reruns the installer with your saved options.
-To pick up the new startup prompt, click **Restart lead** in the bar when the lead is idle.
+It waits for other installations in the same Herdr home. If a message is pending in any open
+Director space, let it finish and click Update again. Updating leaves agents running.
+To pick up the new startup prompt, you can click **Restart lead** when the lead is idle.
+
+**Copy installs** can update while agents work. Director verifies the new files, then swaps the
+mod and playbook directories into place separately. If the filesystem cannot swap directories,
+Director keeps the update staged while any Director session is running or its status is unclear.
+Retry after sessions have ended. To put the previous copy back, run `./install.sh --rollback`
+from the clone with the same `HERDR_APP_HOME`. It checks for later edits and leaves your
+settings, messages, projects and Git checkout alone.
+
+**Linked installs** run directly from the checkout. The button and `director-update apply`
+defer the pull if a lead or dev is busy, a notification is pending or Director cannot verify
+session status. Retry when idle. Let sends finish and avoid starting work during the pull.
+For the first upgrade from an older updater, or before pulling by hand, wait for all projects
+to be idle yourself. Git's automatic reinstall hook runs after the checkout has changed.
 
 **Lead outdated** means the running lead has an older or unknown playbook. **Lead hasn't read
 the playbook** means Director has no acknowledgement of the current playbook after the first
@@ -473,7 +488,7 @@ Versions older than 0.1.3 have no Update button. Update them once by hand from y
 repeating any `--link` or `--no-bin` option you installed with:
 
 ```bash
-git pull && ./install.sh
+git pull --ff-only && ./install.sh
 ```
 
 <details>
@@ -492,7 +507,7 @@ If a foreign command is inside the mod itself, installation stops to keep that d
 Director keeps its data in `~/.config/herdr-app/data/claudex/` (Herdr's default). The installer records
 its files in `install.json` there and backs up files you edited under `backup/` before replacing them.
 If it reports a conflict with files it didn't install, inspect the paths first. Then run
-`./install.sh --backup` to move those files into the backup folder and continue.
+`./install.sh --backup` to back up those files and continue.
 
 To reinstall automatically whenever a Git pull changes Director, run `./install.sh --hooks` in your clone.
 If the installer or hooks themselves change, the hook shows the diff and you reinstall by hand.

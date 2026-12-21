@@ -276,10 +276,10 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   are refused. One engine is enough for both roles in Settings. If neither Claude Code nor Codex is found,
   the installer warns and still completes.
 - **Ownership** is the manifest: a path is replaced only if the manifest lists it unchanged (or it already holds
-  exactly what would be installed). A listed path changed since is moved to `data/claudex/backup/<stamp>/` first.
-  An unlisted path is refused (exit 1, nothing changed) unless `--backup` moves it there. An `install.json` without
+  exactly what would be installed). A listed path changed since is copied to `data/claudex/backup/<stamp>/` first.
+  An unlisted path is refused (exit 1, nothing changed) unless `--backup` copies it there. An `install.json` without
   `files` (installers before the manifest) makes the standard destinations Director's: links are replaced, copies
-  backed up. Replacements are staged beside the destination and renamed in; JSON files are written through a
+  backed up. Replacements are staged on the destination filesystem. JSON files are written through a
   temp file + rename (a symlinked file keeps its link, its target is replaced, its mode kept), and only if
   their content changes.
 - **JSON entries**: in `programs.claudex` only Director's keys are set, and only those still holding what Director
@@ -301,6 +301,8 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   "version": "0.1.0", "commit": "be52365", "commit_date": "2026-12-17T13:45:00+01:00", "dirty": false,
   "mode": "copy", "installed_at": 1797497030,      // read by the mod (bar: version, commit, date, mode)
   "options": { "bin": true },
+  "destinations": { "bin": "/abs/bin", "skills": "/abs/skills" },
+  "rollback": ".publish-…",                      // optional, under data/claudex
   "created": { "programs.json": true, "keys.json": false },
   "files": [{ "path": "/abs/dest", "label": "bin/claudex-dev",
               "fp": { "kind": "file", "digest": "<sha256>+x" } }],  // or {kind: link, target} / {kind: dir, files}
@@ -311,6 +313,26 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 For a copy, the installed version is the manifest's `version`. For a link, read `VERSION` in the
 source checkout and fall back to the manifest if no valid `X.Y.Z` can be read. The manifest
 remains a snapshot of the last install.
+
+**Publication during use.** Installer, automatic reinstall and updater take an exclusive advisory
+lock on `data/claudex/install.lock` before reading installation state. Keep it through the pull,
+publication and hook writes. Nested installs inherit the locked descriptor. The separate data
+directory lock still serializes account registrations with manifest writes. Save absolute
+`destinations.bin` and `destinations.skills`. Recover older paths from consistent manifest entries.
+
+Verify staged fingerprints before publication. Keep the mod outside `mods/` while staging.
+Swap existing mod and mirrored lead directories atomically on macOS and Linux where supported.
+Other files and links use atomic replacement. Each pathname stays available independently.
+If exchange is unavailable, two renames are allowed only after confirming no live Director
+session. Otherwise retain staging and defer. Verify published paths before committing the
+manifest. `./install.sh --rollback` restores the previous copy payload and version metadata
+after checking for intervening edits. Preserve settings, queues, account registrations, hook
+choices and JSON customizations. Identical reruns preserve the previous payload.
+The rollback directory contains `previous.json` with release metadata and ordered changes.
+Each numbered item holds the displaced payload for that zero-based index. On failure,
+restore already published paths only if they still match the attempted update. Keep the
+staging directory for inspection. Retire the last verified rollback after a successful
+replacement or rollback. The checkout and Git hook baseline remain at the pulled revision.
 
 **README check**. Only `--link` installs `hooks/commit-msg-docs` as `commit-msg` for the clone and all its
 worktrees. It skips installation when `core.hooksPath` is set. An existing hook moves to
@@ -346,6 +368,11 @@ need one reinstall to record the path. Commands print one JSON object on success
   fetch of origin main and tags adds missing sections from `origin/main:CHANGELOG.md` if possible.
   Without a known latest tag, `latest` defaults to `current`. Only the current release has `installed: true`.
   Each later version has `new: true`.
+- The Update button defers for pending UI sends across spaces. In link mode `apply` checks
+  local `hc` terminals, lead markers and dev roles, queued notifications and active event claims
+  before pulling. A busy or uncertain result exits 1 with a retry message. No automatic retry.
+  This is a point-in-time check. An older updater, a manual pull and Git post-hooks cannot
+  protect the linked checkout before Git writes it. Keep those operations for idle periods.
 - `apply` requires a branch with no tracked edits. It runs `git pull --ff-only` with Director auto-update
   suppressed for that pull, then `./install.sh` with `--link` for link mode and `--no-bin` when `options.bin`
   is false, preserving the hook choice. The Update click authorizes installer and hook changes.

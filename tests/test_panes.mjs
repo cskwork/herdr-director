@@ -1641,6 +1641,23 @@ test("only an available release shows Update, with new notes shared across hourl
   assert.ok(!h.updates.includes("apply"));
 });
 
+test("Update defers while a composer message is queued or a send is in flight", async () => {
+  const h = await updateHost();
+  await h.poll(4000);
+  h.view.live.message = { pending: true };
+  for (const kind of ["queued", "sending"]) {
+    if (kind === "sending") {
+      h.view.live.message = null;
+      h.view.deliveringEvents = true;
+    }
+    h.render();
+    h.click("claudex-update");
+    await h.drain();
+    assert.ok(!h.updates.includes("apply"));
+    assert.ok(h.render().some(label => label.includes("Update deferred")));
+  }
+});
+
 test("bar click applies once, updates the notice and offers a separate idle restart", async () => {
   const h = await updateHost();
   await h.poll(4000);
