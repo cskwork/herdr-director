@@ -2514,13 +2514,18 @@ test("a backlog pause tells the lead to wait for todo and keeps the queued title
   }
 });
 
-async function deliverEvent(kind, changes = {}) {
+async function deliverEvent(kind, changes = {}, current = {}) {
   const h = host(), { view, term } = await h.main();
   const event = { id: "T-7", title: "Queued", assignee: "dev", revision: 3, kind, ...changes };
   h.files["/app/data/claudex/ticket-queue.json"] = JSON.stringify({ events: [event] });
   const commands = [];
+  const pickup = ["new", "now", "reopen", "implement"].includes(kind);
   h.exec = (_, args) => {
     commands.push([...args].slice(1));
+    if (args[1] === "show") return { code: 0, stdout: JSON.stringify({
+      id: event.id, title: "From checkout", assignee: event.assignee, status: "todo", kind: "change",
+      notify_lead: kind, notify_rev: event.revision, ...current,
+    }) };
     return { code: 0, stdout: JSON.stringify(event) };
   };
   view.deliverTickets(h.cx);
@@ -2528,15 +2533,28 @@ async function deliverEvent(kind, changes = {}) {
   view.deliverTickets(h.cx);
   await h.drain();
   if (!h.keys.length) {
-    assert.equal(commands.length, 1, "do not ack a skipped event");
+    assert.deepEqual(commands.map(args => args[0]), pickup ? ["next", "show"] : ["next"], "do not ack a skipped event");
     return null;
   }
   assert.equal(h.keys.length, 1);
   assert.deepEqual([...h.keys[0]].slice(0, 2), ["send", term.address]);
-  assert.deepEqual(commands.map(args => args[0]), ["next", "ack"]);
-  assert.deepEqual(commands[1].slice(0, 6), ["ack", event.id, "--kind", kind, "--revision", "3"]);
+  assert.deepEqual(commands.map(args => args[0]), pickup ? ["next", "show", "ack"] : ["next", "ack"]);
+  assert.deepEqual(commands.at(-1).slice(0, 6), ["ack", event.id, "--kind", kind, "--revision", "3"]);
   return h.keys[0][2];
 }
+
+test("pickup checks the current owner and revision after next and quotes only the private request", async () => {
+  for (const kind of ["new", "now", "reopen", "implement"]) {
+    const message = await deliverEvent(kind, { assignee: "lead" });
+    assert.match(message, /"Queued" \(assignee lead\).*claudex-ticket show T-7 before dispatch/);
+    assert.doesNotMatch(message, /From checkout|Reuse its idle dev/);
+    for (const current of [{ assignee: "lead" }, { assignee: "user" }, { notify_rev: 4 }, { notify_lead: null },
+      { status: "done" }, { status: "canceled" }, { status: "backlog" }, { paused_at: "today" }]) {
+      assert.equal(await deliverEvent(kind, {}, current), null);
+    }
+  }
+  assert.equal(await deliverEvent("implement", {}, { kind: "investigation" }), null);
+});
 
 test("cancel, blocked and comment deliver the user's reason and the next step for the lead", async () => {
   const comment = "Wait for\r\nreview";

@@ -466,6 +466,7 @@ function ticketMessage(event, status) {
   const clipped = chars.length > 300;
   const text = clipped ? chars.slice(0, 299).join("") + "…" : chars.join("");
   const comment = text ? ` Comment: ${JSON.stringify(text)}.` : "";
+  const pickup = `"${title}" (assignee ${assignee}). Check the assignment in claudex-ticket show ${id} before dispatch.`;
   // Tell the lead only what really happened to the dev.
   const dev = {
     __proto__: null,
@@ -477,7 +478,7 @@ function ticketMessage(event, status) {
   }[outcome] || "Its dev was not interrupted";
   return {
     __proto__: null,
-    now: `Claudex: the user forced ${id} now: "${title}". Do it before anything else (claudex-ticket show ${id}).${comment}`,
+    now: `Claudex: the user forced ${id} now: ${pickup} Do it before anything else.${comment}`,
     cancel: `Claudex: the user canceled ${id}: "${title}". ${dev}.${comment} Stop its dev, keep the worktree and branch, and ask the user whether to keep or drop the work.`
       + (clipped ? ` Read claudex-ticket show ${id}.` : ""),
     pause: status === "backlog"
@@ -486,10 +487,11 @@ function ticketMessage(event, status) {
     blocked: `Claudex: the user marked ${id} blocked: "${title}". ${dev}.${comment} Stop dispatching it and leave its dev idle; read claudex-ticket show ${id}.`,
     close: `Claudex: the user closed ${id}: "${title}". Stop working on it: stop its dev, remove its worktree once its work is merged; ask the user before dropping unmerged work.`,
     resume: `Claudex: the user resumed ${id}: "${title}". Continue it (claudex-ticket show ${id}); its dev keeps its context.${comment}`,
-    implement: `Claudex: the user approved implementation of ${id}: "${title}". Read claudex-ticket show ${id} and the investigation report. Write a new brief. Reuse its idle dev only with ask --if-clean at the original base, otherwise restart from the report in a fresh worktree.`,
-    reopen: `Claudex: the user reopened ${id}: "${title}". Pick it up again (claudex-ticket show ${id}).${comment}`,
+    implement: `Claudex: the user approved implementation of ${id}: ${pickup} Read the investigation report.`
+      + (assignee === "lead" ? "" : " Write a new brief. Reuse its idle dev only with ask --if-clean at the original base, otherwise restart from the report in a fresh worktree.") + comment,
+    reopen: `Claudex: the user reopened ${id}: ${pickup} Pick it up again.${comment}`,
     comment: `Claudex: the user commented on ${id}: "${title}".${comment} Read claudex-ticket show ${id}, then act on it or answer with claudex-ticket comment ${id} --by lead.`,
-    new: `Claudex: the user added ${id}: "${title}" (assignee ${assignee}). Pick it up (claudex-ticket show ${id}).${comment}`,
+    new: `Claudex: the user added ${id}: ${pickup} Pick it up.${comment}`,
   }[kind];
 }
 
@@ -2192,12 +2194,16 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         const validId = mandate ? /^M-[1-9]\d*$/ : kind === "answer" || kind === "drop" ? /^D-\d+$/ : /^T-\d+$/;
         if (typeof kind !== "string" || !validId.test(id)
           || !["lead", "dev", "user"].includes(assignee) || !Number.isSafeInteger(revision)) return;
-        // Older "next" responses omit status. Read only the matching ticket and keep the private queue's title.
+        // A user edit can supersede a pickup while "next" is in flight. Never quote checkout text.
+        const pickup = ["new", "now", "reopen", "implement"].includes(kind);
         let status = next.status;
-        if (kind === "pause" && !status) {
+        if (pickup || (kind === "pause" && !status)) {
           const result = await cli(["show", id, "--json"]);
           const ticket = result?.code === 0 && JSON.parse(result.stdout);
-          if (!ticket || ticket.notify_rev !== revision || ticket.notify_lead !== kind) {
+          if (!ticket || ticket.id !== id || ticket.notify_rev !== revision || ticket.notify_lead !== kind
+            || (pickup && (ticket.assignee !== assignee || assignee === "user" || ticket.paused_at
+              || !["todo", "doing", "review"].includes(ticket.status)
+              || (kind === "implement" && (ticket.kind !== "change" || ticket.status !== "todo"))))) {
             this.ticketNothing = { key, ok: false, at: Date.now() };
             return;
           }

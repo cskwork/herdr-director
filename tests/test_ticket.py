@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import runpy
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -961,10 +962,11 @@ def test_backlog_add_is_silent_until_promoted(tmp_path):
     assert pending(tmp_path, queue) is None
 
 
-def test_parking_replaces_now_and_promotion_replaces_pause(tmp_path):
+def test_parking_after_pickup_and_promotion_replaces_pause(tmp_path):
     queue = tmp_path / "q.json"
     ticket(tmp_path, "add", "Job", "--status", "doing", "--dev", "worker")
     view(tmp_path, queue, "set", "T-1", "--priority", "now")
+    assert ack(tmp_path, queue, pending(tmp_path, queue))["acked"]
     parked = view(tmp_path, queue, "set", "T-1", "--status", "backlog")
     assert parked["notify"] == {"kind": "pause", "revision": 2} and parked["queued"]
     stop = pending(tmp_path, queue)
@@ -1052,7 +1054,88 @@ def test_project_files_never_message_the_lead(tmp_path):
     assert ticket(project, "ack", "T-1", "--kind", "now", "--revision", "1", "--queue", str(queue)) \
         == '{"acked": false}\n'
     assert json.loads(path.read_text()) == data
+    edit = view(project, queue, "set", "T-1", "--assignee", "dev")
+    assert not edit["queued"] and pending(project, queue) is None
     assert pending(other, queue)["kind"] == "now"
+
+
+@pytest.mark.parametrize("kind", ["new", "now", "reopen", "implement"])
+def test_user_reassigns_before_pickup(tmp_path, kind):
+    queue = tmp_path / "q.json"
+    if kind == "implement":
+        investigation(tmp_path)
+        token = json.loads(ticket(tmp_path, "report", "T-1"))["token"]
+        ticket(tmp_path, "implement", "T-1", "--confirm", token, "--queue", queue)
+    elif kind == "new":
+        view(tmp_path, queue, "add", "Job", "--assignee", "dev", "--comment", "First")
+    else:
+        ticket(tmp_path, "add", "Job", "--assignee", "dev", "--status", "done" if kind == "reopen" else "todo")
+        action = ("--status", "todo") if kind == "reopen" else ("--priority", "now")
+        view(tmp_path, queue, "set", "T-1", *action, "--comment", "First")
+    old = pending(tmp_path, queue)
+    assert old["kind"] == kind and old["assignee"] == "dev"
+    ticket(tmp_path, "set", "T-1", "--title", "From checkout")
+    edit = view(tmp_path, queue, "set", "T-1", "--assignee", "lead")
+    assert edit["queued"] and edit["notify"] == {"kind": kind, "revision": 2}
+    assert not ack(tmp_path, queue, old)["acked"]
+    assert pending(tmp_path, queue) == dict(old, assignee="lead", revision=2)
+    view(tmp_path, queue, "set", "T-1", "--assignee", "dev", "--title", "Updated", "--comment", "Second")
+    latest = pending(tmp_path, queue)
+    assert latest == dict(old, revision=3, title="Updated", comment="Second")
+    assert ack(tmp_path, queue, latest)["acked"]
+    assert not view(tmp_path, queue, "set", "T-1", "--assignee", "lead")["queued"]
+    assert pending(tmp_path, queue) is None
+
+
+@pytest.mark.parametrize("action", [
+    ("set", "T-1", "--assignee", "user"), ("done", "T-1"),
+    ("set", "T-1", "--status", "canceled", "--comment", "Stop"),
+    ("set", "T-1", "--status", "backlog"),
+])
+def test_withdraw_before_pickup(tmp_path, action):
+    queue = tmp_path / "q.json"
+    view(tmp_path, queue, "add", "Job", "--assignee", "dev")
+    if "backlog" in action:
+        view(tmp_path, queue, "set", "T-1", "--priority", "now")
+    old = pending(tmp_path, queue)
+    result = view(tmp_path, queue, *action)
+    assert not result["queued"] and result["notify"] is None
+    assert json.loads(queue.read_text())["events"] == []
+    assert not ack(tmp_path, queue, old)["acked"] and pending(tmp_path, queue) is None
+    saved = json.loads(ticket(tmp_path, "show", "T-1", "--json"))
+    assert saved["notify_lead"] is None and not saved.get("notified_at")
+
+
+@pytest.mark.parametrize("fail", ["tickets.json", "q.json"])
+def test_reassign_implementation_is_retryable_if_either_write_fails(tmp_path, monkeypatch, fail):
+    queue = tmp_path / "q.json"
+    investigation(tmp_path)
+    token = json.loads(ticket(tmp_path, "report", "T-1"))["token"]
+    ticket(tmp_path, "implement", "T-1", "--confirm", token, "--queue", queue)
+    before = (tmp_path / FILE).read_bytes(), queue.read_bytes()
+    cli = runpy.run_path(str(CLI))
+    write = cli["Folder"].write
+
+    def fail_write(folder, name, text):
+        if name == fail:
+            raise OSError("disk full")
+        write(folder, name, text)
+
+    monkeypatch.setattr(cli["Folder"], "write", fail_write)
+    assert cli["main"](["set", "T-1", "--root", str(tmp_path), "--by", "user",
+                        "--assignee", "lead", "--queue", str(queue)]) == 1
+    assert before == ((tmp_path / FILE).read_bytes(), queue.read_bytes())
+    assert view(tmp_path, queue, "set", "T-1", "--assignee", "lead")["notify"]["kind"] == "implement"
+
+
+@pytest.mark.parametrize("edit", [("--assignee", "lead"), ("--assignee", "user"), ("--status", "done")])
+def test_stale_private_pickup_is_neither_queued_nor_delivered(tmp_path, edit):
+    queue = tmp_path / "q.json"
+    view(tmp_path, queue, "add", "Job", "--assignee", "dev")
+    ticket(tmp_path, "set", "T-1", *edit)
+    board = json.loads(ticket(tmp_path, "board", "--queue", queue))
+    assert not board["tickets"][0]["notify_queued"]
+    assert pending(tmp_path, queue) is None and json.loads(queue.read_text())["events"] == []
 
 
 def test_ack_only_clears_the_delivered_revision(tmp_path):
@@ -1102,7 +1185,8 @@ def test_view_rules_and_learned(tmp_path):
     project.mkdir()
     view(project, queue, "add", "Job", "--assignee", "lead")
     out = view(project, queue, "set", "T-1", "--assignee", "dev", "--title", "Job 2", "--detail", "d")
-    assert out["notify"] is None and out["changed"] is True
+    assert out["notify"] == {"kind": "new", "revision": 2} and out["changed"] is True
+    assert pending(project, queue)["title"] == "Job 2"
     saved = json.loads((project / FILE).read_text())["tickets"][0]
     assert [(e["by"], e["field"]) for e in saved["history"]] == [("user", "title"), ("user", "detail"),
                                                                  ("user", "assignee")]
@@ -1127,6 +1211,7 @@ def test_board_is_bounded(tmp_path):
     for n in (1, 2, 3):
         ticket(project, "done", f"T-{n}")
     view(project, queue, "set", "T-1", "--status", "todo")
+    assert ack(project, queue, pending(project, queue))["acked"]
     view(project, queue, "set", "T-1", "--status", "done")  # pending close: always shown
     board = json.loads(ticket(project, "board", "--queue", str(queue), "--done", "1"))
     assert board["root"] == str(project) and board["omitted_done"] == 1
@@ -1265,10 +1350,11 @@ def test_view_and_delivery_in_node(tmp_path):
     assert steps["imported"] == {"sends": [], "interrupts": []}
     assert steps["blocked"]["sends"] == []
     assert steps["added"]["sends"] == ['Claudex: the user added T-2: "Fix it" (assignee dev). '
-                                       'Pick it up (claudex-ticket show T-2).']
+                                       'Check the assignment in claudex-ticket show T-2 before dispatch. Pick it up.']
     assert steps["no turn seen"]["sends"] == []  # waits for the turn of the last message (30 s at most)
-    assert steps["turn moved"]["sends"] == ['Claudex: the user forced T-1 now: "Imported". '
-                                            'Do it before anything else (claudex-ticket show T-1).']
+    assert steps["turn moved"]["sends"] == ['Claudex: the user forced T-1 now: "Imported" (assignee lead). '
+                                            'Check the assignment in claudex-ticket show T-1 before dispatch. '
+                                            'Do it before anything else.']
     assert steps["parked"]["interrupts"] == []
     assert "Its dev was not interrupted; leave the ticket and its dev alone" in steps["parked"]["sends"][0]
     assert steps["promoted"] == steps["added"]

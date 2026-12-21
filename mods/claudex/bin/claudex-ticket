@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 from math import ceil
@@ -32,6 +33,7 @@ TICKET_KINDS = ("change", "investigation")
 TRACKED = ("assignee", "status", "dev", "priority", "estimate_min", "depends_on", "kind")
 # Delivery order of the user's notifications, most urgent first.
 KINDS = ("now", "cancel", "pause", "blocked", "close", "resume", "reopen", "implement", "comment", "new")
+PICKUPS = ("new", "now", "reopen", "implement")
 DECISION_EVENTS = {"answer": "answered", "drop": "dropped"}
 DECISION_KINDS = ("user_choice", "external_wait")
 LEAD_DECISIONS = ("decided_by_lead", "reverted")
@@ -433,7 +435,8 @@ def check_guards(tickets: list[dict], ticket: dict, args: argparse.Namespace) ->
         raise Refused(f"{args.id} no longer matches the requested conditions")
 
 
-def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | None, str | None]:
+def update_ticket(ticket: dict, args: argparse.Namespace,
+                  pickup: dict | None = None) -> tuple[bool, dict | None, str | None]:
     """Record actual changes, keeping history and extra fields. Only the user's changes notify the lead.
 
     Returns (changed, notification, learned line).
@@ -489,7 +492,9 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
     changed = bool(changes) or pause_changed or args.comment is not None
     event = None
     if user:
-        if args.cmd == "implement":
+        if pickup and (target in (*CLOSED, "backlog") or ticket["assignee"] == "user"):
+            ticket["notify_lead"] = None  # Withdraw without acknowledging delivery.
+        elif args.cmd == "implement":
             event = notify(ticket, "implement")
         elif status_to == "backlog":
             event = notify(ticket, "pause")  # Leave it alone without interrupting the dev.
@@ -508,6 +513,8 @@ def update_ticket(ticket: dict, args: argparse.Namespace) -> tuple[bool, dict | 
             event = notify(ticket, "resume")
         elif pause_changed:
             event = notify(ticket, "pause" if paused == "yes" else "resume")
+        elif pickup and "assignee" in changes:
+            event = notify(ticket, pickup["kind"])
         elif args.comment and target != "backlog":
             event = notify(ticket, "comment")
     if changed or event:
@@ -653,8 +660,10 @@ def matches(event: dict, ticket: dict | None) -> bool:
         return False
     status = ticket.get("status")
     kind = event.get("kind")
-    if kind == "implement":
-        return ticket.get("kind") == "change" and status == "todo" and not ticket.get("paused_at")
+    if kind in PICKUPS:
+        return (ticket.get("assignee") in ("lead", "dev") and event.get("assignee") == ticket["assignee"]
+                and status in ("todo", "doing", "review") and not ticket.get("paused_at")
+                and (kind != "implement" or (ticket.get("kind") == "change" and status == "todo")))
     if status == "backlog":
         return kind == "pause"
     if status in REASON_KINDS:
@@ -662,29 +671,32 @@ def matches(event: dict, ticket: dict | None) -> bool:
     return kind not in REASON_KINDS.values()  # The lead may already have moved the ticket on.
 
 
-def enqueue(queue: Queue, root: str, ticket: dict, event: dict, comment: str | None,
-            outcome: str | None = None) -> None:
-    """One pending event per ticket: a newer notification replaces the older one."""
-    entry = {"root": root, "id": ticket["id"], "kind": event["kind"], "revision": event["revision"],
-             "title": ticket["title"], "assignee": ticket["assignee"], "at": now()}
-    if outcome:
-        entry["outcome"] = outcome
-    if comment:
-        entry["comment"] = comment
-    events = [e for e in queue.events() if not (e.get("root") == root and e.get("id") == ticket["id"])]
-    queue.save(events + [entry])
+def enqueue(queue: Queue, root: str, ticket: dict, event: dict | None, comment: str | None,
+            outcome: str | None = None) -> list[dict]:
+    """Replace or withdraw the pending event. Return the prior queue for rollback."""
+    previous = queue.events()
+    events = [e for e in previous if not (e.get("root") == root and e.get("id") == ticket["id"])]
+    if event:
+        entry = {"root": root, "id": ticket["id"], "kind": event["kind"], "revision": event["revision"],
+                 "title": ticket["title"], "assignee": ticket["assignee"], "at": now()}
+        if outcome:
+            entry["outcome"] = outcome
+        if comment:
+            entry["comment"] = comment
+        events.append(entry)
+    queue.save(events)
+    return previous
 
 
-def save_user_request(meta: Folder, root: str, data: dict, queue: Queue, ticket: dict, event: dict) -> None:
-    """Keep the confirmed action retryable if the private queue or ticket write fails."""
-    with queue as q:
-        previous = q.events()
-        enqueue(q, root, ticket, event, None)
-        try:
-            meta.write("tickets.json", dump(data))
-        except OSError:
-            q.save(previous)
-            raise
+def save_user_request(meta: Folder, root: str, data: dict, queue: Queue, ticket: dict,
+                      event: dict | None, comment: str | None = None) -> None:
+    """With both locks held, keep the user action retryable if either write fails."""
+    previous = enqueue(queue, root, ticket, event, comment)
+    try:
+        meta.write("tickets.json", dump(data))
+    except OSError:
+        queue.save(previous)
+        raise
 
 
 # ---------------------------------------------------------------- private away mandates
@@ -940,7 +952,8 @@ def write_decision(meta: Folder, root: str, data: dict, args: argparse.Namespace
     if args.action == "revert":
         ticket, event = revert_ticket(data, d)
         # Only the IDs are user input. Keep question text from the checkout out of terminal input.
-        save_user_request(meta, root, data, queue, dict(ticket, title=f"Revert {d['id']}"), event)
+        with queue as q:
+            save_user_request(meta, root, data, q, dict(ticket, title=f"Revert {d['id']}"), event)
     elif queue and d["status"] in DECISION_EVENTS.values():
         # Write the queue first under both locks. If ticket replacement fails, next rejects the orphan.
         with queue as q:
@@ -1141,13 +1154,14 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     if args.cmd == "implement":
         approve_implementation(meta, root, data, ticket, args.confirm)
         changed, event, _ = update_ticket(ticket, args)
-        save_user_request(meta, root, data, queue, ticket, event)
+        with queue as q:
+            save_user_request(meta, root, data, q, ticket, event)
         print(json.dumps(result(root, data, ticket, changed, event, queue)))
         return 0
     if args.cmd == "enqueue":
         if args.kind == "implement":
             raise Refused("Use implement to approve an investigation")
-        event = {"kind": args.kind, "revision": args.revision}
+        event = {"kind": args.kind, "revision": args.revision, "assignee": ticket.get("assignee")}
         if not matches(event, ticket):
             raise Refused(f"{args.id} no longer waits for this {args.kind} notification")
         with queue as q:
@@ -1157,9 +1171,13 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
         # Only an event the user queued in this Herdr, and only its own revision.
         with queue as q:
             events = q.events()
-            rest = [e for e in events if not (e.get("root") == root and e.get("id") == args.id
-                                              and e.get("kind") == args.kind and e.get("revision") == args.revision)]
-            acked = len(rest) < len(events) and matches({"kind": args.kind, "revision": args.revision}, ticket)
+            rest, acked = [], False
+            for e in events:
+                if (e.get("root") == root and e.get("id") == args.id
+                        and e.get("kind") == args.kind and e.get("revision") == args.revision):
+                    acked |= matches(e, ticket)
+                else:
+                    rest.append(e)
             if acked:
                 ticket["notify_lead"] = None
                 ticket["notified_at"] = now()
@@ -1172,17 +1190,30 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
         check_guards(data["tickets"], ticket, args)
         if args.depends_on is not None:
             args.depends_on = dependencies(data["tickets"], args.id, args.depends_on)
-    changed, event, line = update_ticket(ticket, args)
-    if args.cmd == "set":
-        if args.ci_revision is not None:
-            changed |= set_ci(ticket, args.ci_revision, args.ci_pr, local_ci_enabled(root, args.queue))
-        elif args.ci_pr is not None:
-            raise ValueError("--ci-pr requires --ci-revision")
-    if changed:
-        meta.write("tickets.json", dump(data))
-    if event and queue:
-        with queue as q:
-            enqueue(q, root, ticket, event, args.comment)
+    # Check the private request against the pre-edit ticket under both locks. In particular,
+    # a checkout carrying notify_lead=implement must never manufacture user approval.
+    replacing = (args.by == "user" and ticket.get("notify_lead") in PICKUPS
+                 and (args.status in (*CLOSED, "backlog")
+                      or (getattr(args, "assignee", None) and args.assignee != ticket.get("assignee"))))
+    with queue if queue and args.by == "user" else nullcontext() as q:
+        pickup = None
+        if q and replacing:
+            pickup = next((e for e in q.events() if e.get("root") == root and e.get("id") == args.id
+                           and matches(e, ticket)), None)
+        changed, event, line = update_ticket(ticket, args, pickup)
+        if args.cmd == "set":
+            if args.ci_revision is not None:
+                changed |= set_ci(ticket, args.ci_revision, args.ci_pr, local_ci_enabled(root, args.queue))
+            elif args.ci_pr is not None:
+                raise ValueError("--ci-pr requires --ci-revision")
+        if q and (event or pickup):
+            entry, comment = ticket, args.comment
+            if pickup and event and event["kind"] == pickup["kind"]:
+                entry = dict(ticket, title=args.title or pickup["title"])
+                comment = comment or pickup.get("comment")
+            save_user_request(meta, root, data, q, entry, event, comment)
+        elif changed:
+            meta.write("tickets.json", dump(data))
     if line:
         try:
             append_learned(meta, line)

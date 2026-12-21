@@ -872,6 +872,12 @@ a decision. Its revision starts at 1 and increases on every change.
   `{"version": 1, "events": [{root, id, kind, revision, title, assignee, at, outcome?, comment?}]}`, at most one per
   `root` + `id`. `--queue FILE` on `add`/`set`/`done`/`comment` records the event under both locks (tickets, then queue).
   The message uses the queued title, assignee and optional comment from that action.
+- Before pickup, a user edit with `--queue` supersedes a matching private `new`, `now`, `reopen` or
+  `implement` request. Reassigning between Dev and Lead keeps the request under a new revision with
+  the new assignee. Keep the private title and comment unless the user supplies replacements.
+  Assigning to You, canceling, closing or parking the ticket withdraws the pending request silently,
+  without stamping `notified_at`. After pickup the usual cancel, close and backlog notifications apply.
+  Reassignment alone never creates a request from an imported or acknowledged notification.
 - For an explicit Pause, the view queues the event only after its interrupt. It captures the dev terminal's
   address at the click (live, role `dev`, name `cx-<slug>`, same `claudex.project`), saves with
   `set ID --paused yes --by user --json` (no `--queue`), then rechecks that address. It runs
@@ -882,9 +888,11 @@ a decision. Its revision starts at 1 and increases on every change.
   The lead is told exactly that outcome; the view shows an error for `failed` and `unverified`.
 - `next --queue FILE` prints the first deliverable event of the project as
   `{id, kind, revision, title, assignee, outcome, comment?}` or `null` if none. The ticket must still
-  have that `notify_lead` and `notify_rev`. While blocked or canceled, only the matching status event and
-  comments are deliverable. Leaving either status invalidates its status event. Order is `now`, `cancel`,
-  `pause`, `blocked`, `close`, `resume`, `reopen`, `comment`, `new`, then oldest ticket. Drop undeliverable
+  have that `notify_lead` and `notify_rev`. Pickup requests also require a matching Lead or Dev assignee
+  and an unpaused ticket in `todo`, `doing` or `review`. Implement still requires a change in `todo`.
+  While blocked or canceled, only the matching status event and comments are deliverable.
+  Leaving either status invalidates its status event. Order is `now`, `cancel`,
+  `pause`, `blocked`, `close`, `resume`, `reopen`, `implement`, `comment`, `new`, then oldest ticket. Drop undeliverable
   events of this root from the queue.
 - `ack ID --kind K --revision N --queue FILE` (after delivery) clears `notify_lead` and stamps
   `notified_at` only if that exact event is queued and the ticket still holds that kind and revision; it
@@ -899,8 +907,9 @@ a decision. Its revision starts at 1 and increases on every change.
 - Delivery (main.js): the lead must be observed `idle` or `done` for 1.5 s (blocked, working or unknown
   restarts the wait), with the layout settled and the tab on screen. After a send, the next one waits for
   that message's turn: `working` seen, the terminal's `turn` counter changed, or 30 s at most. It rechecks
-  readiness just before `hc send`, and asks the CLI only when the queue file changed (a failed answer is
-  retried after 10 s).
+  readiness just before `hc send`. For pickup requests it rechecks the ticket revision, kind, status
+  and assignee after `next` and names the assignee in the message. It asks the CLI for the next event
+  only when the queue file changed (a failed answer is retried after 10 s).
 - The New ticket form defaults to **Dev** and `backlog`. The CLI's `add` defaults remain `lead` and `todo`.
   The Board and List shortcut runs the same user status change as saving `todo` in the editor.
 - A queued request the lead has not picked up yet shows **queued**. For an unpaused `doing` ticket
