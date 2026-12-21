@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.35] - 2026-12-21
+
+- Add confirmed project exit to the Claudex bar and resume on Start lead (8ef5a3b)
+
 ## [0.1.34] - 2026-12-21
 
 - Read the shared lead handoff at startup and clarify same-version playbook changes (1880798)
