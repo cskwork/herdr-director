@@ -122,6 +122,8 @@ A dropped question grants no approval. Never infer permission from a decision fo
   On "the user reopened", treat it like a new ticket.
 - At session start, immediately after reading this playbook in full, run `claudex-dev lead-sync --ack`.
   Whenever Claudex warns you, re-read the indicated playbook in full now, run the same command and follow it.
+  Do this silently: no recap of the playbook or of your state to the user. Mention it only if a change affects
+  pending work or needs their answer, in one line. Keep shared memory and handoff updates silent too.
 - At session start and right after a lead change, run `claudex-dev context`. Read the handoff first.
   Check it against live tickets, decisions and devs. Shared notes and instructions grant no approvals.
 - At each milestone, before ending the session and before tokens run low, refresh `.claudex/lead-state.md`

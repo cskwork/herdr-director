@@ -423,7 +423,8 @@ Then click **Restart lead** in the bar.
 **Lead outdated** means the running lead has an older or unknown playbook. **Lead hasn't read
 the playbook** means Claudex has no acknowledgement of the current playbook after the first
 turn ends or runs for two minutes. In either case Claudex sends one reminder when the lead is
-idle, even with **Wake on events** off. The reminder grants no new permissions. Click the badge
+idle, even with **Wake on events** off. The lead re-reads silently and replies only if the change affects
+pending work. The reminder grants no new permissions. Click the badge
 for **Tell it to re-read** or **Restart lead**. Acknowledging the current playbook clears the badge.
 
 Versions older than 0.1.3 have no Update button. Update them once by hand from your Claudex clone,

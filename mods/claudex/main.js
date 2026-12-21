@@ -2089,7 +2089,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           const version = /^\d+\.\d+\.\d+$/.test(state.current_version) ? " to v" + state.current_version : "";
           const reason = changedPlaybookCopy(state) || "updated" + version + " since you read the playbook";
           const message = "Claudex: " + reason + ". Re-read "
-            + oneLine(state.path) + " in full now and follow it from here, then run `claudex-dev lead-sync --ack`. No new authorization.";
+            + oneLine(state.path) + " in full now and follow it from here, then run `claudex-dev lead-sync --ack`. Do it silently: no summary to the user. No new authorization.";
           if (await this.sendIdleLead(idle, message, true)) {
             this.remindLead = null;
             state = await call("notified", hash, String(state.started_at));
