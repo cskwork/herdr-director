@@ -2,6 +2,12 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.29] - 2026-12-21
+
+- Add the per-project Decisions menu beside Integration (51ea13d)
+- Restore repo change approvals below Full auto and document Decisions (e6f16f9)
+- Read per-project Decisions and apply them to lead choices and actions (cceebe0)
+
 ## [0.1.28] - 2026-12-20
 
 - Clear "Updating…" as soon as a reloaded mod finds an apply it did not start (d9da0f0)
