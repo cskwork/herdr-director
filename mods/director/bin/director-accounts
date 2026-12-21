@@ -167,11 +167,24 @@ def main() -> int:
     for engine, find in (("claude", claude_accounts), ("codex", codex_accounts)):
         try:
             out[engine] = find(home, cfg)
-        except Exception:  # pylint: disable=broad-except  # a listing never stops the settings popup
+        except Exception as exc:  # pylint: disable=broad-except  # a listing never stops the settings popup
+            report_crash(exc)
             out[engine] = []
     print(json.dumps(out))
     return 0
 
 
+def report_crash(error):
+    try:
+        import runpy
+        runpy.run_path(str(Path(__file__).resolve().with_name("director-issue")))["crash"](__file__, error)
+    except BaseException:
+        pass
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        report_crash(exc)
+        raise

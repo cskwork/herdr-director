@@ -5,7 +5,7 @@ instructions) agrees on what is below. Change a contract here first, then every 
 
 ## Runtime and migration
 
-The nine commands in `mods/director/bin` run from the mod or the shell. Claude uses the
+The ten commands in `mods/director/bin` run from the mod or the shell. Claude uses the
 `director` skill. The only message prefix is `Director: `. Only explicit user actions carry
 authority. See [the runtime contract](docs/MIGRATION.md#runtime-contract) for labels, stores
 and launch identity. The installer publishes schema 3 and the project gate under
@@ -270,7 +270,7 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 - Skip and report foreign `director-*` shell commands and the occupied `director` skill, including
   with `--backup` or a pre-manifest install. A foreign Director command inside the bundled mod
   stops the install before replacement because the lead uses that directory first on PATH.
-  `--check` verifies all nine bundled tools.
+  `--check` verifies all ten bundled tools.
 - **Before any change** it checks `herdr-app`, `hc`, `git`, `python3` ≥ 3.9, runs `herdr-app check`, reads both
   JSON files (invalid JSON or a non-object stops it), and plans every path. Destinations that overlap the checkout
   are refused. One engine is enough for both roles in Settings. If neither Claude Code nor Codex is found,
@@ -581,6 +581,26 @@ every known key resolved to a boolean. `all` is true only when every key is on. 
 `director-accounts`, `director-status`, `director-statusline`, `director-open` and `director-restart-lead`
 accept `-h` and `--help` before reading settings, accounts or stdin or contacting Herdr.
 Help exits 0 and invalid options exit 2. JSON and statusline output guarantees apply to valid data requests.
+
+## Auto issue
+
+Settings saves the global opt-in in `data/director/auto-issue.json`. Only literal `enabled: true`
+allows reporting. Missing means off. Saving off invalidates pending work and clears unsent
+reports. Access checks on Settings open, every 15 minutes while running and before delivery
+update the status independently. A missing CLI, expired login, missing permissions or disabled
+issues pause delivery. Network errors are temporary. Resume without changing consent.
+
+`director-issue report --component NAME --summary TEXT --expected TEXT --actual TEXT` accepts
+a known component (see `--help`) and three generic single lines of at most 240 characters each.
+Off is a no-op. Refuse unsafe text or unreadable project context with exit 2. Crash hooks supply
+only fixed identifiers and Director frames. No diagnostic strings, argument values or project
+data enter a crash report. The mod supplies a fixed site and exception kind.
+
+A detached worker uses the existing github.com login through noninteractive `gh`. It searches
+open and closed issues by versioned fingerprint before posting to `leo-kling/herdr-director`.
+Search failures never authorize a post. The private, atomic 0600 `issue-queue.json` holds at
+most 20 pending reports plus sent fingerprints and the rolling 24-hour limit of three posts.
+A worker lock serializes submissions. A separate lock protects local changes during network I/O.
 
 ## Accounts: `director-accounts`
 

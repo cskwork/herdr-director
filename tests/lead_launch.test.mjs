@@ -51,7 +51,7 @@ function fixture(t) {
     writeFileSync(home + "/" + engine, `#!/usr/bin/python3
 import json, os, sys, subprocess
 tools = [subprocess.check_output([name], text=True).strip() for name in
-         ["director-dev", "director-ticket", "director-restart-lead"]]
+         ["director-dev", "director-ticket", "director-restart-lead", "director-issue"]]
 with open(os.environ["LOG"], "a") as log:
     print(json.dumps(dict(args=sys.argv[1:], cwd=os.getcwd(), tools=tools, env=dict(os.environ))), file=log)
 sys.exit(int("resume" in sys.argv or "--resume" in sys.argv))
@@ -65,7 +65,7 @@ if __name__ == "__main__":
 else:
     globals().update(runpy.run_path(${JSON.stringify(devTool)}))
 `);
-  for (const name of ["ticket", "statusline", "restart-lead"])
+  for (const name of ["ticket", "statusline", "restart-lead", "issue"])
     writeFileSync(bin + "/director-" + name, 'print("' + name + '")');
   writeFileSync(bin + "/director-accounts", `import json
 print(json.dumps({"codex": [{"dir": ${JSON.stringify(account)}, "label": "work"}]}))
@@ -228,7 +228,7 @@ test("worktree, quoted env, safe Codex on first launch, Start, resume and fallba
     assert.equal(env.API_KEY, "secret value");
     assert.equal(env.HERDR_APP_HOME, f.app);
     assert.ok(env.PATH.includes(f.mod + "/bin:"));
-    assert.deepEqual(tools, ["dev", "ticket", "restart-lead"]);
+    assert.deepEqual(tools, ["dev", "ticket", "restart-lead", "issue"]);
     assert.deepEqual(args, ["--no-daemon", "--config=keep=1", "-c", 'tui.alternate_screen="never"', "-m", "new", "-c",
       'model_reasoning_effort="high"', ...(index === 2 ? ["resume", "test-session"] : [`Start ${f.folder} ${f.mod}/lead/LEAD.md`])]);
   });

@@ -144,9 +144,22 @@ let programs = new Map(), refreshingAgents, nextAgentCheck = 0;
 const DEFAULT_MODELS = { claude: ["opus", "sonnet", "haiku"], codex: [] };  // agy: `agy models` (agyModels)
 const modDir = () => `${appHome()}/mods/director`;
 const toolPath = (name) => `${modDir()}/bin/${name}`;
-const leadTools = ["director-dev", "director-ticket", "director-restart-lead"];
+const leadTools = ["director-dev", "director-ticket", "director-restart-lead", "director-issue"];
 const interpreter = () => "python3"; // every bundled tool is a Python script (bin/*: #!/usr/bin/env python3)
 const tool = (name, args, timeout) => exec(interpreter(name), [toolPath(name), ...args], { timeout });
+
+const issueTool = (...args) => exec("env", [`HERDR_APP_HOME=${appHome()}`, "python3", "-I",
+  toolPath("director-issue"), ...args], { timeout: args[0] === "_check" ? 90000 : 4000 });
+const issuePrefs = async () => JSON.parse(await readTextFile(settingsDir() + "/auto-issue.json") ?? "{}");
+let nextIssueCheck = 0;
+async function modFault(site, error, engine) {
+  // Operational errors (including cancellation, timeout and refusal) aren't programming faults.
+  try {
+    if (!["TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError"].includes(error?.name)
+        || (await issuePrefs()).enabled !== true) return;
+    await issueTool("_mod", site, error.name, ...(["claude", "codex", "agy"].includes(engine) ? [engine] : []));
+  } catch {} // Reporting is always best effort, and never reports itself.
+}
 
 // Herdr keeps the environment it was started with. Started from a terminal, it carries that terminal's
 // HC_TERMINAL_ID, and hc then tags each send as a message from it (<hc from="t1">…</hc>): a shell cannot
@@ -651,6 +664,9 @@ export default class Director extends View {
       if (this.part === "main" || this.part === "settings") {
         // Closing the popup must not strand a shared refresh in progress.
         cx.spawn(() => this.refreshAgents(), { owner: null });
+        this.refreshIssues(cx, true);
+        cx.timer.every(15 * 60 * 1000, cx => this.refreshIssues(cx, true, true));
+        if (this.part === "settings") cx.timer.every(3000, cx => this.refreshIssues(cx, false));
       }
       if (this.part === "main") {
         // Open where this space's terminals are now (focused one first), not where the space was made.
@@ -1087,6 +1103,7 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
       return true;
     } catch (e) {
       if (request !== this.loadingSettings) return false;
+      modFault("settings", e);
       this.settingsError = `Lead paused. ${e.message}`;
       this.restartPending = null;
       return false;
@@ -1918,6 +1935,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         const notes = await readNotes(this.noteDir, folder, slug);
         if (revision === this.noteRevision) { this.notes = notes; this.loadNoteError = null; }
       } catch (e) {
+        modFault("inbox", e);
         if (action) this.noteError = e.message;
         else this.loadNoteError = e.message;
       } finally {
@@ -2163,7 +2181,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         const st = got[lead?.terminal];
         if (target?.marker && target === this.owned.lead && engineIn(current) === st?.engine)
           await this.saveLeadSession(target, st);
-      } catch { this.statusMissing = true; }
+      } catch (e) { modFault("status", e, roles?.lead?.engine); this.statusMissing = true; }
       finally { this.polling = false; }
       cx.notify();
     });
@@ -2417,7 +2435,8 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         const message = eventMessage(batch.events);
         if (!message) return;
         sent = await this.sendIdleLead(idle, message);
-      } catch {
+      } catch (e) {
+        modFault("events", e);
         if (this.project === root) { this.notice = warning; cx.notify(); }
       } finally {
         if (token) {
@@ -2507,7 +2526,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         for (let attempt = 0; attempt < 2; attempt++) {
           if ((await cli(["ack", id, "--kind", kind, "--revision", String(revision)]))?.code === 0) return;
         }
-      } catch {} finally { this.deliveringTickets = false; }
+      } catch (e) { modFault("tickets", e); } finally { this.deliveringTickets = false; }
     });
   }
 
@@ -2772,7 +2791,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           await cx.sleep(75);
         }
         this.notice = "The lead did not return to its shell. Quit it, then use Start lead.";
-      } catch { this.notice = "Could not restart the lead. Check its terminal."; }
+      } catch (e) { modFault("lead", e); this.notice = "Could not restart the lead. Check its terminal."; }
       finally { this.restarting = null; cx.notify(); }
     });
   }
@@ -3358,7 +3377,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         brief.files = JSON.parse(r.stdout);
         brief.transcriptEngine = session?.engine;
         brief.synced = Date.now();
-      } catch {} finally {
+      } catch (e) { modFault("brief", e); } finally {
         brief.reading = false;
         if (this.live.brief === brief && !this.closed) redraw();
       }
@@ -3487,6 +3506,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           this.board = this.createBoard(root);
           this.pollBoard(cx);
         } catch (e) {
+          modFault("board", e);
           this.boardError = String(e.message || e);
           this.retryBoardAt = Date.now() + 2000;
         } finally {
@@ -4667,6 +4687,40 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         .child(`Saved account ${current.label} needs Multiple account devs. Using the default.`)));
   }
 
+  refreshIssues(cx, check, periodic = false) {
+    cx.spawn(async cx => {
+      try {
+        const prefs = await issuePrefs();
+        if (this.part === "settings") {
+          this.issueSaved = prefs.enabled === true;
+          this.issueStatus = prefs.status;
+          cx.notify();
+        }
+        if (!check || prefs.enabled !== true || ((periodic || this.part === "main") && Date.now() < nextIssueCheck)) return;
+        nextIssueCheck = Date.now() + 15 * 60 * 1000;
+        cx.spawn(async () => { try { await issueTool("_check"); } catch {} }, { owner: null });
+      } catch {
+        this.issueStatus = "Cannot read Auto issue settings";
+        cx.notify();
+      }
+    });
+  }
+
+  autoIssue(t) {
+    const checked = this.issueDraft ?? this.issueSaved ?? false;
+    const status = checked !== this.issueSaved && this.issueSaved != null
+      ? checked ? "Enable on save" : "Clear queue on save"
+      : this.issueStatus || (checked ? "Checking GitHub…" : "Off");
+    const tip = "All projects. Posts public issues to leo-kling/herdr-director from your GitHub account. "
+      + "Includes versions, OS, engine, command, error type and Director stack frames or a filtered lead description. "
+      + "Turning off clears pending reports.";
+    return h_flex().id("s-issue-row").items_center().gap(10).flex_wrap().tooltip(tip)
+      .child(this.devCheckbox(t, "s-auto-issue", "Auto issue", checked, value => { this.issueDraft = value; }, this.issueSaved == null))
+      .child(div().text_size(13).text_color(t.secondary).child("All projects"))
+      .child(div().text_size(13).text_color(status.startsWith("Active") ? t.working :
+        /^(Paused|Temporary)/.test(status) ? t.attention : t.muted).child(status));
+  }
+
   devCheckbox(t, id, label, checked, change, disabled = false, compact = false) {
     return Checkbox.new(id).accessibility_label(label).checked(checked).disabled(disabled)
       .on_change((value, cx) => { if (!disabled) change(value, cx); cx.notify(); })
@@ -4952,6 +5006,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
             throw new Error("Max concurrent devs must be a positive whole number or empty.");
           dev.max_concurrent = value ? Number(value) : undefined;
           await this.saveRoles(D);
+          if (this.issueDraft != null && this.issueDraft !== this.issueSaved) {
+            const result = await issueTool("_set", this.issueDraft ? "on" : "off");
+            if (result.code !== 0) throw new Error("Could not save Auto issue.");
+          }
           if (restart) setShared("director.restart", { space: (props() || {}).space, folder: this.folder(), at: Date.now() });
           closeOverlay((props() || {}).overlay);
         } catch (e) { this.error = String(e?.message ?? e); cx.notify(); }
@@ -4961,6 +5019,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     return root
       .child(div().id("s-body").flex_1().min_h(0).overflow_y_scrollbar()
         .child(v_flex().p(16).gap(12)
+          .child(this.autoIssue(t))
           .child(wide ? h_flex().items_start().gap(12).child(leadPanel).child(devPanel)
             : v_flex().gap(12).child(devPanel).child(leadPanel))))
       .child(h_flex().id("s-foot").flex_none().px(16).py(10).gap(8).items_center().flex_wrap().border_t_1().border_color(t.border)

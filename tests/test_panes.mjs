@@ -112,6 +112,10 @@ function host() {
     },
     async exec(cmd, args, opts) {
       if (cmd === "env" && args[4] === "hc") return anonHc(args, async (a) => { keys.push(a); return h.hc?.(a) ?? { code: 0 }; });
+      if (cmd === "env" && args[3] === "/app/mods/director/bin/director-issue") {
+        (h.issues ??= []).push(args.slice(4));
+        return { code: 0 };
+      }
       if (cmd === "env" && args[3] === "engines") {
         h.engineCall = { args, opts };
         return { code: 0, stdout: JSON.stringify(h.engines ?? ["codex", "claude"].map(key =>
@@ -3302,6 +3306,60 @@ test("Wake on events defaults on, and saving off while hidden stops polling only
   assert.equal(JSON.parse(h.files[state]).projects["/other"].lead.watch, true);
   await tick(12);
   assert.deepEqual(calls, []);
+});
+
+test("Auto issue is a global opt-in and stays checked while access pauses and resumes", async () => {
+  const h = host(), prefs = "/app/data/director/auto-issue.json";
+  const open = async () => {
+    const popup = h.init({ ...space, part: "settings" });
+    await h.drain();
+    popup.renderSettings(ui);
+    return popup;
+  };
+  await open();
+  assert.equal(h.controls["s-auto-issue"].checked, false);
+  assert.match(h.tips["s-issue-row"], /public issues.*your GitHub account.*stack frames/);
+  h.controls["s-auto-issue"].on_change(true, h.cx);
+  assert.equal(h.issues, undefined);
+  h.clicks["s-save"]({}, h.cx);
+  await h.drain();
+  assert.equal(JSON.stringify(h.issues), '[["_set","on"]]');
+  assert.doesNotMatch(h.files[state], /issue/i);
+  const reason = "Paused · GitHub login expired. Run gh auth login";
+  h.files[prefs] = JSON.stringify({ enabled: true, status: reason });
+  const popup = await open();
+  assert.equal(h.controls["s-auto-issue"].checked, true);
+  assert.ok(h.labels.includes(reason));
+  assert.equal(h.issues.at(-1)[0], "_check");
+  h.files[prefs] = JSON.stringify({ enabled: true, status: "Active" });
+  h.now += 900001;
+  h.tick(900000);
+  await h.drain();
+  assert.equal(h.issues.length, 3);
+  popup.refreshIssues(h.cx, false);
+  await h.drain();
+  popup.renderSettings(ui);
+  assert.ok(h.labels.includes("Active"));
+  h.controls["s-auto-issue"].on_change(false, h.cx);
+  h.clicks["s-save"]({}, h.cx);
+  await h.drain();
+  assert.equal(h.issues.at(-1).join(" "), "_set off");
+});
+
+test("Caught mod faults send only a fixed site, kind and recognized engine", async () => {
+  const h = host(), { view } = await h.main();
+  view.readSettings = async () => { throw new TypeError("private diagnostic"); };
+  await view.loadSettings();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.issues, undefined);
+  h.files["/app/data/director/auto-issue.json"] = '{"enabled":true}';
+  await view.loadSettings();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(JSON.stringify(h.issues), '[["_mod","settings","TypeError"]]');
+  view.readSettings = async () => { throw new Error("cancelled"); };
+  await view.loadSettings();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.issues.length, 1);
 });
 
 test("Follow GitHub CI opts in per project and only a fixed CI hint reaches the lead", async () => {

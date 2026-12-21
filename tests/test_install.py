@@ -793,7 +793,7 @@ def test_uninstall_keeps_a_changed_menu_entry(clone):
     assert "left in place" in result.stdout
 
 
-TOOLS = ("accounts", "dev", "open", "restart-lead", "status", "statusline", "ticket", "update", "watch")
+TOOLS = ("accounts", "dev", "issue", "open", "restart-lead", "status", "statusline", "ticket", "update", "watch")
 
 
 @pytest.mark.parametrize("flags", [[], ["--link"]])
@@ -821,7 +821,7 @@ def test_director_commands_install_rerun_and_remove(clone, flags):
 
 
 def test_check_validates_bundled_commands(clone):
-    for name in ("director-dev", "director-ticket"):
+    for name in ("director-dev", "director-ticket", "director-issue"):
         path = clone.repo / "mods/director/bin" / name
         path.rename(path.with_suffix(".missing"))
         result = clone.install("--check", check=False)

@@ -20,6 +20,8 @@ def isolate_terminal(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
     monkeypatch.delenv("HC_INFO", raising=False)
     tools = tmp_path_factory.mktemp("fake-hc")
+    # Keep migration records and global Auto issue consent outside the real Herdr home.
+    monkeypatch.setenv("HERDR_APP_HOME", str(tools / "app"))
     hc = tools / "hc"
     hc.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\n'
                   'if [ "$1" = get ]; then echo "$HC_INFO"; exit 0; fi\necho noise\nexit 1\n')

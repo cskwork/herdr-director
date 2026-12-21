@@ -336,6 +336,11 @@ settings independently for each project.
 header shows the installed version and highlights the active tab in the accent color. **Changelog** lists
 releases newest first. Expand **Older releases** for versions before the installed one.
 
+**Auto issue** sits above both panels. It applies to all projects and defaults off. Hover for
+the public destination, posting identity and report contents. **Save** applies the checkbox.
+A paused status keeps its checkmark and explains the remedy. Temporary network failures retry
+automatically. Opening Settings refreshes access in the background.
+
 At 1040px wide or more, **Lead** and **Devs** sit side by side. In narrower dialogs Devs comes first.
 The lead can use Claude Code or Codex (not Antigravity). Opening Settings refreshes `agents.json` from Herdr's local
 `knownAgents()`. Both roles offer **Auto-approve** and **Ask first**. Hover for the engine's own terms.
@@ -483,13 +488,15 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
 - **Commands**: `tab.new`, `tab.select`, `tab.close`, `pane.split`, `pane.swap`, `pane.resize`, `pane.rename`,
   `pane.focus`, `pane.zoom`, `pane.close`, `terminal.show`.
 - **Programs it runs**: `python3` (its tools: `director-status` for the headers, `director-accounts` for the
-  Account lists, `director-statusline` as Claude Code's status line, `director-ticket` for the Tickets view),
+  Account lists, `director-issue` for opt-in public reports, `director-statusline` as Claude Code's
+  status line, `director-ticket` for the Tickets view),
   `git` (read-only), `sh`, `grep`, `test`, `mkdir`, `mktemp`, `bash`, `hc send` / `hc keys` / `hc interrupt` /
   `hc get`, and `claude` or `codex` in the lead pane. The lead itself runs `director-dev` (starts devs as
   herdr-core terminals without a pane, labelled `director.role=dev`, `director.task`, `director.engine`,
   `director.lead`, `director.project`), `director-ticket` and `director-restart-lead`.
 - **Files it reads and writes**: `<appHome>/data/director/` (`config.json`, `state.json`, `install.json`,
-  `leads.json`, `restart.json`, `ticket-queue.json`), the project's `.director/` (`tickets.json`, `learned.md`, `runs/`,
+  `auto-issue.json`, `issue-queue.json`, `leads.json`, `restart.json`, `ticket-queue.json`), the project's
+  `.director/` (`tickets.json`, `learned.md`, `runs/`,
   `worktrees/`), project files through the editor, and `~/.claude*` / `~/.codex*` (session status, usage,
   account email; tokens are never read out), `~/.gemini/antigravity-cli/` (read only: `settings.json`'s model and
   its logs' sign-in line), and caches `agy models` / `agy usage` in `~/.cache/director/`.
@@ -502,8 +509,10 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
 - **Tell the person before adding it**: it runs programs (`exec`, `hc`: Python tools, Git, the agents, typing
   into terminals), reads and writes files outside its folder (the project, `~/.claude*`, `~/.codex*`,
   `data/director/`; it only reads `~/.gemini/antigravity-cli/`), and starts agents with no approvals and no sandbox
-  by default (Settings can switch each role to the engine's default approvals). It makes no network request of its
-  own (the agents do; for Antigravity it runs `agy models` and `agy usage`, which ask Google's servers).
+  by default (Settings can switch each role to the engine's default approvals). It checks for updates.
+  Antigravity’s `agy models` and `agy usage` contact Google.
+  Follow GitHub CI uses `gh` to read checks. Auto issue uses `gh` to publish public reports from the
+  user’s GitHub account only after opt-in.
 - **Copying `mods/director/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
   clone of the repository: it installs the Claude Code skill (`~/.claude/skills/director/`), the **New tab >
   Director** entry in `programs.json`, the `mod:director` keys in `keys.json`, and optional copies of the tools in

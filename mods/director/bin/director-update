@@ -417,5 +417,17 @@ def main() -> int:
     return 0
 
 
+def report_crash(error):
+    try:
+        import runpy
+        runpy.run_path(str(Path(__file__).resolve().with_name("director-issue")))["crash"](__file__, error)
+    except BaseException:
+        pass
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        report_crash(exc)
+        raise

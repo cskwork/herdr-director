@@ -364,7 +364,8 @@ to resume it with the same engine and account. A failed resume starts a new conv
 
 ### Settings
 
-Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Settings apply to the current project.
+Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Settings apply to the current
+project except for [Auto issue](#auto-issue).
 
 ![Director Settings in light mode with lead and dev engines, permissions and integration controls](docs/screenshots/settings.png)
 
@@ -400,6 +401,33 @@ the session ID is unavailable, or the resume command fails, the lead starts a ne
 Outside Git, click **Start anyway** to allow recovery.
 
 [CONTRACT.md](CONTRACT.md) covers account discovery, custom commands, model lists and `config.json` defaults.
+
+### Auto issue
+
+**Off by default, for all projects.** Select **Settings → Auto issue** and **Save** to let Director
+file **public issues from your GitHub account** in
+[Director’s issue tracker](https://github.com/leo-kling/herdr-director/issues). Anyone can see your
+GitHub identity and the report. Director uses your existing GitHub CLI (`gh`) login for github.com.
+It never signs you in or asks for a token.
+
+- Unexpected command failures can include the Director, OS and Herdr versions, engine kind,
+  command and subcommand, exception type and up to ten Director frames (relative file, function,
+  line). Mod failures identify the affected feature and error type. No exception messages,
+  arguments, environment, terminal output, local paths, account labels or project content are copied.
+- The lead can also describe a Director malfunction in three public lines of up to 240 characters
+  each (summary, expected and actual behavior). Director refuses paths, mentions, email addresses,
+  external links, likely secrets and recognized project names, branches, ticket titles and dev names.
+  This filter cannot recognize every private detail. Use generic wording only.
+- Each report includes a fingerprint. Director searches open and closed issues, skips duplicates
+  without commenting and opens at most three issues per installation in 24 hours.
+
+If access stops working, Settings keeps the box checked and shows the reason. Run `gh auth login`
+yourself if prompted. When GitHub does not expose token scopes, issue write access stays unverified
+until an actual submission. A network failure is temporary. Director retries when Settings opens,
+before delivery and every 15 minutes while running. Up to 20 filtered reports wait in a private local
+queue. If GitHub might have received a post before the connection dropped, Director skips resending
+it to prevent duplicates. Uncheck and save to clear pending reports and stop collection. Published
+issues remain public.
 
 ### What carries over when you switch leads
 
@@ -452,7 +480,8 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
   takes precedence. An empty choice still follows the lead. Running devs on several accounts can breach
   your providers’ terms. Read the warning before you turn it on.
 - **Privacy.** With **Follow GitHub CI** enabled, Director uses `gh` to read check runs for the saved
-  commit and verify the optional PR head on GitHub. Other network calls are update checks against your Director
+  commit and verify the optional PR head on GitHub. [Auto issue](#auto-issue) can publish public reports
+  with `gh` if enabled. Other network calls are update checks against your Director
   clone's Git remote and, for Antigravity, `agy usage` and `agy models`, which ask the provider’s servers. It reads
   account emails and usage from your local Claude Code and Codex folders and Antigravity's logs, and never reads
   out tokens.

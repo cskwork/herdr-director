@@ -155,28 +155,39 @@ def main() -> int:
     try:
         if data:
             save_snapshot(data)
-    except Exception:  # noqa: BLE001 - the statusline must still print
-        pass
+    except Exception as exc:  # noqa: BLE001 - the statusline must still print
+        report_crash(exc)
     out = ""
     try:
         cmd = user_command(data)
         if cmd:
             out = run_user(cmd, raw)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        report_crash(exc)
         out = ""
     if not out.strip():
         try:
             out = compact_line(data)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            report_crash(exc)
             out = "Claude"
     sys.stdout.write(out if out.endswith("\n") else out + "\n")
     sys.stdout.flush()
     return 0
 
 
+def report_crash(error):
+    try:
+        import runpy
+        runpy.run_path(str(Path(__file__).resolve().with_name("director-issue")))["crash"](__file__, error)
+    except BaseException:
+        pass
+
+
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        report_crash(exc)
         print("Claude")
         sys.exit(0)

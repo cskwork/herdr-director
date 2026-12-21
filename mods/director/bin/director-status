@@ -1701,6 +1701,7 @@ def status_of(addr: str, cache: Cache) -> dict:
                 st["engine"] = engine
                 st["engine_name"] = basic_names().get(engine, engine)
     except Exception as exc:  # noqa: BLE001 - never fail: a header must still render
+        report_crash(exc)
         log.debug("status of %s failed: %s", addr, exc, exc_info=True)
         st = empty_status()
         st["engine"] = locals().get("engine")
@@ -1708,6 +1709,7 @@ def status_of(addr: str, cache: Cache) -> dict:
     try:
         st["place"] = place_of(_dict(info.get("foreground")).get("cwd") or info.get("cwd"))
     except Exception as exc:  # noqa: BLE001
+        report_crash(exc)
         log.debug("place of %s failed: %s", addr, exc)
     st["updated_at"] = _now()
     return st
@@ -1814,7 +1816,8 @@ def main(argv: list[str]) -> int:
     out: dict = {}
     try:
         cache = Cache()
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        report_crash(exc)
         cache = None
     if argv[:1] == ["--profile"]:
         # director-status --profile <engine> [--account DIR]: {"engine", "account", "limits"} (see CONTRACT.md)
@@ -1822,6 +1825,7 @@ def main(argv: list[str]) -> int:
         try:
             out = profile_of(argv[1] if len(argv) > 1 else "", account, cache)
         except Exception as exc:  # noqa: BLE001
+            report_crash(exc)
             log.debug("profile failed: %s", exc)
             out = {"engine": None, "account": None, "limits": None}
     else:
@@ -1829,20 +1833,30 @@ def main(argv: list[str]) -> int:
             try:
                 out[addr] = status_of(addr, cache) if cache else empty_status()
             except Exception as exc:  # noqa: BLE001
+                report_crash(exc)
                 log.debug("status of %s failed: %s", addr, exc)
                 out[addr] = empty_status()
     try:
         if cache:
             cache.save()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        report_crash(exc)
     sys.stdout.write(json.dumps(out) + "\n")
     return 0
+
+
+def report_crash(error):
+    try:
+        import runpy
+        runpy.run_path(str(Path(__file__).resolve().with_name("director-issue")))["crash"](__file__, error)
+    except BaseException:
+        pass
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except Exception:  # noqa: BLE001 - last resort: still print valid JSON
+    except Exception as exc:  # noqa: BLE001 - last resort: still print valid JSON
+        report_crash(exc)
         sys.stdout.write("{}\n")
         sys.exit(0)

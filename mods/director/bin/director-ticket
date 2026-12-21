@@ -1871,6 +1871,8 @@ def main(argv: list[str]) -> int:
         log.error("%s", exc)
         return 4
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        if isinstance(exc, (KeyError, TypeError)):
+            report_crash(exc)
         log.error("%s", exc)
         return 1
     finally:
@@ -1878,5 +1880,16 @@ def main(argv: list[str]) -> int:
             meta.close()
 
 
+def report_crash(error):
+    try:
+        runpy.run_path(str(Path(__file__).resolve().with_name("director-issue")))["crash"](__file__, error)
+    except BaseException:
+        pass
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception as exc:
+        report_crash(exc)
+        raise

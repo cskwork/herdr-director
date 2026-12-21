@@ -2803,11 +2803,13 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
         return 1
 
 
-if __name__ == "__main__":
+def cli():
     if sys.argv[1:2] == ["_lead"]:
         try:
             mod_lead(*sys.argv[2:])
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+            if isinstance(exc, (KeyError, TypeError, RecursionError)):
+                report_crash(exc)
             sys.exit(f"Cannot sync lead playbook: {exc}")
         sys.exit(0)
     if len(sys.argv) > 3 and sys.argv[1] == "_feed":
@@ -2815,3 +2817,18 @@ if __name__ == "__main__":
         os.environ["PATH"] = str(Path(__file__).resolve().parent) + os.pathsep + os.environ.get("PATH", os.defpath)
         feed_exec(sys.argv[2], sys.argv[3:])
     sys.exit(main())
+
+
+def report_crash(error):
+    try:
+        runpy.run_path(str(Path(__file__).resolve().with_name("director-issue")))["crash"](__file__, error)
+    except BaseException:
+        pass
+
+
+if __name__ == "__main__":
+    try:
+        cli()
+    except Exception as exc:
+        report_crash(exc)
+        raise

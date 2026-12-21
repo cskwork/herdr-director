@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""Report Director faults to its public GitHub repository. Off unless enabled in Settings."""
+from __future__ import annotations
+
+import argparse
+import ast
+import builtins
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+from urllib.parse import urlencode
+
+REPO = "leo-kling/herdr-director"
+HOME = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app")
+DATA = HOME / "data/director"
+CONFIG = DATA / "auto-issue.json"
+QUEUE = DATA / "issue-queue.json"
+HERE = Path(__file__).resolve()
+COMMANDS = {
+    "dev": "start ask run wait reply stop note inbox away engines lead-sync context state memory integration decisions ls name",
+    "ticket": "add list show set done comment progress stats learned board next enqueue ack report implement ci decide",
+    "watch": "scan observe ack release ci",
+    "status": "defaults models --profile",
+    "update": "check changelog apply",
+    "accounts": "", "restart-lead": "", "statusline": "", "open": "",
+}
+SITES = ("settings", "board", "status", "events", "inbox", "lead", "tickets", "brief", "update", "devs")
+COMPONENTS = sorted(set(COMMANDS) | set(SITES) | {"mod", "files", "editor", "layout", "install"})
+JS_ERRORS = ("TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError")
+ENGINES = ("claude", "codex", "agy")
+OFFLINE = "Temporary · GitHub unreachable. Retrying automatically."
+LOGIN = "Paused · GitHub login expired. Run gh auth login"
+PERMISSION = "Paused · Grant GitHub access to write issues."
+ACTIVE = "Active"
+UNKNOWN = "Active · Issue write access unverified"
+MAX_PENDING = 20
+
+
+def read(path, default=None):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return default
+    with os.fdopen(fd, encoding="utf-8") as file:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
+            raise ValueError()
+        return json.load(file)
+
+
+@contextlib.contextmanager
+def lock(name, nonblocking=False):
+    fd = os.open(DATA / name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+        yield
+    finally:
+        os.close(fd)
+
+
+def write(path, value):
+    tmp = tempfile.NamedTemporaryFile(dir=DATA, mode="w", delete=False)
+    try:
+        with tmp:
+            json.dump(value, tmp)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def config():
+    return read(CONFIG, {})
+
+
+def configure(enabled):
+    DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with lock("issue.lock"):
+        if enabled and config().get("enabled") is True:
+            return
+        prefs = dict(enabled=enabled, generation=secrets.token_hex(16),
+                     status="Checking GitHub…" if enabled else "Off")
+        if not enabled:
+            write(CONFIG, prefs)
+        # Also discard any stale queue after a process died while disabling.
+        if QUEUE.exists():
+            state = read(QUEUE)
+            state["pending"] = {}
+            write(QUEUE, state)
+        if enabled:
+            write(CONFIG, prefs)
+    if enabled:
+        start_worker("_check", "--wait")
+
+
+def consent():
+    # A sandbox can preview the saved status, but never probes GitHub or queues anything.
+    if (any(k in os.environ for k in ("DIRECTOR_UI_SANDBOX", "PYTEST_CURRENT_TEST", "NODE_TEST_CONTEXT", "CI"))
+            or os.environ.get("HC_SESSION") == "drui-sandbox" or "pytest" in sys.modules):
+        return None
+    prefs = config()
+    return prefs.get("generation") if prefs.get("enabled") is True else None
+
+
+def session():
+    generation = consent()
+    if not generation:
+        return None
+    manifest = read(DATA / "install.json", {})
+    # A source checkout invoked by tests must never use a real installation's consent.
+    shell = manifest.get("destinations", {}).get("bin")
+    installed = HOME / "mods/director/bin/director-issue"
+    if HERE != installed.resolve() and not (shell and HERE == (Path(shell) / HERE.name).resolve()):
+        return None
+    version, dirty = manifest.get("version"), manifest.get("dirty")
+    if manifest.get("mode") == "link":
+        try:
+            source = manifest["source"]
+            dirty = git("status", "--porcelain", cwd=source)
+            version = (Path(source) / "VERSION").read_text().strip()
+        except (OSError, KeyError, subprocess.SubprocessError):
+            set_status(generation, "Paused · Cannot verify Director checkout.")
+            return None
+    if dirty:
+        set_status(generation, "Paused · Modified Director installation.")
+        return None
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version):
+        set_status(generation, "Paused · Cannot verify Director version.")
+        return None
+    return generation, version
+
+
+def set_status(generation, status):
+    with lock("issue.lock"):
+        prefs = config()
+        if prefs.get("generation") == generation and prefs.get("enabled") is True:
+            write(CONFIG, dict(prefs, status=status))
+
+
+def start_worker(*args):
+    subprocess.Popen([sys.executable, "-I", str(HERE), *(args or ("_check",))], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def fingerprint(report):
+    return hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def enqueue(current, report):
+    generation, version = current
+    report["version"] = version
+    key = fingerprint(report)
+    with lock("issue.lock"):
+        if generation != consent():
+            return
+        state = read(QUEUE, {"pending": {}, "seen": [], "posts": []})
+        if key in state["seen"] or key in state["pending"] or len(state["pending"]) >= MAX_PENDING:
+            return
+        state["pending"][key] = report
+        write(QUEUE, state)
+    return True
+
+
+def crash(path, error):
+    """Called only at command error boundaries. Never serialize a traceback, argv or message."""
+    ignored = (TimeoutError, subprocess.SubprocessError, BrokenPipeError, InterruptedError, EOFError, argparse.ArgumentError)
+    if (not isinstance(error, Exception) or isinstance(error, ignored)
+            or type(error).__name__ in ("CancelledError", "HcTimeout", "Refused", "StartupBlocked", "StartupGone")):
+        return
+    generation = consent()
+    if not generation:
+        return
+    component = Path(path).stem.removeprefix("director-")
+    if component not in COMMANDS:
+        return
+    sub = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in COMMANDS[component].split() else ""
+    kind = type(error).__name__
+    if getattr(builtins, kind, None) is not type(error):
+        kind = "Exception"
+    frames = []
+    tb = error.__traceback__
+    while tb:
+        code = tb.tb_frame.f_code
+        source = Path(code.co_filename)
+        if (source.name.removeprefix("director-") in COMMANDS and source.name.startswith("director-")
+                and source.resolve().parent == HERE.parent):
+            frames.append([source.name, tb.tb_lineno])
+        tb = tb.tb_next
+    if frames:
+        # No project reads, Git checks, queue locks or network waits on the failing command.
+        start_worker("_crash", generation, json.dumps([component, sub, kind, frames[-10:]]))
+
+
+def crash_report(raw):
+    # Recover names from our own source. The internal command cannot inject arbitrary text.
+    component, sub, kind, frames = json.loads(raw)
+    if (component not in COMMANDS or sub not in ["", *COMMANDS[component].split()]
+            or not issubclass(getattr(builtins, kind), Exception) or not 1 <= len(frames) <= 10):
+        raise ValueError()
+    functions, safe = {}, []
+    for name, line in frames:
+        if name not in {"director-" + c for c in COMMANDS} or type(line) is not int or not 0 < line < 100000:
+            raise ValueError()
+        if name not in functions:
+            tree = ast.parse(HERE.with_name(name).read_text(encoding="utf-8"))
+            functions[name] = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+        func = next((node.name for node in reversed(functions[name]) if node.lineno <= line <= node.end_lineno),
+                    "<module>")
+        safe.append([name, func, line])
+    return dict(component=component, sub=sub, error=kind, frames=safe)
+
+
+def git(*args, cwd=None):
+    return subprocess.run(["git", "--no-optional-locks", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True, timeout=2).stdout
+
+
+def private_words():
+    """Fail closed if we can't identify the project or read its metadata."""
+    cwd = Path.cwd()
+    words = {cwd.name}
+    try:
+        trees = git("worktree", "list", "--porcelain", "-z").split("\0")
+        root = Path(trees[0].removeprefix("worktree "))
+    except subprocess.CalledProcessError:
+        # Director also runs outside Git. Don't guess if a checkout is present but unreadable.
+        folders = (cwd, *cwd.parents)
+        if any(os.path.lexists(p / ".git") for p in folders):
+            raise
+        trees = []
+        root = next((p for p in folders if (p / ".director").exists()), cwd)
+    words.add(root.name)
+    if not root.is_absolute():
+        raise ValueError()
+    for entry in trees:
+        if entry.startswith("worktree "):
+            words.add(Path(entry[9:]).name)
+        if entry.startswith("branch refs/heads/"):
+            branch = entry[len("branch refs/heads/"):]
+            words.update((branch, branch.split("/")[-1]))
+    meta = root / ".director"
+    if meta.is_symlink():
+        raise ValueError()
+    tickets = read(meta / "tickets.json", {"tickets": []})["tickets"]
+    for ticket in tickets:
+        words.update((ticket["title"], ticket.get("dev") or ""))
+    for name in ("worktrees", "runs"):
+        directory = meta / name
+        if directory.is_symlink():
+            raise ValueError()
+        if directory.exists():
+            words.update(p.name for p in directory.iterdir())
+    project = hashlib.sha256(str(root).encode()).hexdigest()
+    inboxes = DATA / "inboxes" / project
+    if inboxes.is_dir():
+        words.update(path.stem for path in inboxes.glob("*.json"))
+    events = read(DATA / "events" / (project + ".json"), {})
+    devs = events.get("watch", {}).get("devs", {})
+    words.update(dev["slug"] for dev in devs.values())
+    return words
+
+
+def normalized(text):
+    return re.sub(r"[\W_]", "", unicodedata.normalize("NFKC", text).casefold())
+
+
+def lead_text(values):
+    words = private_words()
+    clean = []
+    for value in values:
+        text = unicodedata.normalize("NFKC", value).strip()
+        # One printable line, rendered as indented code. No links except the exact repository.
+        probe = re.sub(r"(?<!\S)https://github\.com/leo-kling/herdr-director/?(?=\s|$)", "", text)
+        if (len(value) > 240 or not 0 < len(text) <= 240 or not value.isprintable() or not text.isprintable()
+                or re.search(r"[/\\~@]|%[0-9a-f]{2}|\w\.\w|\w+:\S|\b(?:www|localhost)\b", probe, re.I)
+                or re.search(r"(?i)gh[pousr]_|github_pat_|\bsk[-_]|xox[baprs]-|AKIA|ASIA[A-Z0-9]{16}|AIza|-----BEGIN|"
+                             r"\b(?:bearer|password|token|secret|api[-_ ]?key)\b\s*[:= ]\s*\S+|"
+                             r"[a-f\d]{16,}|[\w+=-]{24,}|(?=[\w-]{14,})(?=\w*\d)\w*[a-z]", probe)
+                or not normalized(text)):
+            raise ValueError()
+        clean.append(text)
+    public = " ".join(clean)
+    joined = normalized(public)
+    for word in words:
+        key = normalized(word)
+        if key and (key in joined if len(key) >= 4 else
+                    re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", public, re.I)):
+            raise ValueError()
+    return clean
+
+
+class Paused(Exception):
+    """Only fixed, local status strings cross the process boundary."""
+
+
+class Unconfirmed(Paused):
+    """Keep the reservation when a POST may have succeeded despite a lost response."""
+
+
+def api(endpoint, *, payload=None, identity=False):
+    args = ["gh", "api", "--hostname", "github.com", endpoint]
+    if identity:
+        args += ["--include", "--jq", ".id"]
+    if payload:
+        args += ["--method", "POST", "--input", "-"]
+    try:
+        result = subprocess.run(args, input=json.dumps(payload) if payload else "", capture_output=True,
+                                text=True, timeout=6, cwd=DATA)
+    except FileNotFoundError:
+        raise Paused("Paused · Install GitHub CLI (gh).")
+    except subprocess.TimeoutExpired:
+        if payload:
+            raise Unconfirmed("Temporary · GitHub did not confirm delivery.")
+        raise Paused(OFFLINE)
+    except OSError:
+        raise Paused(OFFLINE)
+    if result.returncode:
+        reason = result.stderr.lower()
+        if "rate limit" in reason or "http 429" in reason:
+            raise Paused("Temporary · GitHub rate limit. Retrying automatically.")
+        if "http 401" in reason or "bad credentials" in reason:
+            raise Paused(LOGIN)
+        if "gh auth login" in reason or "not logged" in reason:
+            raise Paused("Paused · Sign in with gh auth login")
+        if "http 403" in reason or "resource not accessible" in reason:
+            raise Paused(PERMISSION)
+        if "http 404" in reason or "http 410" in reason:
+            raise Paused("Paused · Cannot access Director issues.")
+        if payload and (result.returncode < 0 or re.search(r"timeout|unexpected eof|connection reset|http 5", reason)):
+            raise Unconfirmed("Temporary · GitHub did not confirm delivery.")
+        raise Paused(OFFLINE)
+    if identity or payload:
+        return result.stdout
+    document = json.loads(result.stdout)
+    if not isinstance(document, dict):
+        raise Paused(OFFLINE)
+    return document
+
+
+def access():
+    # /user requires authentication. Never ask gh for credentials, even masked ones.
+    headers = api("user", identity=True)
+    if not re.search(r"(?m)^[0-9]+$", headers):
+        raise Paused(OFFLINE)
+    scopes = re.search(r"(?im)^x-oauth-scopes:[ \t]*(.*)$", headers)
+    if scopes and not {"repo", "public_repo"}.intersection(s.strip() for s in scopes[1].split(",")):
+        raise Paused(PERMISSION)
+    repo = api("repos/" + REPO)
+    if (str(repo.get("full_name", "")).lower() != REPO or repo.get("archived") or repo.get("disabled")
+            or repo.get("has_issues") is not True):
+        raise Paused("Paused · Director issues unavailable.")
+    return ACTIVE if scopes else UNKNOWN
+
+
+def duplicate(key):
+    query = urlencode({"q": f'repo:{REPO} is:issue in:body "{key}"', "per_page": 1})
+    found = api("search/issues?" + query)
+    if (found.get("incomplete_results") is not False or type(found.get("total_count")) is not int
+            or found["total_count"] < 0):
+        raise Paused(OFFLINE)
+    return found["total_count"] > 0
+
+
+def versions():
+    os_name = {"darwin": "macOS", "linux": "Linux"}.get(sys.platform, "Unknown")
+    release = platform.mac_ver()[0] if sys.platform == "darwin" else platform.release()
+    numeric = re.match(r"[0-9]+(?:\.[0-9]+){1,3}", release)
+    try:
+        herdr = read(HOME / "update-notes.json", {}).get("last_run")
+    except (OSError, ValueError, AttributeError):
+        herdr = None
+    if not isinstance(herdr, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", herdr):
+        herdr = "unknown"
+    return f"{os_name} {numeric[0] if numeric else 'unknown'} · Herdr {herdr}"
+
+
+def issue(key, item):
+    target = item["component"]
+    lines = [f"Director {item['version']} · {versions()}"]
+    if "text" in item:
+        for label, text in zip(("Summary", "Expected", "Actual"), item["text"]):
+            lines.append(f"{label}\n\n    {text}")
+    else:
+        if "frames" in item:
+            target = ("director-" + target + " " + item["sub"]).strip()
+            lines.append("\n".join(f"    bin/{name}:{line} in {func}" for name, func, line in item["frames"]))
+        target += " · " + item["error"]
+        if item.get("engine"):
+            lines.append("Engine: " + item["engine"])
+    lines.append("Director fingerprint: " + key)
+    return {"title": "[Auto issue] " + target, "body": "\n\n".join(lines)}
+
+
+def publish(generation, status, key, item):
+    payload = None if duplicate(key) else issue(key, item)
+    with lock("issue.lock"):
+        if consent() != generation:
+            return
+        state = read(QUEUE)
+        # Reserve before POST. Even a worker crash cannot double-submit.
+        state["pending"].pop(key)
+        state["seen"].append(key)
+        if payload:
+            state["posts"] = [t for t in state["posts"] if t > time.time() - 86400] + [time.time()]
+        write(QUEUE, state)
+    if not payload or consent() != generation:
+        return
+    try:
+        api(f"repos/{REPO}/issues", payload=payload)
+        if status == UNKNOWN:
+            set_status(generation, ACTIVE)
+    except Unconfirmed:
+        raise
+    except Paused:
+        with lock("issue.lock"):
+            state = read(QUEUE)
+            state["posts"].pop()
+            state["seen"].remove(key)
+            if consent() == generation:
+                if len(state["pending"]) >= MAX_PENDING:
+                    state["pending"].popitem()
+                state["pending"][key] = item
+            write(QUEUE, state)
+        raise
+
+
+def drain(generation, wait=False):
+    """One sender per install. Never hold the local queue lock across a GitHub call."""
+    # This process is dedicated to delivery. Inherit credentials without accessing their values.
+    os.environ.update(GH_PROMPT_DISABLED="1", GH_HOST="github.com", GH_DEBUG="", GH_NO_UPDATE_NOTIFIER="1")
+    with lock("issue-worker.lock", nonblocking=not wait):
+        while consent() == generation:
+            try:
+                status = access()
+                with lock("issue.lock"):
+                    prefs = config()
+                    if prefs.get("generation") != generation or prefs.get("enabled") is not True:
+                        return
+                    write(CONFIG, dict(prefs, status=status))
+                    state = read(QUEUE, {})
+                    if not state.get("pending"):
+                        return
+                    key, item = next(iter(state["pending"].items()))
+                    if sum(t > time.time() - 86400 for t in state["posts"]) >= 3:
+                        return
+                if key != fingerprint(item):
+                    raise ValueError()
+                publish(generation, status, key, item)
+                if not read(QUEUE)["pending"]:
+                    return
+            except (Paused, ValueError, KeyError, TypeError, OSError) as exc:
+                set_status(generation, str(exc) if isinstance(exc, Paused) else OFFLINE)
+                return
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, usage="%(prog)s report [options]",
+                                     epilog="Components include " + ", ".join(COMPONENTS) + ". See report --help.")
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="report")
+    report = sub.add_parser("report", description="Only generic, public wording. Up to 240 characters per line.")
+    report.add_argument("--component", choices=COMPONENTS, required=True)
+    for field in ("summary", "expected", "actual"):
+        report.add_argument("--" + field, required=True)
+    sub.add_parser("_set").add_argument("value", choices=("on", "off"))
+    sub.add_parser("_check").add_argument("--wait", action="store_true")
+    crash_args = sub.add_parser("_crash")
+    crash_args.add_argument("generation")
+    crash_args.add_argument("frames")
+    mod = sub.add_parser("_mod")
+    mod.add_argument("site", choices=SITES)
+    mod.add_argument("error", choices=JS_ERRORS)
+    mod.add_argument("engine", choices=ENGINES + ("",), nargs="?", default="")
+    args = parser.parse_args()
+    if args.cmd == "_set":
+        configure(args.value == "on")
+        return
+    current = session()
+    if not current:
+        return
+    if args.cmd == "_check":
+        drain(current[0], args.wait)
+    elif args.cmd == "_crash":
+        if args.generation == current[0] and enqueue(current, crash_report(args.frames)):
+            drain(current[0])
+    elif args.cmd == "_mod":
+        if enqueue(current, dict(component=args.site, error=args.error, engine=args.engine)):
+            start_worker()
+    else:
+        try:
+            fields = lead_text((args.summary, args.expected, args.actual))
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError):
+            parser.error("Cannot verify generic public wording. Omit private details and check project metadata.")
+        if enqueue(current, dict(component=args.component, text=fields)):
+            start_worker()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BlockingIOError:
+        pass  # Another worker is already draining the queue.
+    except Exception:
+        sys.exit("director-issue: unavailable")

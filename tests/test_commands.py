@@ -16,7 +16,7 @@ def run(home, name, *args, python=False, **overrides):
                           capture_output=True, timeout=10)
 
 
-TOOLS = ("accounts", "dev", "open", "restart-lead", "status", "statusline", "ticket", "update", "watch")
+TOOLS = ("accounts", "dev", "issue", "open", "restart-lead", "status", "statusline", "ticket", "update", "watch")
 
 
 def test_standalone_source_commands_and_single_skill():
