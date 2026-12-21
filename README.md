@@ -121,6 +121,7 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
   the built-in editor (**Ctrl+S** saves, **Ctrl+F** finds, **Ctrl+G** goes to a line). A small **Plan usage**
   card at the bottom shows each account's 5h, day and weekly usage (hide it with **▾**, bring it back with **Usage**).
   In **Files**, click **+** and enter a path to create and open a file in the selected worktree.
+  **Files → All** dims files and folders that Git ignores in the selected worktree.
 
 Claudex follows the project the lead works on. When the lead creates a ticket or starts a dev in another
 Git repository, the bar, devs, the side panel and Settings switch to that repository.

@@ -1,7 +1,7 @@
-// Run with node --test tests/editor_files.test.mjs. Only Python and files under a temporary app home are real.
+// Run with node --test tests/editor_files.test.mjs. Filesystem and Git checks use temporary folders.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as git from "../mods/claudex/gitstat.js";
@@ -16,16 +16,17 @@ function load(name, part, imports) {
 
 function ui() {
   const labels = [], clicks = new Map(), lists = [], heights = new Map();
-  const tooltips = [], loops = [], keys = new Map();
+  const tooltips = [], loops = [], keys = new Map(), colors = new Map();
   let settingsCalls = 0, inRow = false;
   function element() {
-    let id;
+    let id, color;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (method === "id") id = args[0];
+      if (method === "text_color") color = args[0];
       if (method === "h") heights.set(id, args[0]);
       if (method === "on_size_change") args[0]({ height: 600 }, { notify() {} });
       if (method === "when" && args[0]) args[1](el);
-      if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
+      if (method === "child" && typeof args[0] === "string") { labels.push(args[0]); colors.set(args[0], color); }
       if (method === "on_key_down") keys.set(id, args[0]);
       if (method === "tooltip") tooltips.push(args[0]);
       if (method === "loop") loops.push(args[0]);
@@ -49,7 +50,7 @@ function ui() {
     settings() { settingsCalls++; return { font_family: "Test", zoom: 1.5 }; },
     theme: () => ({}), shared: () => false, home: () => "/home", props: () => ({}),
   };
-  return { imports, labels, clicks, keys, lists, heights, tooltips, loops, settingsCalls: () => settingsCalls };
+  return { imports, labels, clicks, keys, lists, heights, tooltips, loops, colors, settingsCalls: () => settingsCalls };
 }
 
 function fixture(t) {
@@ -345,7 +346,7 @@ function files(exec, store = new Map(), extra = {}) {
   const view = ui(), opened = [];
   const localStorage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)) };
   const FilesPart = load("files", "FilesPart", {
-    TicketsPart: load("tickets", "TicketsPart", view.imports),
+    TicketsPart: load("tickets", "TicketsPart", { ...view.imports, localStorage }),
     ...git, ...terms, fileState: git.stateOf, ...view.imports, exec, localStorage, openEditor: path => opened.push(path), ...extra,
   });
   const part = new FilesPart({ folder: () => "/repo" });
@@ -361,9 +362,9 @@ function newFileFixture(t) {
   const tasks = [], cx = { notify() {}, stop_propagation() {}, spawn(fn) { tasks.push(fn(cx)); } };
   async function flush() { while (tasks.length) await tasks.shift(); }
   const jumps = [], controls = {};
-  const view = files(async (cmd, args) => {
+  const view = files(async (cmd, args, options) => {
     if (cmd === "python3") controls.beforeCreate?.();
-    return { code: 0, stdout: execFileSync(cmd, args, { encoding: "utf8", stdio: "pipe" }) };
+    return { code: 0, stdout: execFileSync(cmd, args, { ...options, encoding: "utf8", stdio: "pipe" }) };
   }, new Map(), {
     VirtualListScrollHandle: { new: () => ({ scroll_to_item: i => jumps.push(i) }) },
     Input: { new: () => ui().imports.div() },
@@ -383,7 +384,7 @@ function newFileFixture(t) {
   part.sel = root;
   part.worktrees = [{ path: main, branch: "main" }, { path: root, branch: "claudex/topic" }];
   part.stats = { root, items: [], sum: git.totals([]) };
-  part.refresh = cx => cx.spawn(() => part.loadTree(part.sel));
+  part.refresh = cx => cx.spawn(() => part.loadTree(part.sel, cx));
   function draw() { clicks.clear(); view.labels.length = view.tooltips.length = 0; part.render(); }
   function begin() { draw(); clicks.get("cxf-new")({}, cx); draw(); return part.newFile.input; }
   return { ...view, main, root, cx, controls, jumps, flush, draw, begin };
@@ -674,6 +675,95 @@ test("All reuses flattened paths across redraws and refreshes on folder toggles 
   part.render();
   assert.equal(lists[3].count, 4003);
   assert.equal(lists[3].key(2), "fd1/new");
+});
+
+test("All checks one batch per folder in the selected worktree without delaying the tree", async t => {
+  const home = mkdtempSync(tmpdir() + "/claudex-ignore-"), root = home + "/main", linked = home + "/linked";
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: home + "/.gitconfig", GIT_CONFIG_NOSYSTEM: "1" };
+  const run = (...args) => execFileSync("git", args, { cwd: root, env });
+  mkdirSync(root);
+  run("init", "-q");
+  run("config", "--global", "core.excludesFile", home + "/global");
+  writeFileSync(home + "/global", "global.txt\n");
+  writeFileSync(root + "/.git/info/exclude", "private.txt\n");
+  writeFileSync(root + "/tracked.log", "tracked");
+  run("add", "tracked.log");
+  run("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Initial");
+  run("worktree", "add", "-q", "--detach", linked);
+  mkdirSync(root + "/build/out", { recursive: true });
+  mkdirSync(root + "/src");
+  writeFileSync(root + "/.gitignore", "*.log\nbuild/\n");
+  writeFileSync(root + "/src/.gitignore", "*.tmp\n!keep.tmp\n");
+  for (const name of ["private.txt", "global.txt", "line\nbreak.log", "build/out/file", "src/a b.tmp", "src/keep.tmp"])
+    writeFileSync(root + "/" + name, "");
+  writeFileSync(linked + "/line\nbreak.log", "");
+
+  const checks = [], tasks = [], cx = { notify() {}, spawn(fn) { tasks.push(fn(cx)); } };
+  async function flush() { while (tasks.length) await tasks.shift(); }
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const { part, lists, tooltips, colors } = files(async (cmd, args, opts) => {
+    if (args.some(arg => arg.includes("check-ignore"))) {
+      checks.push(opts.cwd);
+      await wait;
+    }
+    const r = spawnSync(cmd, args, { ...opts, env, encoding: "utf8" });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  });
+  part.filter = "all";
+  part.tickets = null;
+  part.view.onScreen = () => false;
+  part.watch = () => {};
+  part.view.folder = () => root;
+  function draw() {
+    assert.ifError(part.error);
+    lists.length = 0;
+    colors.clear();
+    tooltips.length = 0;
+    part.render({ dim: "#888888", ansi2: "#00ff00" });
+    const list = lists.at(-1);
+    list.draw(0, list.count);
+    return tooltips.filter(tip => tip === "Ignored by git").length;
+  }
+  part.refresh(cx);
+  await tasks.shift();
+  assert.equal(draw(), 0);
+  assert.ok(colors.has("build/"), "rows are visible while Git is pending");
+  part.toggleFolder("build", cx);
+  part.toggleFolder("src", cx);
+  release();
+  await flush();
+  part.toggleFolder("build/out", cx);
+  await flush();
+  assert.equal(draw(), 7);
+  for (const name of ["build/", "out/", "file", "line\nbreak.log", "a b.tmp", "private.txt", "global.txt"])
+    assert.equal(colors.get(name), "#888888", name);
+  for (const name of ["tracked.log", "src/", "keep.tmp"]) assert.notEqual(colors.get(name), "#888888", name);
+  draw();
+  assert.deepEqual(checks, [part.sel, part.sel], "only root and src, including after redraw");
+  writeFileSync(root + "/src/.gitignore", "");
+  part.refresh(cx);
+  await flush();
+  assert.equal(draw(), 6);
+  assert.equal(colors.get("a b.tmp"), "#00ff00");
+  part.select(part.worktrees[1].path, cx);
+  await flush();
+  assert.equal(draw(), 0);
+  assert.equal(colors.get("line\nbreak.log"), "#00ff00");
+  assert.equal(checks.at(-1), part.sel);
+
+  const local = home + "/local";
+  mkdirSync(local);
+  writeFileSync(local + "/global.txt", "");
+  part.view.folder = () => local;
+  const before = checks.length;
+  part.refresh(cx);
+  await flush();
+  assert.equal(part.local, true);
+  assert.equal(draw(), 0);
+  assert.ok(colors.has("global.txt"));
+  assert.equal(checks.length, before);
 });
 
 test("the Plan usage card shows each account's 5h and week bars, and hides to a Usage chip remembered per project", () => {

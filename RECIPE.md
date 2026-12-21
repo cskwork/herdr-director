@@ -256,6 +256,9 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   Closing Board leaves the Claudex layout intact.
 - **Side panel → Files**: click a worktree chip to show that worktree. Files remembers the selection per folder
   and checks it against the next successful Git worktree listing. Click a file to open it in the editor.
+  **All** shows the tree immediately. As Git reports ignored files and folders, their names and folder
+  arrows dim. Hover for **Ignored by git**. Everything inside an ignored folder also dims. Tracked files
+  keep their usual colors even if they match an ignore rule. The tree refreshes these results per folder.
   Click **+** beside **All** and type a relative path, with or without an extension. In **All** the field
   starts in the selected folder. Otherwise it starts at the worktree root. The tooltip names the worktree,
   and both the tooltip and the field warn when a dev is working there. Enter creates missing folders and
