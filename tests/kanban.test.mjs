@@ -123,6 +123,8 @@ function host() {
     const node = { direction, children: [] };
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (method === "transition") (node.transitions ??= {})[args[0]] = args[1].duration;
+      if (method === "gap" || method === "accessibility_label") node[method] = args[0];
+      if (method === "flex_wrap") node.flexWrap = true;
       if (method === "left" || method === "top" || method === "checked") node[method] = args[0];
       if (method === "on_change") clicks.set(id, args[0]);
       if (method === "id") {
@@ -1176,6 +1178,22 @@ test("thread counts comments and offers a jump to the beginning only on overflow
 const decision = { id: "D-1", question: "Which format?", kind: "user_choice", status: "open", revision: 3,
   options: [{ label: "CSV", cost: "Plain text" }, { label: "XLSX", cost: "Two days" }],
   recommended: "CSV", why: "Already supported", linked_tickets: ["T-4"], wait: true };
+
+test("the decision header tracks letters inside words and lets the whole chip wrap separately", async () => {
+  const h = host();
+  h.items = [ticket(4, "doing", { decisions: [decision] })];
+  await h.open("board");
+  await h.click("view-decisions");
+  await h.resize({ width: 320 });
+  const header = h.elements.get("cxt-decision-D-1").children[0];
+  const [label, chip] = header.children;
+  assert.equal(label.accessibility_label, "Your decision / T-4");
+  assert.equal(label.children.map(word => word.children.map(letter => letter.text).join("")).join(" "), "YOUR DECISION / T-4");
+  assert.ok(label.children.every(word => word.gap === 1));
+  assert.equal(chip.text, "D-1 · User choice");
+  assert.ok(header.flexWrap && header.gap >= 12);
+  assert.equal(chip.flex, "flex_none");
+});
 
 test("To decide bounds long text and grows answer buttons without changing the saved option", async () => {
   const h = host();

@@ -11,7 +11,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, NumberInput, Popup, Radio, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { exec, appHome, props, settings, terminals } from "herdr";
 import { motionMs, radius, type } from "./director.js";
-import { activitySignal, agentTile, badge, button, card, countPill, data, emptyState, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, toast, transition } from "./components.js";
+import { activitySignal, agentTile, badge, button, card, chip, countPill, data, emptyState, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, statusPillColor, toast, transition } from "./components.js";
 import { openEditor } from "./editor.js";
 
 const OWNERS = [["lead", "Lead"], ["dev", "Dev"], ["user", "You"]];
@@ -219,8 +219,7 @@ function watchLabel(watch) {
   return (watch.enabled ? "" : "Wake off · ") + pending + last;
 }
 
-const statusColor = (t, status) => status === "todo" ? t.text : status === "doing" ? t.doing
-  : status === "blocked" ? t.attention : status === "review" ? t.review : status === "done" ? t.working : t.dim;
+const statusColor = (t, status) => status === "todo" ? t.text : statusPillColor(t, status);
 const pill = (text, color) => div().flex_none().text_size(10.5).text_color(color)
   .px(5).rounded(5).border_1().border_color(color).child(text);
 const nowBadge = (t) => div().flex_none().px(5).rounded(5).text_size(10.5)
@@ -1229,12 +1228,13 @@ export class TicketsPart {
       this.saving ? null : (_, cx) => action(cx), primary ? "primary" : "secondary");
     const ticket = this.byId.get(d.linked_tickets[0]);
     const heading = lead ? "Decided by lead" : resolved ? d.status : "Your decision";
+    const detail = lead ? age(d.answered_at) : d.kind === "external_wait" ? "External wait" : "User choice";
     const item = card(t, !lead && !resolved).id(`cxt-decision-${d.id}`).flex_none().bg(t.panel).p(20).text_size(type.control)
       .when(!lead && !resolved && this.width >= 680, el => el.relative()
         .child(svg("mods/claudex/brand/decision.svg").absolute().top(8).right(12).w(172).h(45).text_color(t.action)))
-      .child(row().child(sectionLabel(t, heading + " / " + d.linked_tickets[0]).text_color(resolved ? t.muted : t.action))
-        .child(data(t, d.id).text_color(t.muted))
-        .child(badge(t, lead ? age(d.answered_at) : d.kind === "external_wait" ? "External wait" : "User choice"))
+      .child(row().gap(16)
+        .child(sectionLabel(t, heading + " / " + d.linked_tickets[0]).flex_none().text_color(resolved ? t.muted : t.action))
+        .child(chip(t, d.id + " · " + detail))
         .when(d.status === "deferred", el => el.child(badge(t, `Later · ${decisionDate(d.defer_until)}`, t.attention))))
       .child(decisionText().text_size(type.section).font_semibold().child(d.question))
       .child(decisionText().text_color(t.secondary).child(d.linked_tickets.map(id => {
@@ -1761,7 +1761,7 @@ export class TicketsPart {
             cx.stop_propagation();
             this.startForm(null, cx, status);
           }).size(compact ? 22 : 32).text_size(20).text_color(t.secondary)))
-        .when(working, el => el.child(activitySignal(t, "working", t.doing).tooltip("Dev working")));
+        .when(working, el => el.child(activitySignal(t, status).tooltip("Dev working")));
       const group = v_flex().id("cxt-group-" + status).bg(t.panel).rounded(radius.panel).overflow_hidden().child(header);
       if (stacked) group.flex_none().items_stretch();
       else if (auto) group.flex_1().flex_basis(0).min_w(0).min_h(0);

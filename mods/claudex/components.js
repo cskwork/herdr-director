@@ -8,7 +8,13 @@ export const directorIcon = (t, name, color = t.secondary, size = 18) =>
   svg("mods/claudex/brand/" + name + ".svg").flex_none().size(size).text_color(color);
 const label = (t, text, size = type.control) => div().font_family(t.type.ui).text_size(size).child(String(text));
 export const data = (t, text, size = type.code) => label(t, text, size).font_family(t.type.data);
-export const sectionLabel = (t, text) => data(t, [...text.toUpperCase()].join("\u2009"), 11).font_semibold().text_color(t.muted);
+export function sectionLabel(t, text) {
+  // GPUI has no tracking, and Menlo renders even a thin space at full width.
+  // Keep the spoken label intact and use a 1px gap only inside each word.
+  return h_flex().gap(7).font_family(t.type.data).text_size(12).font_semibold().text_color(t.muted)
+    .accessibility_label(text).children(text.toUpperCase().split(" ").map(word =>
+      h_flex().flex_none().gap(1).children([...word].map(letter => div().child(letter)))));
+}
 
 export function transition(t, el, property, timing) {
   // GPUI accepts named easing curves and numeric properties only.
@@ -101,11 +107,12 @@ export function toggle(t, id, text, checked, change, disabled = false) {
       .child(div().min_w(0).whitespace_normal().child(text)));
 }
 
-export function activitySignal(t, state, color = t.working) {
-  const active = state === "working";
+export function activitySignal(t, state) {
+  const active = state === "working" || state === "doing";
+  const color = active ? statusPillColor(t, state) : t.muted;
   const signal = h_flex().items_center().flex_none().gap(2).h(14);
   for (const height of [5, 10, 6, 14, 9, 4]) {
-    const bar = div().w(2).h(height).rounded(1).bg(active ? color : t.muted);
+    const bar = div().w(2).h(height).rounded(1).bg(color);
     if (active && !t.reducedMotion && bar.loop)
       bar.loop("height", { from: height / 2, to: height, period: motionMs.activityCycle, easing: "ease-in-out" });
     signal.child(bar);

@@ -87,11 +87,13 @@ test("activity and hover use native timing only while enabled, focus stays immed
   const { initControls, releaseControls, activitySignal, button, directorTheme, agentTile } = directorHost(element);
   for (const reduced of [false, true]) {
     const t = directorTheme(null, reduced);
-    for (const state of ["working", "waiting", "idle", "done"]) {
+    for (const state of ["working", "doing", "waiting", "idle", "done"]) {
       calls.length = 0;
       activitySignal(t, state);
+      const active = state === "working" || state === "doing";
+      assert.deepEqual(calls.filter(([m]) => m === "bg").map(([, color]) => color), Array(6).fill(active ? t[state] : t.muted));
       const loops = calls.filter(([m]) => m === "loop");
-      assert.equal(loops.length, state === "working" && !reduced ? 6 : 0);
+      assert.equal(loops.length, active && !reduced ? 6 : 0);
       assert.ok(loops.every(([, property, policy]) => property === "height" && policy.period === 1650));
     }
     const view = {};
