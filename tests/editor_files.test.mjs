@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as git from "../mods/claudex/gitstat.js";
 import * as terms from "../mods/claudex/terms.js";
@@ -16,7 +16,7 @@ function load(name, part, imports) {
 
 function ui() {
   const labels = [], clicks = new Map(), lists = [], heights = new Map();
-  const tooltips = [], loops = [];
+  const tooltips = [], loops = [], keys = new Map();
   let settingsCalls = 0, inRow = false;
   function element() {
     let id;
@@ -26,6 +26,7 @@ function ui() {
       if (method === "on_size_change") args[0]({ height: 600 }, { notify() {} });
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
+      if (method === "on_key_down") keys.set(id, args[0]);
       if (method === "tooltip") tooltips.push(args[0]);
       if (method === "loop") loops.push(args[0]);
       if (method === "on_click" || method === "on_item_click") {
@@ -48,7 +49,7 @@ function ui() {
     settings() { settingsCalls++; return { font_family: "Test", zoom: 1.5 }; },
     theme: () => ({}), shared: () => false, home: () => "/home", props: () => ({}),
   };
-  return { imports, labels, clicks, lists, heights, tooltips, loops, settingsCalls: () => settingsCalls };
+  return { imports, labels, clicks, keys, lists, heights, tooltips, loops, settingsCalls: () => settingsCalls };
 }
 
 function fixture(t) {
@@ -340,17 +341,150 @@ test("queued requests and waits do not mask missing devs", () => {
     assert.deepEqual(badges(changes), []);
 });
 
-function files(exec, store = new Map()) {
+function files(exec, store = new Map(), extra = {}) {
   const view = ui(), opened = [];
   const localStorage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)) };
   const FilesPart = load("files", "FilesPart", {
     TicketsPart: load("tickets", "TicketsPart", view.imports),
-    ...git, ...terms, fileState: git.stateOf, ...view.imports, exec, localStorage, openEditor: path => opened.push(path),
+    ...git, ...terms, fileState: git.stateOf, ...view.imports, exec, localStorage, openEditor: path => opened.push(path), ...extra,
   });
   const part = new FilesPart({ folder: () => "/repo" });
   Object.assign(part, { sel: "/repo", mainPath: "/repo", worktrees: [{ path: "/repo" }], tickets: { root: "/repo" }, ready: true });
   return { part, opened, ...view };
 }
+
+// Drive the actual Files handlers against a temporary linked checkout and the real creation command.
+function newFileFixture(t) {
+  const main = mkdtempSync(tmpdir() + "/claudex-files-"), root = main + "/linked";
+  mkdirSync(root);
+  t.after(() => rmSync(main, { recursive: true, force: true }));
+  const tasks = [], cx = { notify() {}, stop_propagation() {}, spawn(fn) { tasks.push(fn(cx)); } };
+  async function flush() { while (tasks.length) await tasks.shift(); }
+  const jumps = [], controls = {};
+  const view = files(async (cmd, args) => {
+    if (cmd === "python3") controls.beforeCreate?.();
+    return { code: 0, stdout: execFileSync(cmd, args, { encoding: "utf8", stdio: "pipe" }) };
+  }, new Map(), {
+    VirtualListScrollHandle: { new: () => ({ scroll_to_item: i => jumps.push(i) }) },
+    Input: { new: () => ui().imports.div() },
+    InputState: { new: ({ placeholder, value }) => {
+      const events = {};
+      return {
+        placeholder, value: () => value, on(key, fn) { events[key] = fn; },
+        set_selected_range(range) { this.range = range; }, focus() { this.focused = true; },
+        blur() { events.blur({}, cx); }, release() { this.released = true; },
+        type(text) { value = text; events.change({}, cx); }, submit() { events.submit({}, cx); },
+      };
+    } },
+  });
+  const { part, clicks } = view;
+  part.view.folder = () => main;
+  part.mainPath = main;
+  part.sel = root;
+  part.worktrees = [{ path: main, branch: "main" }, { path: root, branch: "claudex/topic" }];
+  part.stats = { root, items: [], sum: git.totals([]) };
+  part.refresh = cx => cx.spawn(() => part.loadTree(part.sel));
+  function draw() { clicks.clear(); view.labels.length = view.tooltips.length = 0; part.render(); }
+  function begin() { draw(); clicks.get("cxf-new")({}, cx); draw(); return part.newFile.input; }
+  return { ...view, main, root, cx, controls, jumps, flush, draw, begin };
+}
+
+test("Files + creates in the selected checkout, reveals the file in All and opens it like a click", async t => {
+  const { part, root, main, begin, opened, flush, jumps, clicks, cx, draw } = newFileFixture(t);
+  for (const rel of ["Makefile", "__proto__/more files/hello's.js", "Dockerfile"]) {
+    const input = begin();
+    assert.equal(input.placeholder, "path/to/name.ext");
+    assert.equal(input.focused, true);
+    input.type(rel);
+    input.submit();
+    await flush();
+    assert.equal(input.released, true);
+    assert.equal(readFileSync(root + "/" + rel, "utf8"), "");
+    assert.equal(existsSync(main + "/" + rel), false);
+    assert.equal(part.filter, "all");
+    assert.equal(part.selected, rel);
+    assert.equal(part.treeRowsCache[jumps.at(-1)].path, rel);
+    assert.equal(opened.at(-1), root + "/" + rel);
+  }
+  assert.equal(opened.length, 3);
+  assert.deepEqual([...part.folders], ["__proto__", "__proto__/more files"]);
+  draw();
+  clicks.get("cxf-tree")("d__proto__/more files", cx);
+  clicks.get("cxf-tree")("d__proto__/more files", cx);
+  await flush();
+  const prefill = begin();
+  assert.equal(prefill.value(), "__proto__/more files/");
+  assert.deepEqual(prefill.range, { start: prefill.value().length, end: prefill.value().length });
+});
+
+test("Files + warns only for devs on this worktree and cancels on Escape, blur or checkout switch", async t => {
+  const { part, root, main, begin, keys, cx, labels, tooltips, opened, flush } = newFileFixture(t);
+  part.devs = () => [root + "/src", main].map((cwd, i) => ({
+    state: "live", cwd, address: "t" + i, labels: { "claudex.number": String(i + 1) },
+  }));
+  const input = begin(), warning = "Dev #1 is working in this worktree";
+  assert.ok(tooltips.includes("New file in topic\n" + warning));
+  assert.ok(labels.includes(warning));
+  input.type("cancel.txt");
+  keys.get("cxf-new-row")({ key: "escape" }, cx);
+  assert.equal(input.released, true);
+  begin().blur();
+  assert.equal(part.newFile, null);
+  const stale = begin();
+  stale.type("cancel.txt");
+  part.select(main, cx);
+  stale.submit();
+  await flush();
+  assert.deepEqual(opened, []);
+  assert.deepEqual(readdirSync(root), []);
+  assert.deepEqual(readdirSync(main), ["linked"]);
+});
+
+test("Files + refuses unsafe paths before making folders and never follows parent symlinks", async t => {
+  const { part, root, main, begin, opened, flush, controls } = newFileFixture(t);
+  const input = begin();
+  let calls = 0;
+  controls.beforeCreate = () => calls++;
+  for (const rel of ["", "  ", "/", main + "/outside", "C:\\bad", "..", "src/../file", ".git", "a/.git/config",
+    ".GIT/hooks", "src/", "src//name", "a/.", "a\0b"]) {
+    input.type(rel);
+    input.submit();
+    await flush();
+    assert.match(part.newFile.error, /relative file path/);
+  }
+  assert.equal(calls, 0);
+  symlinkSync(main, root + "/link");
+  input.type("link/sub/file");
+  input.submit();
+  await flush();
+  assert.ok(part.newFile.error);
+  assert.deepEqual(readdirSync(root), ["link"]);
+  assert.deepEqual(readdirSync(main), ["linked"]);
+  assert.deepEqual(opened, []);
+});
+
+test("Files + preserves a concurrent writer, offers Open for a file and rejects a directory", async t => {
+  const { root, begin, controls, opened, flush, draw, clicks, labels, cx } = newFileFixture(t);
+  const input = begin();
+  mkdirSync(root + "/src");
+  input.type("src");
+  input.submit();
+  await flush();
+  draw();
+  assert.ok(labels.includes("Already exists"));
+  assert.ok(!clicks.has("cxf-open-existing"));
+  const file = root + "/src/config.json";
+  controls.beforeCreate = () => writeFileSync(file, "dev edits", { flag: "wx" });
+  input.type("src/config.json");
+  input.submit();
+  await flush();
+  draw();
+  assert.ok(labels.includes("Already exists"));
+  assert.deepEqual(opened, []);
+  clicks.get("cxf-open-existing")({}, cx);
+  assert.deepEqual(opened, [file]);
+  assert.equal(readFileSync(file, "utf8"), "dev edits");
+});
 
 test("Files puts the open count after Tickets and keeps loading, zero and error states", () => {
   const { part, labels, tooltips, clicks } = files();

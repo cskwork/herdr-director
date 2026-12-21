@@ -9,7 +9,7 @@
 // Refresh: watch the shown worktree, poll Git every 10 s and the project ticket count every 2 s on either tab.
 // Must not import main.js: the view it gets is the main class's instance (devs(), folder(), space(), onScreen()).
 import { div } from "gpui-kit";
-import { h_flex, v_flex, v_virtual_list, Scrollbar } from "gpui-base";
+import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input, InputState } from "gpui-base";
 import { exec, props, settings, terminals, theme, watchFolder } from "herdr";
 import { READ, EMPTY_TREE, RANK, parseWorktrees, parseNumstatZ, parseNameStatusZ, parseStatusZ, parseCounts, totals, devWorktree, stateOf as fileState } from "./gitstat.js";
 import { openEditor } from "./editor.js";
@@ -50,6 +50,28 @@ async function directory(path) {
   for (let i = 0; i + 1 < fields.length; i += 2) out.push({ name: fields[i + 1], dir: fields[i] === "d" });
   return out;
 }
+
+// Walk one directory at a time without following links out of the selected worktree.
+// O_EXCL decides who created the file even if a dev writes it at the same time.
+const CREATE_FILE = String.raw`
+import os, stat, sys
+root, path = sys.argv[1:]
+*parents, name = path.split("/")
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+folder = os.open(root, flags)
+for part in parents:
+    try:
+        os.mkdir(part, dir_fd=folder)
+    except FileExistsError:
+        pass
+    child = os.open(part, flags, dir_fd=folder)
+    os.close(folder)
+    folder = child
+try:
+    os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666, dir_fd=folder))
+except FileExistsError:
+    print("file" if stat.S_ISREG(os.lstat(name, dir_fd=folder).st_mode) else "exists")
+`;
 
 async function worktreeList(folder) {
   const wt = await exec("env", ["LC_ALL=C", "git", ...READ, "worktree", "list", "--porcelain"], { cwd: folder, timeout: 10000 });
@@ -115,6 +137,8 @@ export class FilesPart {
 
   async close() {
     this.closed = true;
+    this.endFile();
+    this.treeScroll?.release();
     const state = this.view.reviewState();
     if (state?.files === this) delete state.files;
     this.tickets?.closeForm();
@@ -135,6 +159,7 @@ export class FilesPart {
 
   switchTab(tickets, cx) {
     if (tickets === this.showTickets) return;
+    this.endFile();
     this.showTickets = tickets;
     localStorage.setItem(this.tabKey, tickets ? "tickets" : "files");
     this.cancelWatch();
@@ -149,6 +174,7 @@ export class FilesPart {
 
   // ── Saved view (per project): selected worktree, filter, base ──
   loadView() {
+    this.endFile();
     const all = Object.create(null);
     try { Object.assign(all, JSON.parse(localStorage.getItem(VIEW_KEY) || "{}")); } catch {}
     const v = all[this.view.folder()] || {};
@@ -166,6 +192,7 @@ export class FilesPart {
   select(path, cx) {
     this.reviewBranch = null;
     if (path !== this.sel) {
+      this.endFile();
       this.sel = path; this.stats = null; this.saveView();
       this.refresh(cx);
     }
@@ -240,6 +267,7 @@ export class FilesPart {
         this.local = wt.code !== 0 && /not a git repository/i.test(wt.stderr);
         const project = this.local ? folder : this.mainPath;
         if (!project) {
+          this.endFile();
           this.cancelWatch();
           // A failed worktree lookup shouldn't discard a draft for the known checkout.
           if (!this.tickets?.form) this.tickets = null;
@@ -260,6 +288,7 @@ export class FilesPart {
           this.reviewBranch = null;
         }
         if (!list.some((w) => w.path === this.sel)) this.sel = devWorktree(folder, list) || project;
+        if (this.newFile && (this.local || this.newFile.root !== this.sel)) this.endFile();
         if (this.local) this.stats = null;
         if (this.showTickets) return;
         if (this.local) { this.cancelWatch(); await this.loadTree(folder); return; }
@@ -338,12 +367,22 @@ export class FilesPart {
   }
 
   // ── "All": a lazy tree of the selected worktree ──
+  resetTree(root) {
+    if (this.treeRoot === root) return;
+    this.treeRowsCache = this.selected = this.reveal = null;
+    this.treeRoot = root; this.entries = new Map(); this.folders = new Set();
+  }
   async loadTree(root) {
-    if (this.treeRoot !== root) { this.treeRowsCache = null; this.treeRoot = root; this.entries = new Map(); this.folders = new Set(); }
+    this.resetTree(root);
     this.limited = false;
     for (const path of ["", ...this.folders]) {
       if (this.closed || this.showTickets || this.treeRoot !== root) return;
       await this.loadFolder(path, root);
+    }
+    if (this.reveal && !this.closed && this.treeRoot === root) {
+      this.treeRowsCache = this.treeRows("", 0, []);
+      const index = this.treeRowsCache.findIndex(row => row.path === this.reveal);
+      if (index >= 0) { this.treeScroll.scroll_to_item(index, "center"); this.reveal = null; }
     }
   }
   async loadFolder(path, root) {
@@ -364,6 +403,8 @@ export class FilesPart {
   }
   toggleFolder(path, cx) {
     this.treeRowsCache = null;
+    this.reveal = null;
+    this.selected = this.folders.has(path) ? parent(path) : path;
     if (this.folders.has(path)) {
       for (const f of [...this.folders]) if (f === path || f.startsWith(`${path}/`)) { this.folders.delete(f); this.entries.delete(f); }
     } else {
@@ -379,7 +420,82 @@ export class FilesPart {
 
   open(rel) {
     if (!this.sel) return;
+    if (this.treeRoot === this.sel) this.selected = rel;
     openEditor(`${this.sel}/${rel}`, { space: (props() || {}).space, folder: this.view.folder(), root: this.sel });
+  }
+
+  // ── New file ──
+  endFile() {
+    const form = this.newFile;
+    if (!form) return;
+    this.newFile = null;
+    form.input.blur();
+    form.input.release();
+  }
+
+  beginFile(cx) {
+    if (this.newFile) return this.newFile.input.focus();
+    const selected = this.filter === "all" && this.treeRoot === this.sel ? this.selected || "" : "";
+    const dir = this.folders.has(selected) ? selected : parent(selected);
+    const value = dir && this.folders.has(dir) ? dir + "/" : "";
+    const input = InputState.new({ placeholder: "path/to/name.ext", value });
+    const form = this.newFile = { root: this.sel, input };
+    input.set_selected_range({ start: value.length, end: value.length });
+    input.on("change", (_e, cx) => { form.error = form.existing = null; cx.notify(); });
+    input.on("submit", (_e, cx) => this.submitFile(form, cx));
+    input.on("blur", (_e, cx) => { if (this.newFile === form) { this.endFile(); cx.notify(); } });
+    input.focus();
+    cx.notify();
+  }
+
+  submitFile(form, cx) {
+    if (this.newFile !== form || form.root !== this.sel || form.busy) return;
+    const rel = form.input.value();
+    if (!rel.trim() || rel.includes("\0") || /^(?:[a-z]:[\\/]|\\\\)/i.test(rel)
+      || rel.split("/").some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
+      form.error = "Enter a relative file path without .. or .git";
+      cx.notify(); return;
+    }
+    form.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("python3", ["-I", "-c", CREATE_FILE, form.root, rel], { timeout: 5000 });
+        if (this.newFile !== form || form.root !== this.sel) return;
+        if (r.code !== 0) throw new Error(r.stderr?.trim().split("\n").pop() || "Cannot create file");
+        if (r.stdout.trim()) {
+          form.error = "Already exists";
+          if (r.stdout.trim() === "file") form.existing = rel;
+        } else {
+          this.endFile();
+          this.resetTree(form.root);
+          const dirs = [];
+          for (let dir = parent(rel); dir; dir = parent(dir)) dirs.push(dir);
+          for (const dir of dirs.reverse()) this.folders.add(dir);
+          this.treeScroll ??= VirtualListScrollHandle.new();
+          this.reveal = rel;
+          this.filter = "all"; this.saveView(); this.refresh(cx);
+          this.open(rel);
+        }
+      } catch (e) { form.error = cut(String(e?.message ?? e), 200); }
+      finally { form.busy = false; if (!this.closed) cx.notify(); }
+    });
+  }
+
+  newFileRow(t, form, warnings) {
+    return v_flex().id("cxf-new-row").flex_none().px(4).py(3).gap(3).text_size(11.5)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") { cx.stop_propagation(); this.endFile(); cx.notify(); }
+      })
+      .on_mouse_down_out((_e, cx) => { this.endFile(); cx.notify(); })
+      .children(warnings.map(text => div().text_color(t.ansi3).child(text)))
+      .child(div().h(26).px(6).rounded(5).border_1().border_color(form.error ? t.ansi1 : t.accent)
+        .cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(Input.new(form.input).h_full().w_full().text_size(12.5).text_color(t.foreground)))
+      .when(Boolean(form.error), el => el.child(h_flex().items_center().gap(6)
+        .child(div().text_color(t.ansi1).child(form.error))
+        .when(Boolean(form.existing), row => row.child(this.seg(t, "cxf-open-existing", "Open", false, form.existing, cx => {
+          if (form === this.newFile) { this.endFile(); this.open(form.existing); cx.notify(); }
+        }).on_mouse_down("left", (_e, cx) => cx.stop_propagation())))));
   }
 
   // ── Drawing ──
@@ -415,14 +531,17 @@ export class FilesPart {
     const dot = div().id(`cxf-dev-${d.address}`).size(6).flex_none().rounded_full().tooltip(tip)
       .bg(st === "working" ? "#4ade80" : st === "blocked" ? t.ansi3 : t.dim)
       .when(st === "working", (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
-    return { dot, tip };
+    return { dot, tip, name };
   }
 
-  wtChip(t, w, devs, live) {
-    const on = w.path === this.sel, isMain = w.path === this.mainPath;
-    const name = isMain ? w.branch || w.head?.slice(0, 7) || "detached"
+  worktreeName(w) {
+    return w.path === this.mainPath ? w.branch || w.head?.slice(0, 7) || "detached"
       : w.branch ? w.branch.replace(/^claudex\//, "") : base(w.path);
-    const tags = devs.map((d) => this.devTag(t, d, live));
+  }
+
+  wtChip(t, w, tags) {
+    const on = w.path === this.sel, isMain = w.path === this.mainPath;
+    const name = this.worktreeName(w);
     const tip = [isMain ? "Main checkout" : "", w.path, w.branch ? `Branch ${w.branch}` : w.detached ? "Detached HEAD" : "",
       ...tags.map((tag) => tag.tip)].filter(Boolean).join("\n");
     return h_flex().id(`cxf-wt-${w.path}`).flex_none().max_w_full().gap(5).px(7).h(22).items_center().rounded(7)
@@ -433,20 +552,24 @@ export class FilesPart {
       .child(div().min_w(0).truncate().child(name));
   }
 
-  selector(t) {
+  worktreeTags(t) {
     const paths = this.worktrees.map((w) => w.path), byWt = new Map();
     const devs = this.devs(), live = TicketsPart.liveDevs(this.tickets?.root || this.mainPath, devs);
     for (const d of devs) {
       const p = devWorktree(d.cwd || d.foreground?.cwd, paths);
-      if (p) { if (!byWt.has(p)) byWt.set(p, []); byWt.get(p).push(d); }
+      if (p) { if (!byWt.has(p)) byWt.set(p, []); byWt.get(p).push(this.devTag(t, d, live)); }
     }
+    return byWt;
+  }
+
+  selector(t, byWt = this.worktreeTags(t)) {
     const mine = (w) => w.path === this.mainPath || w.path === this.sel || byWt.has(w.path)
       || (this.mainPath && w.path.startsWith(`${this.mainPath}/.claudex/worktrees/`));
     const many = this.worktrees.length > FEW_WORKTREES;
     const shown = many && !this.allWorktrees ? this.worktrees.filter(mine) : this.worktrees;
     const hidden = this.worktrees.length - shown.length;
     return h_flex().flex_none().flex_wrap().gap(4).px(8).py(5).items_center().border_b_1().border_color(t.border)
-      .children(shown.map((w) => this.wtChip(t, w, byWt.get(w.path) || [], live)))
+      .children(shown.map((w) => this.wtChip(t, w, byWt.get(w.path) || [])))
       .when(many && (hidden > 0 || this.allWorktrees), (el) => el.child(this.seg(t, "cxf-wt-more", this.allWorktrees ? "Fewer" : `+${hidden}`, false,
         this.allWorktrees ? "Show the main checkout, Claudex worktrees and worktrees with a dev only" : "Show every worktree of the repository",
         (cx) => { this.allWorktrees = !this.allWorktrees; cx.notify(); })));
@@ -484,6 +607,7 @@ export class FilesPart {
     const color = entry.dir ? fade(gitColor(state, t), "b3") : gitColor(state, t);
     const nums = this.counts(t, entry.dir ? S?.dirLines?.[path] : it, entry.dir, font);
     return h_flex().id(`cxf-t-${path}`).h(24).flex_none().pl(6 + depth * 14).pr(6).gap(6).items_center().rounded(5).cursor_pointer()
+      .when(path === this.selected, el => el.bg(t.selected || t.hover))
       .hover((s) => s.bg(t.hover))
       .child(div().w(10).flex_none().text_size(10).text_color(t.dim).child(entry.dir ? (open ? "▾" : "▸") : ""))
       .child(div().flex_1().min_w(0).truncate().when(Boolean(color), (el) => el.text_color(color)).child(entry.dir ? `${entry.name}/` : entry.name))
@@ -503,6 +627,7 @@ export class FilesPart {
       .child(v_virtual_list(id, count, 24, key, ({ start, end }) => rows.slice(start, end)
         .map((row) => tree ? this.treeRow(t, row, font, S) : this.fileRow(t, row, font)))
         .w_full().h(Math.max(1, (this.viewportHeight || 0) / (s.zoom || 1))).flex_none()
+        .when(Boolean(tree && this.treeScroll), el => el.track_scroll(this.treeScroll))
         .on_item_click((key, cx) => {
           if (root !== this.sel || (!this.local && !this.mainPath)) return;
           if (key[0] === "f") this.open(key.slice(1));
@@ -604,7 +729,10 @@ export class FilesPart {
     if (!w && this.error) return root.child(list.child(note(this.error, t.ansi1)));
     if (!this.local && !w) return root.child(list.child(note("Loading…")));
     if (this.local) return this.renderTree(root, list, note, t);
-    root.child(this.selector(t));
+    const tags = this.worktreeTags(t);
+    const warnings = (tags.get(this.sel) || []).map(tag => `${tag.name} is working in this worktree`);
+    const tip = [`New file in ${this.worktreeName(w)}`, ...warnings].join("\n");
+    root.child(this.selector(t, tags));
     const isMain = this.sel && this.sel === this.mainPath;
     const mainName = this.worktrees.find((x) => x.path === this.mainPath)?.branch || "main";
     root.child(h_flex().flex_none().flex_wrap().gap(4).px(8).py(4).items_center()
@@ -613,8 +741,11 @@ export class FilesPart {
           `This worktree's commits and uncommitted work, from where it left ${mainName}`, (cx) => this.setBase("branch", cx)))
         .child(this.seg(t, "cxf-base-head", "Uncommitted", this.baseMode === "head", "Only the changes not committed yet (vs HEAD)", (cx) => this.setBase("head", cx))))
       .child(div().flex_1())
-      .child(this.seg(t, "cxf-filter-changed", "Changed", this.filter === "changed", "Changed files only", (cx) => this.setFilter("changed", cx)))
-      .child(this.seg(t, "cxf-filter-all", "All", this.filter === "all", "Every file, with the counts of the changed ones", (cx) => this.setFilter("all", cx))));
+      .child(h_flex().flex_none().gap(4)
+        .child(this.seg(t, "cxf-filter-changed", "Changed", this.filter === "changed", "Changed files only", (cx) => this.setFilter("changed", cx)))
+        .child(this.seg(t, "cxf-filter-all", "All", this.filter === "all", "Every file, with the counts of the changed ones", (cx) => this.setFilter("all", cx)))
+        .child(this.seg(t, "cxf-new", "+", Boolean(this.newFile), tip, cx => this.beginFile(cx)).text_size(15).text_color(t.foreground))));
+    if (this.newFile) list.child(this.newFileRow(t, this.newFile, warnings));
     if (S && !S.error) {
       root.child(h_flex().id("cxf-totals").flex_none().px(10).h(22).gap(5).items_center().text_size(11.5).text_color(t.dim).tooltip(S.label)
         .child(div().flex_none().child(`${plural(S.sum.files, "file")} ·`))

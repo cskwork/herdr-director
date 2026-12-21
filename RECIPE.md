@@ -96,7 +96,7 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      prefix). Each dev has a 6px state dot before the branch name, green `#4ade80` while working. Hover over
      the chip for the checkout path, branch and each dev's number, slug, task and open tickets. Hover over
      a dot for one dev's details. Below the chips are `Since <branch>` / `Uncommitted` for a dev worktree,
-     `Changed` / `All`, a total line
+     `Changed` / `All` and **+** (New file), a total line
      (`12 files · +340 −25`), and the files: name, folder dim, `+n` in `ansi2`, `−n` in `ansi1`, and a status
      letter (M `ansi3`, A `ansi2`, D `ansi1`, R `ansi6`, U conflict in `ansi9`). Outside Git, a plain tree of the folder.
    - **Tickets** shows the open count, **+ New** and **Show done** above a compact list. Each ticket
@@ -245,6 +245,12 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   Closing Board leaves the Claudex layout intact.
 - **Side panel → Files**: click a worktree chip to show that worktree. Files remembers the selection per folder
   and checks it against the next successful Git worktree listing. Click a file to open it in the editor.
+  Click **+** beside **All** and type a relative path, with or without an extension. In **All** the field
+  starts in the selected folder. Otherwise it starts at the worktree root. The tooltip names the worktree,
+  and both the tooltip and the field warn when a dev is working there. Enter creates missing folders and
+  an empty file, selects it in **All** and opens it in the editor. Esc or leaving the field cancels.
+  Absolute paths, `..`, `.git`, empty names and trailing slashes are refused. Creation skips symbolic links
+  and never overwrites an existing file. **Already exists** offers **Open** for a regular file.
   Git is polled every 10 s and on folder changes, the ticket count every 2 s.
 - **Editor**: Ctrl+S saves, Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, `Aa` = match case), Ctrl+G goes
   to `42` or `42:7`, Esc closes the bar. A file changed on disk reloads silently, or shows **Reload (discard my
