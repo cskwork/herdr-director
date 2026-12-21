@@ -299,6 +299,34 @@ test("remote launcher and restored copies reject identical local paths before an
   assert.match(h.init(space).unavailable, /local space/);
 });
 
+test("project maintenance blocks first open, including Files and ticket delivery, until a verified retry", async () => {
+  for (const part of ["main", "files", "board", "head"]) {
+    const h = host();
+    h.files["/app/data/director/install.json"] = JSON.stringify({ schema: 3 });
+    const gates = [];
+    h.exec = (cmd, args) => {
+      if (cmd === "python3" && args[1]?.endsWith("migration/runtime.py")) {
+        gates.push([...args]);
+        return { code: 1, stderr: "Project busy" };
+      }
+    };
+    const view = h.init({ ...space, part });
+    await h.drain();
+    assert.equal(view.unavailable, "Project busy");
+    assert.ok(!view.ready && !view.sub);
+    assert.deepEqual(gates, [["-B", "/app/data/director/migration/runtime.py", "/app", "/project"]]);
+    assert.equal(h.keys.length + h.writes.length + h.calls.length, 0);
+  }
+  const h = host();
+  h.files["/app/data/director/install.json"] = JSON.stringify({ schema: 3 });
+  h.exec = (cmd, args) => args[1]?.endsWith("migration/runtime.py")
+    ? { code: 0, stdout: JSON.stringify({ root: "/main", git: true }) } : undefined;
+  const view = h.init(space);
+  await h.drain();
+  assert.equal(view.ready, true);
+  assert.equal(view.project, "/main");
+});
+
 test("split markers disambiguate concurrent splits, survive reload and never adopt a user's extra terminal", async () => {
   const h = host(), v = h.init(space);
   await h.drain();
@@ -2096,6 +2124,7 @@ test("Settings migrates legacy permission, selects and saves a basic default and
   assert.ok(!view.swapArmed);
   assert.equal(view.accessOf({ engine: "gemini", mode: "yolo" }), null);
   const files = h.init({ ...space, part: "files" });
+  await h.drain();
   files.sub.devTag({}, { address: "t5", labels: { "director.engine": "gemini" } }, "/project");
   assert.match(h.tips["director-files-dev-t5"], /Gemini/);
   await h.drain();

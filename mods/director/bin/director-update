@@ -292,7 +292,11 @@ def installation_locks(data: Path, *, inherit=False, maintenance=False):
     first = acquire(gate, fds[0])
     try:
         check_layout()
-        data.mkdir(exist_ok=True)
+        if maintenance:
+            if not data.is_dir():
+                raise ValueError(f"Installation moved while acquiring locks: {data}")
+        else:
+            data.mkdir(exist_ok=True)
         second = acquire(lock, fds[1])
     except BaseException:
         if fds[0] is None:
@@ -349,15 +353,7 @@ def apply(path: Path, source: str, current: str, manifest: dict, gate_fd: int, l
     env = dict(os.environ, _DIRECTOR_GATE_FD=str(gate_fd), _DIRECTOR_LOCK_FD=str(lock_fd),
                HERDR_APP_HOME=str(path.parents[2]))
     if namespace_change(source, previous, target):
-        # Only the already installed preparation release may run before the switch.
-        helper = Path(source) / "migration/upgrade.py"
-        if (not helper.is_file() or helper.is_symlink() or (Path(source) / "migration").is_symlink()
-                or not git(source, "ls-files", "--", "migration/upgrade.py")
-                or git(source, "ls-files", "--others", "--", "migration/*.py")):
-            raise ValueError("Maintenance required. Review the upgrade helper before updating.")
-        result = subprocess.run([sys.executable, "-B", helper, "--stage", target], cwd=source, env=env,
-                                pass_fds=(gate_fd, lock_fd), capture_output=True, text=True)
-        raise ValueError(result.stderr.strip() or "Maintenance required. Checkout unchanged.")
+        raise ValueError("The target uses a different installation schema. Review migration before changing the checkout.")
     if "--link" in flags:
         require_idle(path.parent)
     git(source, "merge", "--ff-only", "--no-overwrite-ignore", target)

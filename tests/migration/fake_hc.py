@@ -8,7 +8,9 @@ from pathlib import Path
 state = Path(os.environ["MIGRATION_TEST_CORE"])
 args = [a for a in sys.argv[1:] if a != "--json"]
 terms = json.loads((state / "terminals.json").read_text())
-if args == ["ls"]:
+if args == ["server", "status"]:
+    print(json.dumps({"core": {"id": "test-" + os.environ["HC_SESSION"]}}))
+elif args == ["ls"]:
     print(json.dumps({"terminals": [{"address": t["address"], "state": t["state"]} for t in terms]}))
 elif len(args) == 2 and args[0] == "get":
     print(json.dumps(next(t for t in terms if t["address"] == args[1])))

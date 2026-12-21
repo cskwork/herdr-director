@@ -34,7 +34,6 @@ The invoice export is ready for review.*
 
 Director is free and [open source](LICENSE). Agents use your existing plans.
 
-*Formerly Claudex.*
 
 ## Who it's for
 
@@ -66,7 +65,7 @@ faster. Hover over an agent badge in the Dev team header to check [usage](#usage
 
 ### 1. Install
 
-Clone the repository. Existing clones of `herdr-claudex` keep working: GitHub redirects the old URL.
+Clone the repository.
 
 ```bash
 git clone https://github.com/leo-kling/herdr-director.git
@@ -222,9 +221,9 @@ answer or disappears, when the last dependency or decision clears, or when a rea
 untouched for two minutes. Keep the Director tab open. You can switch tabs or hide the window. The Board header shows
 the number of pending events and when Director last woke the lead.
 
-Director waits for the lead to be idle and groups updates into one `Claudex: event` message.
+Director waits for the lead to be idle and groups updates into one `Director: event` message.
 These reminders grant no permissions. Your own ticket actions still arrive separately as
-`Claudex: the user` messages when the Director tab is visible.
+`Director: the user` messages when the Director tab is visible.
 
 #### Follow GitHub CI
 
@@ -394,9 +393,9 @@ Outside Git, click **Start anyway** to allow recovery.
 ### What carries over when you switch leads
 
 At startup and after **⇄ Swap**, the lead runs `director-dev context`. It reads the same local files
-from the main checkout across all worktrees. Keep `.claudex/` out of Git and keep secrets out of these files.
+from the main checkout across all worktrees. Keep `.director/` out of Git and keep secrets out of these files.
 
-| File in `.claudex/` | What it holds |
+| File in `.director/` | What it holds |
 |---|---|
 | `lead-state.md` | Active tickets and devs, waits, recent requests and next steps, with a timestamp and the engine name |
 | `memory.md` | Project facts and preferences shared across engines, one per line |
@@ -409,7 +408,7 @@ Run `director-dev memory add "Reply in French"`, `director-dev memory show` or
 
 The read-only context also shows Claude's project memory index and the other engines' global and
 repository instructions, with paths. To choose the instruction files yourself, set
-`"shared_instructions": ["~/rules.md", "docs/preferences.md"]` in Herdr's `data/claudex/config.json`.
+`"shared_instructions": ["~/rules.md", "docs/preferences.md"]` in Herdr's `data/director/config.json`.
 This list replaces the defaults. Use `[]` to omit instructions. See the [limits and file selection](CONTRACT.md#shared-lead-context).
 
 ### Usage limits
@@ -422,7 +421,7 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
 
 ## Safety and control
 
-- **Isolation.** Each dev works in `.claudex/worktrees/<slug>` on its own `claudex/<slug>` branch and commits
+- **Isolation.** Each dev works in `.director/worktrees/<slug>` on its own `director/<slug>` branch and commits
   only there. Your working files stay untouched until a merge.
 - **Review.** The lead reads every diff and reruns the checks itself. Merges target the branch you had checked
   out when the task started.
@@ -447,12 +446,45 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
 
 ### Upgrading from Claudex
 
-Use `director-dev`, `director-ticket` and the other `director-*` commands, including when
-following an older brief. Claude Code uses the `director` skill. See the maintenance procedure
-below before updating a linked checkout.
+Existing clones of `herdr-claudex` still work through GitHub’s redirect. Keep the clone and
+its history. Use the same `HERDR_APP_HOME`, cache and account directories throughout.
 
-Every `CLAUDEX_*` environment variable also accepts `DIRECTOR_*`. Set one spelling per option.
-If both differ, the old value wins with a warning, even when it is empty.
+1. Save drafts and the lead handoff. Finish dev work, exit agents, feeds and waiters, then quit
+   all windows using this home or local core. Leave the core running. Stop other cache writers.
+   A hidden or idle agent can still
+   hold old paths. Nothing will automatically interrupt or acknowledge it. Replace `CLAUDEX_*`
+   overrides with their `DIRECTOR_*` equivalents, including any empty statusline override.
+2. Before pulling, fetch and review the upstream revision. Run these commands in the clean
+   installation clone, with `HC_SESSION` set to the exact local session used by the closed window.
+   Inspect the plan before continuing. Stop if any command fails.
+
+   ```bash
+   git fetch
+   target=$(git rev-parse '@{upstream}')
+   helper=$(mktemp -d)
+   git archive "$target" migration mods/director/bin/director-update | tar -xf - -C "$helper"
+   python3 -B "$helper/migration/upgrade.py" --plan --target "$target" --session "${HC_SESSION:?}"
+   python3 -B "$helper/migration/upgrade.py" --resume --target "$target" --session "$HC_SESSION"
+   ./install.sh --migrate --session "$HC_SESSION"
+   ```
+
+3. If an earlier updater already pulled, let it exit. Linked commands can be temporarily unavailable.
+   Run `./install.sh` from the updated clone for a recovery command. Use the printed helper with
+   `--plan`, then `--resume`, then run the last command above. Keep the private recovery folder
+   under `data/.director-migration/`. A missing ownership manifest requires the verified previous
+   installer before migration.
+4. Reopen Herdr. Each project moves on first use. If a project is busy, finish its old sessions and
+   reopen it. Other projects can proceed. Review retained sessions before restarting a lead.
+   Read the current playbook, run `director-dev lead-sync --ack`, then `director-dev context`.
+   Use current command names even when a historical brief shows an older spelling.
+
+Repeat the interrupted step to resume. To undo preparation before the clone has advanced, use
+`python3 -B "$helper/migration/upgrade.py" --rollback --session "$HC_SESSION"`.
+After the clone advances, close Herdr and stop writers again, make every migrated project
+available and run `./install.sh --rollback` before another release update. A conflicting file
+or document stops recovery. Keep the journal and resolve the reported
+conflict before retrying. The checkout stays at its current revision and previous links stay pinned.
+Unsaved overlays and live agent memory cannot be restored.
 
 ### Getting updates
 
@@ -476,19 +508,6 @@ defer the pull if a lead or dev is busy, a notification is pending or Director c
 session status. Retry when idle. Let sends finish and avoid starting work during the pull.
 For the first upgrade from an older updater, or before pulling by hand, wait for all projects
 to be idle yourself. Git's automatic reinstall hook runs after the checkout has changed.
-
-**Maintenance required** means a release changes the installation paths. Let the updater exit,
-finish all sessions, save drafts and close the app. Keep the same Herdr home. Run the printed
-`--plan` command to inspect the revision, then `--resume` to prepare the upgrade. The helper
-under `data/.director-migration/` verifies the installed commit and pins managed links to
-a private copy before advancing the checkout. Preparation leaves project and app data in place.
-Use the same helper with `--rollback` or run `./install.sh --rollback` to undo preparation.
-If the checkout has moved, the old files stay pinned so the commands still work.
-
-Older updaters and manual pulls can remove linked files before the installer starts.
-If tools disappear, run `./install.sh` from the updated clone for the standalone recovery command.
-Keep the clone, its Git history and the private recovery directory. Recovery stops if it cannot
-verify the original installation. Avoid starting work until maintenance finishes.
 
 **Lead outdated** means the running lead has an older or unknown playbook. **Lead hasn't read
 the playbook** means Director has no acknowledgement of the current playbook after the first
@@ -517,7 +536,7 @@ Director only retargets links it owns. It skips occupied Director command and sk
 `--backup`. Resolve the conflict before using that command or skill.
 If a foreign command is inside the mod itself, installation stops to keep that directory intact.
 
-Director keeps its data in `~/.config/herdr-app/data/claudex/` (Herdr's default). The installer records
+Director keeps its data in `~/.config/herdr-app/data/director/` (Herdr's default). The installer records
 its files in `install.json` there and backs up files you edited under `backup/` before replacing them.
 If it reports a conflict with files it didn't install, inspect the paths first. Then run
 `./install.sh --backup` to back up those files and continue.
@@ -594,7 +613,7 @@ command-line tools and file formats. See [the brand guide](docs/BRAND.md) for as
 ### UI sandbox
 
 `scripts/ui-sandbox start` opens a separate Herdr window so you can review the tab without touching your own.
-It installs this checkout into a private Herdr home under `/tmp/claudex-ui-sandbox` with its own herdr-core,
+It installs this checkout into a private Herdr home under `/tmp/director-ui-sandbox` with its own herdr-core,
 creates a sample "acme-shop" Git project with worktrees and about 25 tickets in every status, and starts a
 stand-in lead and four stand-in devs on Claude Code, Codex and Antigravity that call no model. Every command runs
 with the sandbox's own `HOME` and fake `claude`, `codex` and `agy`, so your accounts, keyring and Herdr window are
@@ -611,7 +630,7 @@ scripts/ui-sandbox stop               # close the window, end its core, delete t
 
 To use another folder, set `DIRECTOR_UI_SANDBOX` to an unused path and keep it set through `stop`.
 Even with a long path, the window and terminal sockets stay within macOS's 103-byte limit.
-The script creates a short link under `/tmp/cx-<hash>` to the sandbox and removes it on `stop`.
+The script creates a short link under `/tmp/dr-<hash>` to the sandbox and removes it on `stop`.
 Run `scripts/ui-sandbox env` to see the paths and session it uses.
 
 The window must be on screen, so keep your desktop unlocked. Run `scripts/ui-sandbox --help` for every option.

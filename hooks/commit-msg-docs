@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Claudex README hook
+# Director README hook
 # Let an existing hook reject the commit or edit the message before we check it.
 set -eo pipefail
-if [ -x "$0.pre-claudex" ]; then
-  "$0.pre-claudex" "$@"
+if [ -x "$0.pre-director" ]; then
+  "$0.pre-director" "$@"
 fi
 
 [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] || exit 0
@@ -14,16 +14,16 @@ check_docs() {
   while IFS= read -r -d '' path; do
     case "$path" in
       README.md) readme=yes ;;
-      install.sh|mods/director/*|skill/*) [ -n "$first" ] || first="$path" ;;
+      install.sh|migration/*|hooks/*|mods/director/*|skill/*) [ -n "$first" ] || first="$path" ;;
     esac
   done
   if [ "$readme" = yes ] || [ -z "$first" ]; then return 0; fi
   if git interpret-trailers --parse < "$1" | grep -E '^Docs:[[:space:]]*[^[:space:]]' >/dev/null; then
     return 0
   fi
-  printf 'Claudex: %q changed. Update and stage README.md or add a "Docs: <reason>" trailer.\n' "$first" >&2
+  printf 'Director: %q changed. Update and stage README.md or add a "Docs: <reason>" trailer.\n' "$first" >&2
   return 1
 }
 
 # Include both sides of renames, even when a file moves out of a guarded directory.
-git diff --cached --no-renames --name-only -z -- README.md install.sh mods/director/ skill/ | check_docs "$1"
+git diff --cached --no-renames --name-only -z -- README.md install.sh migration/ hooks/ mods/director/ skill/ | check_docs "$1"

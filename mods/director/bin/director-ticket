@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import runpy
 import secrets
 import stat
 import subprocess
@@ -46,7 +47,25 @@ class Refused(ValueError):
     """A request the current state does not allow (exit 4)."""
 
 
+def gate_project(root: Path, data: Path | None = None, *, creating=False) -> None:
+    """Installed shell copies and the mod use the same private coordinator."""
+    data = data or Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app") / "data/director"
+    if os.path.lexists(data.parent / ".director-migration/active"):
+        raise ValueError("Director maintenance in progress")
+    helper = data / "migration/runtime.py"
+    if helper.is_file():
+        runpy.run_path(str(helper))["migrate"](data.parents[1], root, creating=creating)
+    elif (data.parent / ".director-migration/current").exists():
+        raise ValueError(f"Missing project migration helper: {helper}")
+
+
 def project_root(cwd: Path) -> Path:
+    root = main_checkout(cwd)
+    gate_project(root)
+    return root
+
+
+def main_checkout(cwd: Path) -> Path:
     """The main working tree, also from a linked worktree, a submodule or a separate Git directory.
 
     A bare repository has no main working tree: its tickets live beside it, as before. Outside Git, cwd.
@@ -86,6 +105,8 @@ class Folder:
         rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         try:
             if create:
+                if not os.path.lexists(root / ".director"):
+                    gate_project(root, creating=True)
                 try:
                     os.mkdir(".director", 0o777, dir_fd=rfd)
                 except FileExistsError:
@@ -1712,6 +1733,7 @@ def main(argv: list[str]) -> int:
             args.comment = args.comment.strip()
             if not 1 <= len(args.comment) <= 4000:
                 raise ValueError("comment must contain 1 to 4000 characters after trimming")
+        root_path = project_root(args.root)
         if args.cmd == "progress":
             try:
                 args.dev = branch_slug(args.root)
@@ -1719,7 +1741,6 @@ def main(argv: list[str]) -> int:
                 if args.id is None:
                     raise
                 args.dev = None
-        root_path = project_root(args.root)
         root = os.path.realpath(root_path)
         if args.cmd == "ack" and args.kind in AWAY_EVENTS:
             return ack_away(root, args)

@@ -3,8 +3,13 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import sys
+
+DATA = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app") / "data/director"
+HELPER = DATA / "migration/runtime.py"
+runtime = runpy.run_path(str(HELPER)) if HELPER.is_file() else {}
 
 TAIL = 1024 * 1024
 LINE = 128 * 1024
@@ -77,6 +82,8 @@ def message(entry, engine):
         content = " ".join(b["text"] for b in content if isinstance(b, dict)
                            and b.get("type") == block_type and isinstance(b.get("text"), str))
     text = plain(content, 480)
+    if runtime and runtime["historical_message"](text):
+        return
     if not text or text.startswith(("<", "# AGENTS.md", "Director:", "[Request interrupted",
                                     "You are the Director lead for ", "You are the Director tech lead of ")):
         return
@@ -162,6 +169,8 @@ def last_checks(meta):
 
 
 def snapshot(root, cwd, session):
+    if runtime:
+        runtime["migrate"](DATA.parents[1], Path(root))
     meta = Path(root) / ".director"
     result = {}
     errors = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError)

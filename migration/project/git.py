@@ -245,13 +245,15 @@ class Repo:
         return {"head": fields["HEAD"], "branch": name, "tip": self._tip(name) if name else None,
                 "snapshot": _snapshot(path, admin), "gitfile": (path / ".git").read_text()}
 
-    def plan(self, meta, stage):
+    def plan(self, meta, stage, *, downgrade=False):
         self.inventory()
         self.untracked(stage)
         has_metadata = exists(meta)
         old = self.root / ".claudex"
         new = self.root / ".director"
-        prefix = "claudex/" if meta == old else "director/"
+        if downgrade:
+            old, new = new, old
+        prefix = meta.name[1:] + "/"
         moves, returns, branches, paths = [], [], [], set()
         for path in self.trees:
             if path == self.root:
@@ -275,15 +277,16 @@ class Repo:
                                   "args": {"src": str(source), "dst": str(dest), "slug": slug},
                                   "before": dict(snapshot, path=str(source), backlink=str(source / ".git") + "\n"),
                                   "after": dict(snapshot, path=str(dest), backlink=str(dest / ".git") + "\n")})
+        source_prefix, dest_prefix = old.name[1:] + "/", new.name[1:] + "/"
         for name in self.refs:
-            if not has_metadata and name.startswith("director/") and slug_ok(name[9:]):
+            if not has_metadata and name.startswith(dest_prefix) and slug_ok(name[len(dest_prefix):]):
                 raise ValueError(f"orphan branch {name} in {self.root}")
-            if not name.startswith("claudex/") or not slug_ok(name[8:]):
+            if not name.startswith(source_prefix) or not slug_ok(name[len(source_prefix):]):
                 continue
             if meta != old or not has_metadata:
                 raise ValueError(f"orphan branch {name} in {self.root}")
-            slug = name[8:]
-            target = "director/" + slug
+            slug = name[len(source_prefix):]
+            target = dest_prefix + slug
             before = self._branch_state(name, target)
             if self.owners.get(name) in paths:
                 before["owner"] = str(new / "worktrees" / slug)
@@ -291,12 +294,14 @@ class Repo:
                              "before": before, "after": dict(before, name=target)})
         return paths, moves, returns, branches
 
-    def branch(self, action):
+    def branch(self, action, downgrade=False):
         slug = action["args"]["slug"]
         if not slug_ok(slug):
             raise ValueError(f"invalid branch slug in {self.root}")
         self.inventory()
         old, new = "claudex/" + slug, "director/" + slug
+        if downgrade:
+            old, new = new, old
         reverse = new in self.refs
         name, target = (new, old) if reverse else (old, new)
         state = self._branch_state(name, target)
@@ -306,12 +311,13 @@ class Repo:
         owner = self.owners.get(name)
         return current, lambda: run(owner or self.root, "branch", "-m", name, target)
 
-    def move(self, action, stage):
+    def move(self, action, stage, downgrade=False):
+        origin, target_meta = ((".director", ".claudex") if downgrade else (".claudex", ".director"))
         args = action["args"]
         src, dst, slug = Path(args["src"]), Path(args["dst"]), args["slug"]
         if not slug_ok(slug) or (src, dst) not in (
-                (self.root / ".claudex/worktrees" / slug, stage / slug),
-                (stage / slug, self.root / ".director/worktrees" / slug)):
+                (self.root / origin / "worktrees" / slug, stage / slug),
+                (stage / slug, self.root / target_meta / "worktrees" / slug)):
             raise ValueError(f"invalid worktree move: {src} -> {dst}")
         for parent in (src.parent, dst.parent):
             if parent.resolve() != parent or identity(parent)["dev"] != identity(self.root)["dev"]:
@@ -327,7 +333,7 @@ class Repo:
         registered, target = (src, dst) if src in raw else (dst, src)
         self.inventory((registered, path), raw)
         snapshot = self._move_state(path, registered)
-        if snapshot["branch"] not in (None, "claudex/" + slug):
+        if snapshot["branch"] not in (None, origin[1:] + "/" + slug):
             raise ValueError(f"unexpected branch in {path}")
         for key, location in (("before", src), ("after", dst)):
             if action[key] != dict(snapshot, path=str(location), backlink=str(location / ".git") + "\n"):

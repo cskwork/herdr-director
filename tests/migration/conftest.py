@@ -102,18 +102,18 @@ class Lab:
         write(self.core / "core.json", self.fixture("core"))
         write(self.core / "terminals.json", [])
 
-    def install(self, mode="copy"):
+    def install(self, mode="copy", *, revision=REVISION):
         """Materialize the pinned Git object in a private clone, even after the source moves."""
         assert mode in ("copy", "link")
         repo = HERE.parents[1]
-        if subprocess.run(["git", "cat-file", "-e", REVISION + "^{commit}"], cwd=repo,
+        if subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=repo,
                           env=self.env, capture_output=True).returncode:
-            pytest.skip("old installation requires local history at " + REVISION)
+            pytest.skip("old installation requires local history at " + revision)
         origin = self.base / "origin.git"
         self.git("init", "-q", "--bare", "-b", "main", origin)
-        self.git("fetch", "-q", "--depth=1", "--no-tags", repo, REVISION + ":refs/heads/main", cwd=origin)
+        self.git("fetch", "-q", "--depth=1", "--no-tags", repo, revision + ":refs/heads/main", cwd=origin)
         self.git("clone", "-q", "--no-local", origin, self.source)
-        assert self.git("rev-parse", "HEAD", cwd=self.source) == REVISION
+        assert self.git("rev-parse", "HEAD", cwd=self.source) == revision
         self.run("./install.sh", "--hooks", *(["--link"] if mode == "link" else []), cwd=self.source)
         return json.loads((self.data / "install.json").read_text())
 

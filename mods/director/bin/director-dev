@@ -264,12 +264,7 @@ def decisions(root: str) -> tuple[dict[str, bool], str]:
 
 def project_root(cwd: str) -> str:
     """The repository's main checkout (also from a worktree), or cwd itself outside git."""
-    res = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                         capture_output=True, text=True, check=False)
-    common = res.stdout.strip()
-    if res.returncode != 0 or not common:
-        return str(Path(cwd).resolve())
-    return str(Path(common).parent if Path(common).name == ".git" else Path(common))
+    return str(ticket_api().project_root(Path(cwd)).resolve())
 
 
 def _envify(argv: list[str]) -> list[str]:
@@ -1472,6 +1467,8 @@ def label_project(root: str) -> None:
 def number_lock(root: str):
     """Serialize discovery through publication, independently of the ticket writer lock."""
     meta = Path(root) / ".director"
+    if not os.path.lexists(meta):
+        ticket_api().gate_project(Path(root), creating=True)
     meta.mkdir(exist_ok=True)
     directory = os.open(meta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -1886,6 +1883,8 @@ def mod_lead(action: str, data: str, project: str, engine: str, terminal: str = 
              notified: str = "", started: str = "0") -> None:
     if action not in ("start", "resume", "observe", "notified", "end") or engine not in LEAD_ENGINES:
         raise ValueError("invalid lead registration")
+    if action in ("start", "resume"):
+        ticket_api().gate_project(Path(project), Path(data))
     if engine == "claude" and action in ("start", "resume"):
         ensure_claude_skill(Path(data), os.environ.get("CLAUDE_CONFIG_DIR", ""))
     result = sync_lead(Path(data), terminal or os.environ["HC_TERMINAL_ID"], action, project, engine,

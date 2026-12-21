@@ -163,6 +163,7 @@ async function hcSend(terminal, text) {
 const updates = globalThis[Symbol.for("director.updates")] ??= {};
 let nextUpdateCheck = 0;
 let installation;
+const pendingProjects = new Map();
 
 async function refreshInstall() {
   let manifest, info;
@@ -610,6 +611,27 @@ export default class Director extends View {
       const space = this.space();
       if (!space) { this.unavailable = localOnly; return; }
       this.spaceId = space.id;
+      if (["files", "editor", "board", "inbox"].includes(this.part)) {
+        this.unavailable = "Checking project…";
+        const folder = this.folder();
+        cx.spawn(async cx => {
+          try {
+            await this.checkProject(folder);
+            if (this.closed || folder !== this.folder()) return;
+            this.unavailable = null;
+            this.initPart(P, cx);
+          } catch (error) { this.unavailable = error.message; }
+          cx.notify();
+        });
+        return;
+      }
+    }
+    this.initPart(P, cx);
+  }
+  initPart(P, cx) {
+    if (!checking()) {
+      const space = this.space();
+      if (!space) { this.unavailable = localOnly; return; }
       if (this.part === "exit") {
         this.initExit(cx, P);
         return;
@@ -654,6 +676,7 @@ export default class Director extends View {
     if (checking()) return;
     cx.spawn(async (cx) => {
       await this.loadSettings();
+      if (this.projectBlocked) { cx.notify(); return; }
       if (this.part === "away") await this.loadAway();
       if (this.part === "settings") {
         await refreshingAgents;
@@ -772,8 +795,9 @@ export default class Director extends View {
         } catch {} finally { this.readingRestart = false; }
       });
     });
-    cx.timer.every(500, (cx) => this.checkRestart(cx));
+    cx.timer.every(500, (cx) => { if (this.ready) this.checkRestart(cx); });
     cx.timer.every(500, (cx) => {
+      if (!this.ready) return;
       this.pollAway(cx);
       this.deliverMessage(cx);
       this.deliverTickets(cx);
@@ -942,9 +966,41 @@ export default class Director extends View {
   engineTint(t, key) { return engineTint(key, t); }
 
   // Keep the working directory for launch, even in a subdirectory or a linked worktree.
+  async checkProject(folder) {
+    const manifest = JSON.parse((await readTextFile(settingsDir() + "/install.json")) ?? "null");
+    if (manifest?.schema !== 3) return null;
+    if (manifest.recovery && this.part === "main") {
+      const pins = Object.values(this.owned || {});
+      const unresolved = pins.some(id => id?.marker && !/^director-(lead|feed)-/.test(id.marker)
+        && terminals().some(term => localTerminal(term) && term.address === id.terminal));
+      if (unresolved) throw new Error("Previous session preserved. Verify and close its old shell before reopening Director.");
+    }
+    // Restored panes in one space can all open the same project in one frame.
+    if (!pendingProjects.has(folder)) pendingProjects.set(folder,
+      exec("python3", ["-B", settingsDir() + "/migration/runtime.py", appHome(), folder],
+        { timeout: 120000 }).finally(() => pendingProjects.delete(folder)));
+    const result = await pendingProjects.get(folder);
+    if (result.code !== 0) throw new Error(result.stderr?.trim() || "Project maintenance interrupted. Reopen to retry.");
+    const verified = JSON.parse(result.stdout);
+    if (!verified?.root?.startsWith("/") || typeof verified.git !== "boolean") throw new Error("Unverified project");
+    return verified;
+  }
   async projectRoot() {
     const folder = this.folder();
     if (this.project && this.projectFolder === folder) return this.project;
+    let verified;
+    try { verified = await this.checkProject(folder); }
+    catch (error) {
+      this.projectBlocked = true;
+      this.unavailable = error.message;
+      throw error;
+    }
+    if (verified) {
+      if (folder !== this.folder()) throw new Error("Project changed. Reopen Settings.");
+      this.nonGit = !verified.git;
+      this.projectFolder = folder;
+      return this.project = verified.root;
+    }
     const git = await exec("env", ["LC_ALL=C", "git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
     const common = git.stdout.replace(/\n$/, "");
     if (folder !== this.folder()) throw new Error("Project changed. Reopen Settings.");
@@ -1526,6 +1582,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     redraw();
     cx.spawn(async (cx) => {
       await this.loadSettings();
+      if (this.projectBlocked) { cx.notify(); return; }
       await this.loadPrompts();
       this.ready = true;
       cx.notify();

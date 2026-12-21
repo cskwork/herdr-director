@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Install Director: the Herdr mod (with its tools and the lead playbook), the Claude Code skill, a New tab entry
-# (programs.json) and the editor keys (keys.json). What it installs is listed in data/claudex/install.json (the
+# (programs.json) and the editor keys (keys.json). What it installs is listed in data/director/install.json (the
 # manifest): a reinstall replaces only what it installed, refuses paths it does not own, and backs up local changes.
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
+       ./install.sh --migrate --session NAME
        ./install.sh --check | --rollback | --uninstall | --help
 
   (no option)   copy the mod, director-* tools, the Claude skill and the playbook
@@ -13,24 +14,25 @@ Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
                 they are only a convenience for your own shell)
   --hooks       opt in to auto-update: Git pull/merge/checkout/rebase in this checkout reinstall Director
   --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
-  --backup      move existing paths Director did not install to data/claudex/backup/ instead of refusing
+  --backup      move existing paths Director did not install to data/director/backup/ instead of refusing
   --check       check the mod with herdr-app and verify the Director commands
-  --rollback    undo upgrade preparation or restore the previous verified copy installation
+  --rollback    restore the previous verified copy or undo the namespace migration
   --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
 
-DIRECTOR_BIN (or CLAUDEX_BIN) selects the shell bin directory. Foreign director-* commands and
+DIRECTOR_BIN selects the shell bin directory. Foreign director-* commands and
 skills are skipped even with --backup.
 EOF
 }
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 herdr="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-bin="${CLAUDEX_BIN-${DIRECTOR_BIN-}}"
+bin="${DIRECTOR_BIN-}"
 bin="${bin:-$HOME/.local/bin}"
 skills="${CLAUDE_SKILLS:-$HOME/.claude/skills}"
 action=install mode=copy hooks=keep tools=yes backup=no
 for arg in "$@"; do
   case "$arg" in
+    --migrate) shift; exec python3 -B "$here/migration/upgrade.py" --activate "$@" ;;
     --link|copy) mode="$arg" ;;
     --check) action=check ;;
     --rollback) action=rollback ;;
@@ -73,15 +75,9 @@ if [ "$action" != check ]; then
   if [[ -z ${_DIRECTOR_GATE_FD:-} || -z ${_DIRECTOR_LOCK_FD:-} ]]; then
     exec python3 -B "$helper" --installer "$action" "$herdr" "$@"
   fi
-  if [[ $action = rollback && -e $herdr/data/.director-migration/active ]]; then
-    exec python3 -B "$helper" --rollback --home "$herdr"
-  fi
   python3 -B "$helper" --guard "$action" "$herdr"
 fi
 
-if [[ ${DIRECTOR_BIN+x} && ${CLAUDEX_BIN+x} && $DIRECTOR_BIN != "$CLAUDEX_BIN" ]]; then
-  echo "Warning: DIRECTOR_BIN and CLAUDEX_BIN differ. Using CLAUDEX_BIN." >&2
-fi
 if [[ $action = install || $action = check ]]; then
   herdr-app check "$here/mods/director"
   for cmd in accounts dev open restart-lead status statusline ticket update watch; do
@@ -93,10 +89,10 @@ if [[ $action = install || $action = check ]]; then
 fi
 
 # Older updaters pass only --link / --no-bin. Keep explicit overrides for manual moves.
-if [[ $action = install && -f $herdr/data/claudex/install.json ]]; then
+if [[ $action = install && -f $herdr/data/director/install.json ]]; then
   {
     IFS= read -r -d '' saved_bin && IFS= read -r -d '' saved_skills || exit 1
-  } < <(python3 - "$herdr/data/claudex/install.json" <<'PY'
+  } < <(python3 - "$herdr/data/director/install.json" <<'PY'
 import json, os, sys
 from pathlib import Path
 try:
@@ -120,7 +116,7 @@ except (AttributeError, KeyError, TypeError, ValueError, OSError):
     sys.exit(f"{sys.argv[1]}: invalid manifest or conflicting destinations")
 PY
   )
-  if [[ ! ${CLAUDEX_BIN+x} && ! ${DIRECTOR_BIN+x} && -n $saved_bin ]]; then bin="$saved_bin"; fi
+  if [[ ! ${DIRECTOR_BIN+x} && -n $saved_bin ]]; then bin="$saved_bin"; fi
   if [[ ! ${CLAUDE_SKILLS+x} && -n $saved_skills ]]; then skills="$saved_skills"; fi
 fi
 
@@ -131,7 +127,7 @@ from pathlib import Path
 
 action, here, herdr, bindir, skills, mode, tools, backup = sys.argv[1:9]
 here, herdr, bindir, skills = Path(here), Path(herdr), Path(bindir), Path(skills)
-data = herdr / "data/claudex"
+data = herdr / "data/director"
 manifest = data / "install.json"
 link = mode == "--link"
 MENU_RUN = [str(herdr / "mods/director/bin/director-open"), "--menu"]
@@ -140,9 +136,9 @@ home_args = [] if herdr == Path.home() / ".config/herdr-app" else ["--home", str
 PROGRAM = {"name": "Director", "icon": "mods/director/brand/Director-icon.svg", "tint": False,
            "run": MENU_RUN + home_args}
 # Historical strings only, to recognize launcher entries written before the manifest.
-OLD_PROGRAM = {**PROGRAM, "name": "Claudex", "icon": "mods/claudex/claudex.svg", "run": ["claudex-open"]}
-KEYS = {"ctrl-s": "claudex.save", "ctrl-f": "claudex.find", "ctrl-g": "claudex.goto",
-        "f3": "claudex.find-next", "shift-f3": "claudex.find-prev"}
+OLD_PROGRAM = {**PROGRAM, "name": "Director", "icon": "mods/director/director.svg", "run": ["director-open"]}
+KEYS = {"ctrl-s": "director.save", "ctrl-f": "director.find", "ctrl-g": "director.goto",
+        "f3": "director.find-next", "shift-f3": "director.find-prev"}
 
 
 def fail(msg):
@@ -247,7 +243,7 @@ if data.is_dir():
     data_fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
     fcntl.flock(data_fd, fcntl.LOCK_EX)
 
-# The previous install: its manifest says which paths and JSON entries are Claudex's.
+# The previous install: its manifest says which paths and JSON entries are Director's.
 try:
     old = json.loads(manifest.read_text())
 except FileNotFoundError:
@@ -286,10 +282,11 @@ for path, entry in list(owned.items()):
 if action == "install":
     mod = here / "mods/director"
     targets.append(("mods/director", herdr / "mods/director", mod))
+    targets.append(("data/director/migration", data / "migration", here / "migration"))
     if tools == "yes":
         for tool in sorted((mod / "bin").glob("director-*")):
             targets.append((f"bin/{tool.name}", bindir / tool.name, tool))
-    targets.append(("data/claudex/lead", data / "lead", mod / "lead"))
+    targets.append(("data/director/lead", data / "lead", mod / "lead"))
 
     # The skill is one unit. Never add a playbook to a stranger's directory or follow its link.
     dest = skills / "director"
@@ -329,7 +326,7 @@ root = Path(os.path.realpath(here))
 for path in [d for _, d, _ in targets] + list(account_links) + [Path(p) for p in owned]:
     real = Path(os.path.realpath(path.parent)) / path.name
     if real == root or root in real.parents or real in root.parents:
-        fail(f"{path} overlaps this checkout ({here}): point HERDR_APP_HOME, CLAUDEX_BIN and CLAUDE_SKILLS "
+        fail(f"{path} overlaps this checkout ({here}): point HERDR_APP_HOME, DIRECTOR_BIN and CLAUDE_SKILLS "
              f"elsewhere (nothing was changed).")
 
 
@@ -389,7 +386,7 @@ for path, e in owned.items():
         if cur is not None:
             prune.append((Path(path), cur == e.get("fp")))
 
-# programs.json (New tab entry) and keys.json (editor keys): only Claudex's own keys, unchanged ones only.
+# programs.json (New tab entry) and keys.json (editor keys): only Director's own keys, unchanged ones only.
 json_plan = []  # (path, raw, new document or None to remove the file)
 json_rec = {}
 notes = []
@@ -400,9 +397,9 @@ for name, section, mine, before in (("programs.json", "programs", PROGRAM, OLD_P
     p = herdr / name
     raw, doc = load_json(p)
     new = json.loads(json.dumps(doc))
-    holder, key = new, "mod:claudex"
+    holder, key = new, "mod:director"
     if section:
-        holder, key = new.setdefault(section, {}), "claudex"
+        holder, key = new.setdefault(section, {}), "director"
         if not isinstance(holder, dict):
             fail(f'{p}: "{section}" is not an object (nothing was changed).')
     entry = holder.get(key)
@@ -480,7 +477,7 @@ for path, unchanged in prune:
         plan.append((entry["label"], path, None, None, "prune"))
 
 # Try the directories first, so an unavailable swap can defer before touching any shell copies.
-plan.sort(key=lambda item: item[0] not in ("mods/director", "data/claudex/lead"))
+plan.sort(key=lambda item: item[0] not in ("mods/director", "data/director/lead"))
 staged = {}
 changes = []
 transaction = None
@@ -556,12 +553,15 @@ def save():
         version = (here / "VERSION").read_text().strip()
     except OSError:
         version = ""
-    info = {"version": version, "commit": git("rev-parse", "--short", "HEAD"),
+    info = {"version": version, "commit": git("rev-parse", "HEAD"),
             "commit_date": git("log", "-1", "--format=%cI"), "source": str(here),
             "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "mode": "link" if link else "copy", "installed_at": int(time.time()),
             "options": {"bin": tools == "yes"}, "files": list(state.values()), "json": json_state,
             "created": created}
+    info["schema"] = 3
+    if old and old.get("recovery"):
+        info["recovery"] = old["recovery"]
     info["destinations"] = {"bin": str(bindir), "skills": str(skills)}
     if action == "rollback":
         info = {**old, **record["release"], "files": list(state.values())}
@@ -766,15 +766,15 @@ PY
 
 # Git shares hooks across worktrees. The README check applies to the whole clone, auto-update per checkout.
 [ "$action" != rollback ] || exit 0
-update_hooks=(hooks/auto-update '# Claudex auto-update hook' post-merge post-checkout post-rewrite)
-docs_hook=(hooks/commit-msg-docs '# Claudex README hook' commit-msg)
+update_hooks=(hooks/auto-update '# Director auto-update hook' post-merge post-checkout post-rewrite)
+docs_hook=(hooks/commit-msg-docs '# Director README hook' commit-msg)
 hooks_ctx() { # sets gitdir, common, dir, state; fails outside a Git checkout
   [ -e "$here/.git" ] && command -v git >/dev/null 2>&1 || return 1
   gitdir="$(git -C "$here" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
   common="$(cd "$here" && cd "$(git rev-parse --git-common-dir)" && pwd -P)" || return 1
   dir="$(cd "$here" && git rev-parse --git-path hooks)"
   [[ $dir = /* ]] || dir="$here/$dir"
-  state="$gitdir/claudex-install"
+  state="$gitdir/director-install"
 }
 ours() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sed -n '2p;2q' "$1")" = "$2" ]; }
 known_wrapper() { # any version of the wrapper this repository ever had, unchanged
@@ -787,7 +787,7 @@ disable_hooks() (
   had=no
   if [ -e "$state" ]; then had=yes; elif [ "${1:-}" != force ]; then exit 0; fi
   rm -f "$state"
-  for other in "$common/claudex-install" "$common"/worktrees/*/claudex-install; do
+  for other in "$common/director-install" "$common"/worktrees/*/director-install; do
     if [ -f "$other" ]; then
       [ "$had" = no ] || echo "  Auto-update off here; the Git hooks stay for another checkout that uses them."
       exit 0
@@ -802,7 +802,7 @@ restore_wrappers() (
     hook="$dir/$name"
     ours "$hook" "$marker" || continue
     if ! known_wrapper "$hook" "$source_path"; then echo "  $hook was edited: left in place." >&2; continue; fi
-    if [ -e "$hook.pre-claudex" ] || [ -L "$hook.pre-claudex" ]; then mv "$hook.pre-claudex" "$hook"; else rm -f "$hook"; fi
+    if [ -e "$hook.pre-director" ] || [ -L "$hook.pre-director" ]; then mv "$hook.pre-director" "$hook"; else rm -f "$hook"; fi
     echo "  $hook restored"
   done
 )
@@ -816,7 +816,7 @@ install_wrappers() (
     if ours "$hook" "$marker"; then
       if [ -x "$hook" ] && cmp -s "$here/$source_path" "$hook"; then continue; fi
       if ! known_wrapper "$hook" "$source_path"; then echo "  $hook was edited: left in place." >&2; continue; fi
-    elif [ -e "$hook.pre-claudex" ] || [ -L "$hook.pre-claudex" ] || [ -d "$hook" ]; then
+    elif [ -e "$hook.pre-director" ] || [ -L "$hook.pre-director" ] || [ -d "$hook" ]; then
       echo "  Cannot safely chain $hook; skipping it." >&2
       continue
     elif [ -e "$hook" ] || [ -L "$hook" ]; then
@@ -825,7 +825,7 @@ install_wrappers() (
     tmp="$(mktemp "$hook.XXXXXX")"
     cp "$here/$source_path" "$tmp"
     chmod +x "$tmp"
-    if [ "$chain" = yes ]; then mv "$hook" "$hook.pre-claudex"; fi
+    if [ "$chain" = yes ]; then mv "$hook" "$hook.pre-director"; fi
     mv "$tmp" "$hook"
   done
 )
@@ -838,7 +838,7 @@ enable_hooks() (
   install_wrappers "${update_hooks[@]}"
   # The state is data, never shell code: format, last installed commit, options, destinations.
   tmp="$(mktemp "$state.XXXXXX")"
-  printf '%s\0' claudex-hooks-2 "$(git -C "$here" rev-parse HEAD)" "$mode" "$tools" "$herdr" "$bin" "$skills" > "$tmp"
+  printf '%s\0' director-hooks-3 "$(git -C "$here" rev-parse HEAD)" "$mode" "$tools" "$herdr" "$bin" "$skills" > "$tmp"
   mv "$tmp" "$state"
   echo "  Auto-update on: Git updates of this checkout reinstall Director (./install.sh --no-hooks to stop)."
 )
@@ -855,7 +855,7 @@ fi
 
 if [ "$action" = uninstall ]; then
   disable_hooks force
-  echo "Director uninstalled. Settings in $herdr/data/claudex are kept."
+  echo "Director uninstalled. Settings in $herdr/data/director are kept."
   exit 0
 fi
 
@@ -865,7 +865,7 @@ case "$hooks" in
   keep)
     if hooks_ctx && [ -f "$state" ]; then
       IFS= read -r -d '' format < "$state" || format=
-      if [ "$format" = claudex-hooks-2 ]; then
+      if [ "$format" = director-hooks-3 ]; then
         enable_hooks
       else # turned on by default by older installers, without asking
         disable_hooks

@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import stat
@@ -40,9 +41,12 @@ def freeze_helper(home, source, target):
                    source=str(source), target=target)
     files = {name: HERE / name for name in (
         "upgrade.py", "recovery.py", "home/__init__.py", "home/journal.py", "home/drain.py", "home/herdr.py")}
+    for filename in ("switch.py", "runtime.py", "project/__init__.py", "project/git.py", "project/records.py"):
+        files[filename] = HERE / filename
     files["updater"] = UPDATER
     build = Path(tempfile.mkdtemp(dir=root, prefix=".stage-"))
     (build / "home").mkdir(mode=0o700)
+    (build / "project").mkdir(mode=0o700)
     for name, path in files.items():
         journal.owned(path)
         journal.atomic_write(build / name, path.read_bytes(), 0o400, lambda: None)
@@ -62,30 +66,29 @@ def stage(home, target):
 
 def installer(action, raw_home, flags, *, guard):
     home = Path(raw_home).absolute()
-    data = home / "data/claudex"
+    data = home / "data/director"
+    old = data.parent / "claudex"
     if SOURCE in data.resolve().parents:
         raise ValueError(f"{data} overlaps this checkout")
-    if data.parent.is_symlink() or data.is_symlink() or (data / "install.json").is_symlink():
-        raise ValueError(f"Unsafe installation path: {data}")
-    if os.path.lexists(data.parent / "director"):
-        raise ValueError(f"Director data already exists. Check both installations in {data.parent}")
-    legacy = os.getenv("_DIRECTOR_LOCK_FD") and not os.getenv("_DIRECTOR_GATE_FD")
-    if legacy:
-        if not os.path.samestat(os.fstat(int(os.environ["_DIRECTOR_LOCK_FD"])), (data / "install.lock").lstat()):
-            raise ValueError("Wrong installation lock")
-        if (SOURCE / "mods/director/mod.json").is_file() or not (SOURCE / "mods/claudex/mod.json").is_file():
-            stage(home, None)
-        command = shlex.join([str(SOURCE / "install.sh"), *flags])
-        raise ValueError(f"Older updater holds the installation lock. After it exits, run {command}")
-    gate, lock = api["installation_locks"](data, inherit=True, maintenance=action == "rollback")
-    manifest = data / "install.json"
-    if action == "install" and manifest.exists():
-        # Both generations still use this data directory during the source move.
-        # A dangling link is also evidence of a skipped preparation release.
-        files = api["read_json"](manifest).get("files") or []
-        if os.path.lexists(home / "mods/claudex") or any(
-                isinstance(entry, dict) and entry.get("label") == "mods/claudex" for entry in files):
-            stage(home, None)
+    for path in (old, data):
+        if path.parent.is_symlink() or path.is_symlink() or (path / "install.json").is_symlink():
+            raise ValueError(f"Unsafe installation path: {path}")
+    state = data.parent / ".director-migration"
+    if action == "rollback" and not guard:
+        # A later copy update has its own payload-only rollback.
+        if (os.path.lexists(state / "active") or
+                (os.path.lexists(state / "current") and not api["read_json"](data / "install.json").get("rollback"))):
+            os.execv(sys.executable, [sys.executable, "-B", str(HERE / "upgrade.py"), "--rollback", "--home", str(home)])
+    if os.path.lexists(state / "active"):
+        raise ValueError("Upgrade in progress. Run ./install.sh --migrate --session NAME or --rollback.")
+    if old.exists() or os.path.lexists(home / "mods/claudex"):
+        if data.exists():
+            raise ValueError(f"Both installation directories exist in {data.parent}")
+        if os.getenv("_DIRECTOR_LOCK_FD"):
+            if not os.path.samestat(os.fstat(int(os.environ["_DIRECTOR_LOCK_FD"])), (old / "install.lock").lstat()):
+                raise ValueError("Wrong installation lock")
+        stage(home, None)
+    gate, lock = api["installation_locks"](data, inherit=True)
     if guard:
         return
     for fd, key in ((gate, "_DIRECTOR_GATE_FD"), (lock, "_DIRECTOR_LOCK_FD")):
@@ -94,13 +97,22 @@ def installer(action, raw_home, flags, *, guard):
     os.execvp("bash", ["bash", str(SOURCE / "install.sh"), *flags])
 
 
+def read_generation(marker):
+    name = recovery.read_record(marker)["generation"]
+    if not re.fullmatch(r"generation-[a-f0-9]{32}", name):
+        raise ValueError("Invalid generation name")
+    return name
+
+
 def main():
     if sys.argv[1:2] in (["--installer"], ["--guard"]):
         installer(sys.argv[2], sys.argv[3], sys.argv[4:], guard=sys.argv[1] == "--guard")
         return
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
-    for mode in ("plan", "resume", "rollback"):
+    parser.add_argument("--session", help="explicit local HC_SESSION for this Herdr home")
+    parser.add_argument("--target", help="full reviewed upstream Git commit, before pulling")
+    for mode in ("plan", "resume", "rollback", "activate"):
         modes.add_argument("--" + mode, action="store_true")
     modes.add_argument("--stage", help=argparse.SUPPRESS)
     parser.add_argument("--home", type=Path)
@@ -112,13 +124,31 @@ def main():
                               Path.home() / ".config/herdr-app")).absolute()
     if request and (str(home) != request["home"] or journal.identity(home) != request["identity"]):
         raise ValueError("Recovery helper belongs to another home")
+    if args.target:
+        if STAGED or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", args.target):
+            raise ValueError("Expected the full reviewed upstream commit in the source helper")
+        request["target"] = args.target
+    if args.session:
+        os.environ["HC_SESSION"] = args.session
     os.environ["HERDR_APP_HOME"] = str(home)
     for key in list(os.environ):
         if key.startswith("GIT_") and key not in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_ALLOW_PROTOCOL"):
             os.environ.pop(key)
     data = home / "data/claudex"
     root = data.parent / ".director-migration"
+    marker = root / "active"
+    if args.activate or (marker.exists() and (args.rollback or args.resume)
+                         and (root / read_generation(marker) / "switch.json").exists()):
+        from switch import cutover
+        cutover(home, api, args.session, rollback=args.rollback)
+        return
+    if args.rollback and not marker.exists() and (root / "current").exists():
+        from switch import cutover
+        cutover(home, api, args.session, rollback=True)
+        return
     journal.owned(data, directory=True)
+    if not (data / "install.json").is_file() or "files" not in api["read_json"](data / "install.json"):
+        raise ValueError("Missing ownership manifest. Run the prior verified installer first.")
     if os.path.lexists(data.parent / "director"):
         raise ValueError("Both installation directories exist")
     if not args.plan:
@@ -134,11 +164,16 @@ def main():
     def retry(source, target):
         return HERE / "upgrade.py" if STAGED else freeze_helper(home, source, target)
 
+    if args.session:
+        import runtime
+        def idle(data, *, no_sessions):
+            runtime.drain(home, args.session)
+        api["require_idle"] = idle
     recovery.prepare(home, api, request, retry, plan=args.plan, rollback=args.rollback)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
         sys.exit(f"Director: {error}")

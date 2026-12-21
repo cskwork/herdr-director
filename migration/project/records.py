@@ -186,7 +186,7 @@ def _encoded(data):
     return base64.b64encode(data).decode("ascii")
 
 
-def _edit(meta, relative, data, state, obj, actual=None):
+def _edit(meta, relative, data, state, obj, actual=None, *, target=".director"):
     changes, evidence = {}, {}
     for location, value, slug in _references(meta, relative, obj):
         if not isinstance(value, str) or not Path(value).is_relative_to(meta) or value != str(Path(value)):
@@ -195,8 +195,8 @@ def _edit(meta, relative, data, state, obj, actual=None):
         fingerprint = _evidence(actual or meta, str(current), slug, location[-1])
         tail = Path(value).relative_to(meta)
         evidence[str(tail)] = fingerprint
-        changes[location] = str(meta.parent / ".director" / tail)
-    if not changes or meta.name == ".director":
+        changes[location] = str(meta.parent / target / tail)
+    if not changes or meta.name == target:
         return None
 
     # Pair string tokens with locations in document order. Preserve whitespace,
@@ -220,7 +220,7 @@ def _edit(meta, relative, data, state, obj, actual=None):
             "before": state, "after": dict(state, sha256=digest(result))}
 
 
-def plan(meta):
+def plan(meta, *, target=".director"):
     actions, reports = [], {}
     for name in ("lead-state.md", "learned.md", "memory.md", ".gitignore", "dev-number.lock"):
         if exists(meta / name):
@@ -250,7 +250,7 @@ def plan(meta):
                 ticket = obj["tickets"][location[1]]
                 if ticket.get("kind") == "investigation" and reports.get(slug) != value:
                     raise ValueError(f"mismatched report in {runs / slug}")
-        action = _edit(meta, path.relative_to(meta), data, state, obj)
+        action = _edit(meta, path.relative_to(meta), data, state, obj, target=target)
         if action:
             actions.append(action)
     return actions
@@ -269,8 +269,8 @@ def _patched(data, patches, reverse):
     return b"".join(parts) + data[end:]
 
 
-def inspect(root, action):
-    meta = root / ".director"
+def inspect(root, action, *, source=".claudex", target=".director"):
+    meta = root / target
     args = action["args"]
     relative = Path(args["file"])
     if relative != Path("tickets.json") and not (
@@ -288,8 +288,8 @@ def inspect(root, action):
     original = result if reverse else data
     # Reconstruct the only permitted edit from the original JSON and current
     # evidence. Never trust a journal-supplied replacement or evidence path.
-    expected = _edit(root / ".claudex", relative, original, dict(state, sha256=digest(original)),
-                     _load(original, path), actual=meta)
+    expected = _edit(root / source, relative, original, dict(state, sha256=digest(original)),
+                     _load(original, path), actual=meta, target=target)
     if expected != action:
         raise ValueError(f"record or evidence changed: {path}")
     return ("after" if reverse else "before"), lambda: replace(

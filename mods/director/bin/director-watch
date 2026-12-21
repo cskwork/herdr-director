@@ -381,6 +381,7 @@ def poll_ci(args, root):
 
 def update(args):
     root = str(args.root.resolve(strict=True))
+    ticket.gate_project(Path(root), args.data)
     if args.cmd == "ci":
         return poll_ci(args, root)
     if args.cmd in ("scan", "observe"):

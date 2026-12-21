@@ -1,19 +1,21 @@
-# Director contracts (v2)
+# Director contracts (v3)
 
 Every part of Director (the Herdr mod, `director-dev`, `director-status`, `director-statusline`, the lead
 instructions) agrees on what is below. Change a contract here first, then every reader and writer.
 
-## Upgrading from Claudex
+## Runtime and migration
 
-The nine public commands are executable `director-*` scripts in `mods/director/bin`. The mod and
-the shell run the same scripts. Claude Code uses `skill/director/SKILL.md` and the lead playbook.
-Keep the Herdr id, project and private paths, branch names, hc labels, terminal names and stores unchanged.
-The lead accepts both `Director:` and `Claudex:` messages. All senders continue to use `Claudex:`.
+The nine commands in `mods/director/bin` run from the mod or the shell. Claude uses the
+`director` skill. The only message prefix is `Director: `. Only explicit user actions carry
+authority. See [the runtime contract](docs/MIGRATION.md#runtime-contract) for labels, stores
+and launch identity. The installer publishes schema 3 and the project gate under
+`data/director/migration`. The gate runs before project use, including headless requests.
+The home transition requires a verified preparation, an explicitly selected local core and
+a closed window. See [the upgrade instructions](README.md#upgrading-from-claudex).
+Only the migration package interprets previous names.
 
 Use `DIRECTOR_` with `CLAUDE`, `CODEX`, `AGY`, `BIN`, `DEBUG`, `USER_STATUSLINE`,
-`NO_AUTO_UPDATE` or `UI_SANDBOX`. Every `CLAUDEX_` counterpart still works. When both spellings
-are set and differ, preserve the legacy value and warn once per conflicting option without printing
-either value. Explicit empty values keep the option's existing behavior.
+`NO_AUTO_UPDATE` or `UI_SANDBOX`. An empty statusline override suppresses the user's hook.
 
 ## Roles and engines
 
@@ -25,7 +27,7 @@ either value. Explicit empty values keep the option's existing behavior.
   (Herdr key `gemini`) is superseded by Antigravity: Director hides it (no engine row, no Settings entry, a saved
   `dev.engine` / `dev.engines` naming it is ignored) unless `config.json`'s `engines` has a `gemini` entry, even `{}`.
 
-## Settings: `$HERDR_APP_HOME/data/claudex/` (default `~/.config/herdr-app/data/claudex/`)
+## Settings: `$HERDR_APP_HOME/data/director/` (default `~/.config/herdr-app/data/director/`)
 
 The mod writes `agents.json` from Herdr's local `knownAgents()`. The CLI only reads it.
 
@@ -37,7 +39,7 @@ The mod writes `agents.json` from Herdr's local `knownAgents()`. The CLI only re
 ```
 
 `updated_at` is an ISO timestamp. Keep `run` as an argv array, including arguments with spaces.
-Skip `claudex` itself and entries without a usable command. A missing or invalid catalog leaves just
+Skip `director` itself and entries without a usable command. A missing or invalid catalog leaves just
 `claude`, `codex` and `agy` before applying config. Those three keys are always known.
 
 Herdr's catalog key `antigravity` is the `agy` engine: the mod writes it to `agents.json` as `agy`, and every reader
@@ -252,14 +254,14 @@ when verified. An unavailable saved choice stays visible as a warning until chan
 and dry run pin the CLI path checked with local help and refuse an unsupported mode with exit 2
 before contacting Herdr. There is no automatic retry with another profile.
 
-## Install: `install.sh` and its manifest `data/claudex/install.json`
+## Install: `install.sh` and its manifest `data/director/install.json`
 
-`install.sh` puts `mods/director` → `$HERDR_APP_HOME/mods/director`, `mods/director/lead` → `data/claudex/lead`,
+`install.sh` puts `mods/director` → `$HERDR_APP_HOME/mods/director`, `mods/director/lead` → `data/director/lead`,
 `skill/director/SKILL.md` and `lead/LEAD.md` → `$CLAUDE_SKILLS/director/`,
 and (unless `--no-bin`) `mods/director/bin/director-*`
 → `$DIRECTOR_BIN` (default `~/.local/bin`: a convenience for the user's shell; the mod runs its tools from its own
-folder). `--link` symlinks instead of copying. It merges one `programs.claudex` entry into `programs.json` and a
-`"mod:claudex"` section into `keys.json`. The menu runs the absolute path of the mod's `bin/director-open` with
+folder). `--link` symlinks instead of copying. It merges one `programs.director` entry into `programs.json` and a
+`"mod:director"` section into `keys.json`. The menu runs the absolute path of the mod's `bin/director-open` with
 `--menu`. For a Herdr home other than `~/.config/herdr-app`, it appends `--home` and the absolute home path
 as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 
@@ -275,14 +277,14 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   are refused. One engine is enough for both roles in Settings. If neither Claude Code nor Codex is found,
   the installer warns and still completes.
 - **Ownership** is the manifest: a path is replaced only if the manifest lists it unchanged (or it already holds
-  exactly what would be installed). A listed path changed since is copied to `data/claudex/backup/<stamp>/` first.
+  exactly what would be installed). A listed path changed since is copied to `data/director/backup/<stamp>/` first.
   An unlisted path is refused (exit 1, nothing changed) unless `--backup` copies it there. An `install.json` without
   `files` (installers before the manifest) makes the standard destinations Director's: links are replaced, copies
   backed up. Replacements are staged on the destination filesystem. JSON files are written through a
   temp file + rename (a symlinked file keeps its link, its target is replaced, its mode kept), and only if
   their content changes.
-- **JSON entries**: in `programs.claudex` only Director's keys are set, and only those still holding what Director
-  wrote last (other fields and your edits stay); `mod:claudex` keys are set only while absent or unchanged.
+- **JSON entries**: in `programs.director` only Director's keys are set, and only those still holding what Director
+  wrote last (other fields and your edits stay); `mod:director` keys are set only while absent or unchanged.
 - **Pruning**: listed paths no longer installed (a tool gone from the source, the bin copies after `--no-bin`) are
   removed if unchanged, otherwise left in place and dropped from the manifest.
 - For `programs.json` and `keys.json`, the installer records `created: true` when it creates a file or finds
@@ -297,15 +299,15 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 
 ```json
 {
-  "version": "0.1.0", "commit": "be52365", "commit_date": "2026-12-17T13:45:00+01:00", "dirty": false,
+  "schema": 3, "version": "0.1.0", "commit": "<full Git OID>", "commit_date": "2026-12-17T13:45:00+01:00", "dirty": false,
   "mode": "copy", "installed_at": 1797497030,      // read by the mod (bar: version, commit, date, mode)
   "options": { "bin": true },
   "destinations": { "bin": "/abs/bin", "skills": "/abs/skills" },
-  "rollback": ".publish-…",                      // optional, under data/claudex
+  "rollback": ".publish-…",                      // optional, under data/director
   "created": { "programs.json": true, "keys.json": false },
   "files": [{ "path": "/abs/dest", "label": "bin/director-dev",
               "fp": { "kind": "file", "digest": "<sha256>+x" } }],  // or {kind: link, target} / {kind: dir, files}
-  "json": { "programs.json": { "name": "Director", "…": "…" }, "keys.json": { "ctrl-s": "claudex.save" } }
+  "json": { "programs.json": { "name": "Director", "…": "…" }, "keys.json": { "ctrl-s": "director.save" } }
 }
 ```
 
@@ -314,7 +316,7 @@ source checkout and fall back to the manifest if no valid `X.Y.Z` can be read. T
 remains a snapshot of the last install.
 
 **Publication during use.** Installer, automatic reinstall and updater take an exclusive advisory
-lock on `data/claudex/install.lock` before reading installation state. Keep it through the pull,
+lock on `data/.director-install.lock`, then `data/director/install.lock` before reading installation state. Keep it through the pull,
 publication and hook writes. Nested installs inherit the locked descriptor. The separate data
 directory lock still serializes account registrations with manifest writes. Save absolute
 `destinations.bin` and `destinations.skills`. Recover older paths from consistent manifest entries.
@@ -335,31 +337,49 @@ replacement or rollback. The checkout and Git hook baseline remain at the pulled
 
 **README check**. Only `--link` installs `hooks/commit-msg-docs` as `commit-msg` for the clone and all its
 worktrees. It skips installation when `core.hooksPath` is set. An existing hook moves to
-`commit-msg.pre-claudex` and runs first with its arguments and stdin. A failure stops the commit.
-Staged changes to `install.sh` or under `mods/director/` or `skill/` require a staged change to `README.md`
+`commit-msg.pre-director` and runs first with its arguments and stdin. A failure stops the commit.
+Staged changes to `install.sh` or under `mods/director/`, `migration/`, `hooks/` or `skill/` require a staged change to `README.md`
 or a non-empty `Docs:` trailer, except for merges (`MERGE_HEAD`) and subjects starting with `release: v`.
 `--no-hooks` controls auto-update only. `--uninstall` removes the unchanged wrapper and restores the original.
 
 **Auto-update** is opt-in per checkout: `--hooks` installs `hooks/auto-update` as `post-merge`, `post-checkout`
-and `post-rewrite` (an existing hook is kept as `<name>.pre-claudex`, run first with its arguments and stdin; its
-exit status is the wrapper's) and writes `<gitdir>/claudex-install` (NUL-separated: `claudex-hooks-2`, last
+and `post-rewrite` (an existing hook is kept as `<name>.pre-director`, run first with its arguments and stdin; its
+exit status is the wrapper's) and writes `<gitdir>/director-install` (NUL-separated: `director-hooks-3`, last
 installed commit, mode, `yes|no` bin, the three destinations). A plain install keeps that state; one left by an
-older installer (no `claudex-hooks-2`) is removed. On a Git update the hook compares the last installed commit
-with HEAD over `install.sh VERSION hooks mods/director skill`: no change → nothing; a diff error → a
-message, nothing run; `install.sh` or `hooks/` changed → a message with the `git diff` to review, nothing run;
-otherwise one line naming the changed files, then the same install. `DIRECTOR_NO_AUTO_UPDATE=1` skips one update.
+older installer (no `director-hooks-3`) is removed. On a Git update the hook compares the last installed commit
+with HEAD over `install.sh VERSION hooks migration mods/director skill`. It skips unchanged trees and reports
+comparison errors. Changes to `install.sh`, `hooks/`, `migration/` or the updater require review before a manual
+install. Otherwise the hook lists the changed files and repeats the install. `DIRECTOR_NO_AUTO_UPDATE=1` skips one update.
 `--no-hooks` / `--uninstall` remove the state and, when no other checkout of the repository still has one,
 put back the original hooks (a wrapper that is not a version of `hooks/auto-update` is left in place).
 
+### Maintenance and first use
+
+The preparation helper verifies the manifest revision and records an independent recovery
+generation before advancing a linked checkout. The installer refuses mixed layouts. The
+`--migrate --session NAME` operation pins the local core identity and requires a closed window,
+a drained terminal inventory and no active claims. It journals the directory move, settings,
+versioned pane edits, drafts, payloads, account links, Git hooks and finally the manifest.
+A pending event retains its identity in the private queue.
+
+The mod checks the project before enabling layout, restart and delivery. The CLI and watcher
+use the same installed `migration/runtime.py`. Each migrated root has a binding in the private
+generation and a separate journal in the common Git directory or non-Git root. The home lock
+precedes the project directory lock. A busy root is deferred independently. The project adapter
+uses Git worktree moves, branch renames and exact record edits. On downgrade it inventories
+current work again and retains subsequent edits. Unexpected ownership or changed publication
+fingerprints require reconciliation. A subsequent copy update takes priority for payload rollback.
+The original source checkout is never reset.
+
 ## Updates with `director-update`
 
-`install.sh` records `"source": "/absolute/path/to/clone"` in `data/claudex/install.json`. Older installs
+`install.sh` records `"source": "/absolute/path/to/clone"` in `data/director/install.json`. Older installs
 need one reinstall to record the path. Commands print one JSON object on success and exit 0.
 
 - `check [--max-age SECONDS] [--json]` compares the installed version with the highest numeric `vX.Y.Z`
   tag on origin. It returns and atomically caches
   `{"checked_at":1797497030,"current":"0.1.1","latest":"0.1.3","available":true,"source":"/abs/clone","error":null}`
-  in `data/claudex/update.json`. A result for the same source and version is reused for 86400 seconds
+  in `data/director/update.json`. A result for the same source and version is reused for 86400 seconds
   by default. Use `--max-age 0` to refresh. Missing source, invalid clone or failed lookup still exit 0
   with `available: false`, `latest: null` and an error string. Git runs without prompts with a 15 s timeout.
 - `changelog` returns `{current, latest, releases: [{version, date, entries, installed, new}]}`, newest first.
@@ -451,7 +471,7 @@ The mod uses tools in `$HERDR_APP_HOME/mods/director/bin` via `python3` or `bash
 in the bar. The lead inherits this directory first on `PATH` and the app's non-default `HERDR_APP_HOME`.
 If the lead's tools lack execute permission, temporary launchers invoke them through their interpreters.
 The mod looks for each lead prompt and `LEAD.md` under `mods/director/lead` first and uses the legacy
-`data/claudex/lead` copy when missing. Both engines get the role from `claude-lead-prompt.md` and
+`data/director/lead` copy when missing. Both engines get the role from `claude-lead-prompt.md` and
 instructions to read the entire playbook, run `director-dev lead-sync --ack`, then run
 `director-dev context` and read the handoff before work.
 Claude gets that core followed by the full playbook as one `--append-system-prompt` argument,
@@ -460,7 +480,7 @@ and playbook path in its first message on fresh starts.
 
 ## Lead playbook and `director-dev lead-sync [--ack] [--json]`
 
-`$HERDR_APP_HOME/data/claudex/leads.json` maps local terminal addresses to lead sessions. Writers lock
+`$HERDR_APP_HOME/data/director/leads.json` maps local terminal addresses to lead sessions. Writers lock
 the data directory and replace the file atomically with mode 0600. A typical entry looks like this.
 
 ```json
@@ -506,8 +526,8 @@ This selection also stamps `state`. It doesn't change which engines can launch.
 Text headings and JSON fields follow this order. Each file has an absolute `path`, `text` (up to
 8192 bytes of UTF-8), `truncated` and an optional `error`. Missing optional files are skipped.
 
-1. `state` — `.claudex/lead-state.md`.
-2. `memory` — `.claudex/memory.md`, then `claude_memory` — the read-only indexes at
+1. `state` — `.director/lead-state.md`.
+2. `memory` — `.director/memory.md`, then `claude_memory` — the read-only indexes at
    `projects/<encoded-root>/memory/MEMORY.md` under the selected Claude folder and `~/.claude`,
    once each. Replace each character outside `[A-Za-z0-9]` in the absolute root with `-`.
 3. `instructions` — the other engines' global files. Use the project's account for that engine
@@ -516,17 +536,17 @@ Text headings and JSON fields follow this order. Each file has an absolute `path
    [Antigravity's standalone global files](https://antigravity.google/docs/rules/)
    (`AGENTS.md` and `GEMINI.md` under `~/.gemini` and `~/.gemini/config`).
    Include the root's `CLAUDE.md` except for Claude and `AGENTS.md` except for Codex and agy.
-   In `data/claudex/config.json`, `"shared_instructions": ["~/rules.md", "docs/preferences.md"]`
+   In `data/director/config.json`, `"shared_instructions": ["~/rules.md", "docs/preferences.md"]`
    replaces this entire step for every engine. Paths may be absolute or relative to the main checkout.
    An empty list disables this step. Read at most 12 paths and flag `instructions_truncated` for more.
-4. `reminder` — read `.claudex/learned.md`.
+4. `reminder` — read `.director/learned.md`.
 
 `director-dev state --file F [--engine KEY]` replaces the handoff with a UTC `updated_at` and
 `engine` header and the supplied text. `state --show` prints it. `director-dev memory add "fact"`
 and `memory rm "fact"` operate on exact, trimmed single lines, preserving order without duplicates.
 `memory show` prints the facts. Both files are capped at 8192 bytes including metadata.
 Writes lock the directory and replace regular files atomically with mode 0600, as for `learned.md`.
-Keep both files out of Git. If needed, create a local self-ignoring `.claudex/.gitignore` for
+Keep both files out of Git. If needed, create a local self-ignoring `.director/.gitignore` for
 these two files only. Never edit existing ignore rules or write to a tracked or still visible path.
 
 ## CLI help
@@ -610,22 +630,22 @@ identify only the program and failed hc commands report only the operation and a
   match the main checkout. Never accept a home folder or a list of worktrees. Claude Code may remember
   the decision. Director doesn't edit either engine's config.
 
-A dev runs in a herdr-core terminal **without a pane** named `cx-<slug>` (≤ 32 characters).
+A dev runs in a herdr-core terminal **without a pane** named `dr-<slug>` (≤ 32 characters).
 Use the exact slug for tickets and devs. It must contain 1–29 lowercase ASCII letters, digits,
-underscores or hyphens, with no leading or trailing hyphen and no reserved `cx-` prefix.
+underscores or hyphens, with no leading or trailing hyphen. A raw `dr-x` slug maps to `dr-dr-x`.
 Reject aliases instead of normalizing or truncating them.
 
 | Label | Value |
 |---|---|
-| `claudex.role` | `dev` |
-| `claudex.engine` | the selected engine key, including basic engines |
-| `claudex.task` | `--task`, else the first Markdown heading (`#` through `######`) for `run`, else the slug. Separate `start` needs `--task` for a title |
-| `claudex.slug` | exact dev slug |
-| `claudex.number` | positive decimal integer N, displayed as Dev #N within the project |
-| `claudex.launch` | SHA-256 of the resolved working directory, mode, feed setting and effective engine command including the account |
-| `claudex.instance` | unique random value per launch |
-| `claudex.lead` | the lead's hc terminal id (`$HC_TERMINAL_ID`), may be absent |
-| `claudex.project` | the repository's main checkout (also for a worktree) |
+| `director.role` | `dev` |
+| `director.engine` | the selected engine key, including basic engines |
+| `director.task` | `--task`, else the first Markdown heading (`#` through `######`) for `run`, else the slug. Separate `start` needs `--task` for a title |
+| `director.slug` | exact dev slug |
+| `director.number` | positive decimal integer N, displayed as Dev #N within the project |
+| `director.launch` | SHA-256 of the resolved working directory, mode, feed setting and effective engine command including the account |
+| `director.instance` | unique random value per launch |
+| `director.lead` | the lead's hc terminal id (`$HC_TERMINAL_ID`), may be absent |
+| `director.project` | the repository's main checkout (also for a worktree) |
 
 Use the terminal name only for discovery. Verify the dev role, project, full slug and presence of a task title.
 Resolve the project from `--cwd` for launch and from the calling directory for standalone commands. Refuse
@@ -634,10 +654,10 @@ kill and removal by the verified hc address. Check the instance on subsequent lo
 engine, working directory and launch settings.
 
 - `start` and `run` reserve the lowest positive number unused by another live dev in the same
-  `claudex.project`. Prefer the same slug's previous number if free, first from its terminal, then
+  `director.project`. Prefer the same slug's previous number if free, first from its terminal, then
   from its open tickets. Stopping a dev frees its number. Launches share an exclusive lock on
-  `.claudex/dev-number.lock` in the main checkout through publication of the label. A dry run
-  previews `claudex.number=1` without contacting hc or reserving a number.
+  `.director/dev-number.lock` in the main checkout through publication of the label. A dry run
+  previews `director.number=1` without contacting hc or reserving a number.
 - `director-dev ls` lists live devs of this project (`--all` includes other projects). Each row has
   tab-separated terminal name, address, state, engine, task, cwd and number (`Dev #N`, or `-`
   for an older terminal without a number).
@@ -667,11 +687,11 @@ engine, working directory and launch settings.
   in their paths or extra hard links. Replace logs atomically from a private file after a successful,
   nonempty history read. Stage an existing report beside the original before sending. Restore it on
   failed delivery unless a concurrent writer has taken the path. On a failed turn, keep the previous
-  report under the reported `.claudex-previous-*` name so `wait` cannot accept stale output.
+  report under the reported `.director-previous-*` name so `wait` cannot accept stale output.
 
 ### Per-dev inbox
 
-Each task has a private `<appHome>/data/claudex/inboxes/<key>/<slug>.json`. Use the events
+Each task has a private `<appHome>/data/director/inboxes/<key>/<slug>.json`. Use the events
 key (SHA-256 of the UTF-8 main checkout path) and the full ticket slug (`[a-z0-9_-]+`).
 Never import notes from a checkout. Use a fresh slug for a different task. The inbox survives
 restarts. Writers flock the project inbox directory across read, change and atomic replace (0600).
@@ -686,7 +706,7 @@ restarts. Writers flock the project inbox directory across read, change and atom
 - `director-dev note SLUG TEXT` or `note SLUG --file F` appends 1–4000 trimmed characters.
   IDs start at 1 in each inbox, in order, never removed. Times are Unix milliseconds.
   `inbox SLUG [--json]` lists all notes in order (JSON array), without acknowledging them.
-  `inbox --mine` uses the current `claudex/<slug>` branch and marks pending notes read.
+  `inbox --mine` uses the current `director/<slug>` branch and marks pending notes read.
   `inbox --mine --done N` completes a read note without acknowledging any others.
   `note SLUG --cancel N` cancels a pending or read note. Done and cancelled are final.
   A single change returns the note. Repeating the same transition is harmless.
@@ -721,9 +741,9 @@ A main copy also forgets a bar whose pane has gone and looks for its own again.
 
 The launcher passes the space folder as `props.folder` to the main copy. In a Git project,
 successful lead-side ticket writes (`add`, `set`, `done`) and dev launches or reuse (`start`, `run`)
-best-effort label `$HC_TERMINAL_ID` with `claudex.project=<main checkout>`. Reads, view actions,
+best-effort label `$HC_TERMINAL_ID` with `director.project=<main checkout>`. Reads, view actions,
 automatic review updates and dry runs do not select a project. A failed label never fails the command.
-Both CLIs require a `claudex.marker` starting with `claudex-lead-` and always skip terminals with `claudex.role=dev`.
+Both CLIs require a `director.marker` starting with `director-lead-` and always skip terminals with `director.role=dev`.
 Only the verified local lead's latest label selects the project for the bar, headers, devs, Files,
 Tickets, notifications and newly opened Settings. An open Settings dialog stays bound to its
 original project. Files waits for an open ticket edit to finish before changing boards.
@@ -732,7 +752,7 @@ A queued restart cannot transfer to another project.
 Each lead and feed split gets a unique marker as Bash's `$0`. The main copy saves the marker and the
 tab, pane, terminal and creation time in its own `localStorage`. It checks them against the live terminal
 before acting. Once that identity is pinned and argv still shows the marker, Director also writes the
-marker as the terminal's `claudex.marker` core label (`hc label`). A core restart (reboot, `hc server stop`,
+marker as the terminal's `director.marker` core label (`hc label`). A core restart (reboot, `hc server stop`,
 crash) relaunches a kept terminal as a plain shell with the same address, creation time and labels, but
 its argv loses the marker. The label then stands in for the argv marker, but only for that saved pane,
 terminal and creation time. It never claims a new split. A pinned pane with neither marker stays
@@ -760,13 +780,13 @@ It checks each worktree with read-only Git status and tests whether its HEAD is 
 of the main checkout's HEAD. All worktrees and branches stay in place.
 
 Confirmation suspends repair, restart, polling and queue delivery. Each local live dev with an
-exact `claudex.project` label goes through `director-dev stop` from that root. The verified lead
+exact `director.project` label goes through `director-dev stop` from that root. The verified lead
 gets the same Ctrl+C pair as restart, with up to ten seconds to return to its shell. The mod also
 calls `_lead end` for that terminal. Closing the tab ends its watchers and CI polling. Pending
 notifications and private events remain for the next lead to recheck. If there are unrelated
 panes in the tab, close only Director's panes. A failure at one step does not skip later steps.
 
-Only an explicit Exit marks the verified session in `data/claudex/lead-sessions/<space>.json`
+Only an explicit Exit marks the verified session in `data/director/lead-sessions/<space>.json`
 with `reopen: true`. For the same folder the replacement pane waits at a shell for **Start lead**.
 This permits resume across a changed terminal identity, still requiring a matching engine and
 account directory. A normal status sample for the new session replaces the marked record.
@@ -781,7 +801,7 @@ While Brief is visible, the main copy reads the space’s saved lead session for
 terminal identity. The local reader takes up to six messages (480 characters each) from the last MiB
 of Claude Code’s project transcript or the matching Codex rollout. It skips malformed and oversized
 records, tool and reasoning blocks, and likely credentials. It reads the handoff from
-`.claudex/lead-state.md` and counts numeric check exits in the latest `.claudex/runs/<slug>/report.json`.
+`.director/lead-state.md` and counts numeric check exits in the latest `.director/runs/<slug>/report.json`.
 Board and Dev team data supply CI, waits, integration evidence and decisions. Closing a ticket does
 not prove a merge. The Brief reports source and sync times. It never writes excerpts to shared storage.
 
@@ -795,14 +815,14 @@ text into an empty composer without submitting it.
 A feed switch can restore keyboard focus only within the call that changed it. Later clicks keep focus.
 
 The Files column maps each dev to a worktree: its terminal cwd (`cwd`, else `foreground.cwd`) under the longest
-`git worktree list` path (the main checkout, or `.claudex/worktrees/<slug>`). A dev worktree's stats are measured from
+`git worktree list` path (the main checkout, or `.director/worktrees/<slug>`). A dev worktree's stats are measured from
 `merge-base(HEAD, <main checkout branch>)` (its commits plus its uncommitted work; "Uncommitted" switches to `HEAD`);
 the main checkout's against `HEAD` (the empty tree before the first commit). Untracked files count as all added.
 Files treats every path component literally, including `__proto__`. Changed and All draw only visible rows.
 
 The editor checks file size with Python 3 and distinguishes missing files from read errors. It refuses binary
 files and files over 1,000,000 bytes. While editing, it keeps a private local draft under
-`$HERDR_APP_HOME/data/claudex/drafts/` (mode 0700). Each draft records the absolute path, original disk text
+`$HERDR_APP_HOME/data/director/drafts/` (mode 0700). Each draft records the absolute path, original disk text
 and edited text. Herdr closing the window or reloading the mod leaves the draft available on reopen.
 Recovering against a changed disk version requires Reload or explicit Overwrite. A failed save keeps the edits
 and shows the error until a successful retry. Saving, undoing all edits or explicitly discarding clears the draft.
@@ -810,7 +830,7 @@ Checkpoints during typing and a best-effort final write on close cannot guarante
 
 ## `director-ticket`
 
-The CLI and the Tickets view share `.claudex/tickets.json` in the project's main working tree: from a linked
+The CLI and the Tickets view share `.director/tickets.json` in the project's main working tree: from a linked
 worktree, the main checkout; from a submodule or a separate Git directory, that repository's own working tree
 (`core.worktree`); beside a bare repository, its parent folder. Every command accepts `--root DIR` (default
 current folder). Outside Git, that folder is the root.
@@ -818,7 +838,7 @@ current folder). Outside Git, that folder is the root.
 - `add TITLE` prints the new ID. `list` hides backlog, done and canceled tickets. `list --json` includes backlog tickets.
   `--all` includes every status in both formats. `show ID --json` returns one ticket.
   `set ID` updates fields (`--dev none` clears the slug and number). `done ID`
-  sets status to `done`. `learned` prints `.claudex/learned.md`, where the view records user reassignments.
+  sets status to `done`. `learned` prints `.director/learned.md`, where the view records user reassignments.
 - With `--json --with-revision`, `list` and `show` include an opaque `revision` of the stored ticket. Pass it to
   `set ID --if-revision TOKEN --if-status doing --if-dev SLUG --if-assignee dev` for a conditional
   edit. `--if-revision` alone checks only the revision, even on a paused ticket. `--if-status`, `--if-dev`,
@@ -843,7 +863,7 @@ current folder). Outside Git, that folder is the root.
   depend on this one, in file order. Text `list` and `show` mark waiting tickets with `waits on T-12, T-13`
   and flag cancellations with `⚠ T-12 canceled`. `show` also prints `blocks T-20` when applicable.
 - `progress PCT [--ticket ID] [--json]` clamps an integer to 0–100. With no ID, update every `doing` ticket
-  whose `dev` matches the current worktree's `claudex/<slug>` branch (exit 1 without a match). Record
+  whose `dev` matches the current worktree's `director/<slug>` branch (exit 1 without a match). Record
   `progress`, `progress_at`, `progress_by` (`dev` on that branch, `lead` for an explicit ID elsewhere),
   `progress_dev` (current slug or null) and `progress_round` (current `dev_round`, default 1).
   Refuse an explicit ID bound to another slug on a dev branch. Keep board order and notifications intact.
@@ -897,10 +917,10 @@ current folder). Outside Git, that folder is the root.
   values. `--by user` also records title and detail changes. Times use UTC ISO-8601 seconds with
   `Z`. Replace the file atomically, preserving unknown keys, two-space indentation and final newline.
 - **One writer protocol.** Every change, the lead's and the view's, is a `director-ticket` command holding an
-  exclusive `flock` on the `.claudex` directory across read, change and replace; the view never writes
+  exclusive `flock` on the `.director` directory across read, change and replace; the view never writes
   `tickets.json` or `learned.md` itself (it runs `python3 <appHome>/mods/director/bin/director-ticket` by absolute
   path). Before any write the IDs must be unique and `next` above every ID number; otherwise the command
-  fails and leaves the file untouched. `.claudex`, `tickets.json` and `learned.md` are never followed through
+  fails and leaves the file untouched. `.director`, `tickets.json` and `learned.md` are never followed through
   a symbolic link (the command fails instead), and only regular files are read.
 - Exit codes: 0 done, 1 error (invalid file, links, I/O), 2 usage, 3 unknown ticket, 4 refused by the
   ticket's state (forcing or pausing a closed ticket or one staying in backlog or blocked, an empty user
@@ -967,7 +987,7 @@ a decision. Its revision starts at 1 and increases on every change.
   Record kind edits in history. List and show mark investigations. Give each investigation a unique
   run slug in `dev`, including for lead-owned research.
 - Start the dev and use `ask`. For an investigation in doing or review, `ask` and `run` expect
-  `<root>/.claudex/runs/<slug>/report.json` by default. Its `report` is the absolute path of a
+  `<root>/.director/runs/<slug>/report.json` by default. Its `report` is the absolute path of a
   nonempty UTF-8 Markdown file directly in that directory (`.md`, at most 1,000,000 bytes for the editor).
   Reject links and non-regular files. Missing or invalid deliverables fail the expectation (exit 1).
   No commits or diff are required. Even a successful `run` keeps the investigation dev alive.
@@ -982,7 +1002,7 @@ a decision. Its revision starts at 1 and increases on every change.
   the writer lock. Require an unpaused investigation in review with no unmet dependencies. Convert it
   in place to a `change` in `todo`, clear progress, keep its dev, history and dependencies, and save
   the absolute Markdown path as `investigation_report` for the new brief
-  (`.claudex/runs/<slug>/implement.md`) before replacing report.json.
+  (`.director/runs/<slug>/implement.md`) before replacing report.json.
   A user edit cannot substitute `set --kind change` for Implement in review.
   This command acts as the user and queues `implement` (before `comment`) through the private
   notification protocol below. Leave the
@@ -1007,7 +1027,7 @@ a decision. Its revision starts at 1 and increases on every change.
   unblocking to `todo` or `doing` queues `resume` (Force now queues `now`). A user comment outside backlog
   queues `comment` unless the same action already notifies. Include the action's comment in that event.
   A user reassignment also appends `- YYYY-MM-DD · "<title>": <from> → <to> (set by the user)` to
-  `learned.md` (created with `# What Claudex learned`). Without `--by user` the CLI never changes
+  `learned.md` (created with `# What Director learned`). Without `--by user` the CLI never changes
   `notify_lead` or `notify_rev`.
 - Adding a backlog ticket is silent. Moving an existing ticket into backlog queues `pause` immediately
   to tell the lead to leave it alone, without interrupting the dev or setting `paused_at`. Only `pause`
@@ -1017,7 +1037,7 @@ a decision. Its revision starts at 1 and increases on every change.
   (`root` is the resolved project root).
 - **Trust boundary.** A pending `notify_lead` in `tickets.json` is never enough: the file travels with the
   project (clone, pull, checkout). The mod delivers only events in the user's private queue
-  `<appHome>/data/claudex/ticket-queue.json` (outside every checkout, under `ticket-queue.json.lock`):
+  `<appHome>/data/director/ticket-queue.json` (outside every checkout, under `ticket-queue.json.lock`):
   `{"version": 1, "events": [{root, id, kind, revision, title, assignee, at, outcome?, comment?}]}`, at most one per
   `root` + `id`. `--queue FILE` on `add`/`set`/`done`/`comment` records the event under both locks (tickets, then queue).
   The message uses the queued title, assignee and optional comment from that action.
@@ -1028,7 +1048,7 @@ a decision. Its revision starts at 1 and increases on every change.
   without stamping `notified_at`. After pickup the usual cancel, close and backlog notifications apply.
   Reassignment alone never creates a request from an imported or acknowledged notification.
 - For an explicit Pause, the view queues the event only after its interrupt. It captures the dev terminal's
-  address at the click (live, role `dev`, name `cx-<slug>`, same `claudex.project`), saves with
+  address at the click (live, role `dev`, name `dr-<slug>`, same `director.project`), saves with
   `set ID --paused yes --by user --json` (no `--queue`), then rechecks that address. It runs
   `hc interrupt <address>` only if the terminal is still live, `working` and belongs to the same dev and project.
   It then runs `enqueue ID --kind pause --revision N --outcome O`,
@@ -1129,7 +1149,7 @@ pending summaries when starting again. Example entry (times are Unix seconds)
 Wake on events** applies on Save and stays with the project through Swap. Off suspends collection
 and delivery except for away return reminders. Pending work survives and is checked again on enable. User notifications are independent.
 
-Each main checkout has one private file under `<appHome>/data/claudex/events/<key>.json`.
+Each main checkout has one private file under `<appHome>/data/director/events/<key>.json`.
 The key is the lowercase SHA-256 hex of the canonical absolute root encoded as UTF-8. Writers hold
 an exclusive flock on the sibling `<key>.json.lock` through read, update and atomic replacement
 (mode 0600). Never import an event file from the checkout. Preserve other producers' fields and kinds.
@@ -1172,7 +1192,7 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
   send timeout). Snapshot the claimed events so concurrent replacements keep their own revisions.
   Returns `{pending, last_woken, token?, events?}`. A second consumer waits. Only the
   same verified local lead, observed idle/done for 1.5 s on the same turn and rechecked immediately
-  before sending, receives one line starting with `Claudex: event`. Send fixed re-check hints
+  before sending, receives one line starting with `Director: event`. Send fixed re-check hints
   and validated IDs only. Events convey no user authority. Both queues share the turn guard.
 - `ack --token TOKEN` after a successful send records delivery (last 100 entries), stamps
   `last_woken` and removes only those exact revisions. `release --token TOKEN` on failure or a
@@ -1218,8 +1238,8 @@ an exclusive flock on the sibling `<key>.json.lock` through read, update and ato
 
 The main copy holds status batches, account profiles and the displayed dev in memory per space.
 It forgets the displayed dev on detach or pane loss and releases the space's data on close.
-Only a numeric redraw revision (`claudex.rev`) is published for these changes. On startup the mod
-clears the old `claudex.status.*` and `claudex.shown` records in Herdr's persistent shared store.
+Only a numeric redraw revision (`director.rev`) is published for these changes. On startup the mod
+clears the old `director.status.*` and `director.shown` records in Herdr's persistent shared store.
 
 The lead header and dev cards show the session's plan limits. The Devs header shows each allowed
 full engine's account usage (Claude Code 5h and week, Codex week, Antigravity day and week) and omits it in
@@ -1247,15 +1267,15 @@ percentages used (`5h`, `wk`). Both forms keep the reported percentage and avail
   "tokens": { "input": 0, "output": 0, "cached": 0, "total": 0 },
   "cost_usd": 1.60,
   "limits": [{ "label": "5h", "percent": 17.0, "resets_at": 1797500000 }, { "label": "week", "percent": 26.0, "resets_at": 1797900000 }],
-  "skill": "claudex",
+  "skill": "director",
   "state": "working",
-  "place": { "cwd": "/abs/repo/.claudex/worktrees/fix", "root": "/abs/repo/.claudex/worktrees/fix", "repo": "/abs/repo",
-             "repo_name": "repo", "branch": "claudex/fix", "worktree": true },
+  "place": { "cwd": "/abs/repo/.director/worktrees/fix", "root": "/abs/repo/.director/worktrees/fix", "repo": "/abs/repo",
+             "repo_name": "repo", "branch": "director/fix", "worktree": true },
   "updated_at": 1797497030
 }
 ```
 
-Sources: Claude = the snapshot `director-statusline` writes (`$XDG_CACHE_HOME/claudex/claude/<terminal>.json`, the
+Sources: Claude = the snapshot `director-statusline` writes (`$XDG_CACHE_HOME/director/claude/<terminal>.json`, the
 statusline JSON Claude Code pipes to it) + the transcript it points to (context, last Skill used); Codex = the
 rollout file of the session (`~/.codex/sessions/**/rollout-*.jsonl`: `turn_context`, `token_count` with
 `rate_limits`), matched by account and cwd. Prefer an explicit `codex resume ID` or a terminal session ID
@@ -1353,7 +1373,7 @@ snapshot whose `transcript_path` lies in DIR (5h and week). A window whose `rese
 `command.data.groups[].buckets[]` gives `{label: window (weekly → "week", daily → "day", hourly → "1h"),
 percent: 100 × (1 − remaining_fraction), resets_at: reset_time, group: the group's name}`, most used first (the text
 form "<group>\t<limit>\t<N>% remaining\t<reset>" is the fallback). They come from
-`$XDG_CACHE_HOME/claudex/agy-usage.json`; when it is older than 5 minutes, one detached
+`$XDG_CACHE_HOME/director/agy-usage.json`; when it is older than 5 minutes, one detached
 `director-status _agy-usage` refreshes it (at most one every 2 minutes; a failure keeps the last limits). The call
 never waits for agy. The agy executable is `$DIRECTOR_AGY`, else config.json's top-level `"agy"` command cut after
 its `agy`/`antigravity` word (a launcher such as `mise x -- agy` stays), else `agy` on PATH; none → limits null.
@@ -1361,7 +1381,7 @@ its `agy`/`antigravity` word (a launcher such as `mise x -- agy` stays), else `a
 ### `director-status models --engine agy [--refresh] [--json]`
 
 Prints `[{"id": "…", "label": "…"}]`, the rows of `agy models` ("id<TAB>label"), cached a day in
-`$XDG_CACHE_HOME/claudex/agy-models.json` (`--refresh` asks again; a failure keeps the cache; none → `[]`). Settings
+`$XDG_CACHE_HOME/director/agy-models.json` (`--refresh` asks again; a failure keeps the cache; none → `[]`). Settings
 calls it in the background for Antigravity's Model choices (ids passed as `--model`, labels shown).
 
 ## `director-open [--menu] [--home DIR]`
@@ -1376,7 +1396,7 @@ Without this flag leave the calling tab open. An unreachable Herdr returns 1.
 
 Asks the Director mod to restart a lead on its session with the saved settings, like Settings > "Save and restart
 lead". TERMINAL defaults to `$HC_TERMINAL_ID`, so a lead can restart itself. Writes
-`$HERDR_APP_HOME/data/claudex/restart.json` `{"terminal", "at"}` (epoch ms) via atomic replacement
+`$HERDR_APP_HOME/data/director/restart.json` `{"terminal", "at"}` (epoch ms) via atomic replacement
 of a unique, private JSON file. The mod showing that lead ignores requests at least 10 minutes old
 and adds `"done"` only after accepting the request for that terminal.
 While a restart runs, the newest further request remains queued for the same terminal. Requests never
