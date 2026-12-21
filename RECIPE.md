@@ -67,11 +67,22 @@ working, attention, doing, review and doing. `ansi9` maps to danger.
 Use Helvetica Neue, Helvetica, Arial, then system sans for UI. Use Menlo, Consolas, then system
 monospace for paths, IDs, counters and code. GPUI accepts one family per `font_family`, so
 `t.type.ui` and `t.type.data` select an installed font once, with Herdr's fonts as fallback.
-Title 25 px, section 19, body 16, controls 14, code 13. Short section labels alone use spaced
-capitals. In the existing 20–26 px Herdr controls and narrow terminal headers keep 11–13 px
-type and 10–11 px micro labels to leave room for actions and metrics. Honor editor font size.
+Title 25 px, section 19, body 16, controls 13, code 13. Short section labels alone use spaced
+capitals. Use 11–13 px type and 10–11 px micro labels in dense views. Honor editor font size.
+Keep the installed version in muted 11 px data type beside the update action at every width.
+Truncate it if needed and keep the full installation details in its tooltip.
 Use the 4 px grid (4, 8, 12, 16, 24, 32). Use 8 px corners for controls, 12 for cards, 15 for
 panels and 20 for dialogs.
+
+Use `buttonSize` from `director.js` for controls. Default buttons and tabs are 28 px tall with
+8 px horizontal padding, a 4 px gap and 16 px icons. Small actions are 24 px tall with 5 px
+horizontal padding and 12 px labels. Keep the focus ring and the full hit area even for small glyphs.
+Let groups flow onto another row before splitting an action label.
+
+Tech lead and Dev team share `paneBanner` and the `paneHeader` measurements. The 52 px block
+includes a 24 px title row, a 20 px metrics row and one bottom rule. Keep the rule on the
+header in both Brief and Terminal. In Brief, both native terminal titles use the same lift
+from minimum height. Resize the existing split in two steps to keep the lead attached.
 
 ### Shared builders
 
@@ -89,6 +100,7 @@ return card(t).child(heading).child(data(t, ticket.id)).child(statusPill(t, "rev
 
 - Use `button(t, view, id, label, click, variant, icon)` for a primary action, secondary
   alternative (default), ghost action or danger action. Omit the handler to disable.
+  `smallButton` takes the same arguments for dense rows and narrow decision cards.
   `iconButton(t, view, id, icon, tip, click)` needs a descriptive tooltip.
   `navTab(t, view, id, label, active, click, count)` underlines the active destination.
   Its optional final argument accepts `{ icon, compact, waiting }` for icon-only tabs and highlighted counts.

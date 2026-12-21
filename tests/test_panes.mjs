@@ -1466,7 +1466,7 @@ test("the bar shows Integration and groups Settings, Swap, Layout and Exit under
     view.renderBar(ui);
     return h.labels;
   };
-  const bar = ["Director", "v1.2.3", "project", "Overview", "Board", "12", "Decisions", "0", "Check for updates", "⋯",
+  const bar = ["Director", "project", "Overview", "Board", "12", "Decisions", "0", "v1.2.3", "Check for updates", "⋯",
     "Integration · Ask ▾", "Decisions · None ▾", "I'm away", "0 devs connected", "New ticket"];
   assert.deepEqual(render(), bar);
   assert.match(h.tips["claudex-title"], /v1.2.3 · abcdef0\*/);
@@ -1476,7 +1476,7 @@ test("the bar shows Integration and groups Settings, Swap, Layout and Exit under
   for (const id of ["integration", "lead-decisions", "board", "files", "more"]) {
     const button = h.controls["claudex-" + id];
     assert.equal(button.flex_none, true);
-    assert.equal(button.h, id === "board" ? 44 : 36);
+    assert.equal(button.h, 28);
     assert.equal(button.border_1, true);
     assert.equal(button.hover({ bg: color => color }), "highlight");
   }
@@ -1534,7 +1534,8 @@ test("a long bar notice can shrink to zero and keeps its full tooltip beside Sta
 });
 
 function assertRelease(labels, version, status) {
-  assert.deepEqual(labels.slice(0, 3), ["Director", version, "project"]);
+  assert.deepEqual(labels.slice(0, 2), ["Director", "project"]);
+  assert.equal(labels[labels.indexOf(status) - 1], version);
   assert.ok(labels.includes(status), status);
 }
 
@@ -1592,7 +1593,7 @@ test("bar and Settings follow linked VERSION even after an update check", async 
   h.files[manifest] = JSON.stringify(info);
   h.files[path] = "0.1.3\n";
   await h.view.loadSettings();
-  assert.equal(h.render()[1], "v0.1.3");
+  assertRelease(h.render(), "v0.1.3", "Check for updates");
   assert.doesNotMatch(h.tips["claudex-title"], /abcdef0/);
   await h.poll(4000);
   assert.ok(h.render().includes("Update to v0.1.5"));
@@ -1610,11 +1611,11 @@ test("bar and Settings follow linked VERSION even after an update check", async 
   assert.ok(!h.labels.includes("new"));
   h.read = name => { if (name === path) throw Error("unreadable"); };
   await h.view.loadSettings();
-  assert.equal(h.render()[1], "v0.1.1");
+  assertRelease(h.render(), "v0.1.1", "Check for updates");
   h.read = null;
   h.files[manifest] = JSON.stringify({ ...info, mode: "copy" });
   await h.view.loadSettings();
-  assert.equal(h.render()[1], "v0.1.1");
+  assertRelease(h.render(), "v0.1.1", "Check for updates");
 });
 
 test("only an available release shows Update, with new notes shared across hourly checks", async () => {
@@ -1844,6 +1845,32 @@ test("a found release turns Check for updates into Update to vX in the bar and t
   assert.ok(h.render(popup).includes("Update to v0.1.5"));
   assert.ok(!h.labels.includes("Check for updates"));
   assert.ok(!h.updates.includes("apply"));
+});
+
+test("the installed version stays beside the update action at every width, with full metadata", async () => {
+  const h = await updateHost();
+  h.render();
+  assert.equal(h.controls["claudex-version"], undefined);
+  h.files["/app/data/claudex/install.json"] = JSON.stringify({
+    version: "0.1.3", mode: "copy", commit: "abcdef0", commit_date: "2026-01-02T12:00:00Z",
+  });
+  await h.view.loadSettings();
+  for (const available of [false, true]) {
+    h.check.available = available;
+    await h.poll(3600000);
+    for (const width of [380, 640, 1100, 1440]) {
+      h.view.barWidth = width;
+      const labels = h.render();
+      const action = available ? width < 1200 ? "↑" : "Update to v0.1.5" : width < 1200 ? "↻" : "Check for updates";
+      assert.equal(labels.filter(text => text === "v0.1.3").length, 1);
+      assert.equal(labels[labels.indexOf(action) - 1], "v0.1.3");
+      assert.equal(h.tips["claudex-version"], h.tips["claudex-title"]);
+      assert.match(h.tips["claudex-version"], /abcdef0.*copy install/);
+      assert.equal(h.controls["claudex-version"].text_color, ui.muted);
+      assert.equal(h.controls["claudex-version"].truncate, true);
+      assert.equal(h.controls["claudex-version"].min_w, 0);
+    }
+  }
 });
 
 test("a narrow window shows Check for updates as an icon with the same tooltip", async () => {
@@ -3585,13 +3612,22 @@ async function briefHost() {
 test("Brief defaults to Terminal, remembers the project, and only resizes/refocuses the same pane", async () => {
   const { h, view, render, select, term } = await briefHost();
   assert.equal(h.controls["lead-terminal"].aria_selected, true);
+  assert.equal(h.controls["claudex-head-lead"].h, 52);
+  assert.equal(h.controls["lead-terminal"].h, 24);
   assert.ok(!render().includes("Open terminal"));
   const before = JSON.stringify(term);
   h.calls.length = 0;
   await select("lead-brief");
   assert.ok(render().includes("Open terminal"));
+  view.syncLeadView(h.cx);
+  view.syncLeadView(h.cx);
+  assert.deepEqual(h.calls.map(([cmd, { direction, px }]) => [cmd, direction, px]),
+    [["pane.resize", "down", 3000], ["pane.resize", "up", 12]]);
   assert.equal(h.storage["claudex.brief./project"], "1");
   assert.equal(h.controls["lead-brief"].aria_selected, true);
+  assert.equal(h.controls["claudex-head-lead"].h, 52);
+  assert.equal(h.controls["lead-brief"].h, 24);
+  assert.equal(h.controls["lead-send"].h, 28);
   const reopened = h.init(space);
   await h.drain();
   reopened.syncLeadView(h.cx);

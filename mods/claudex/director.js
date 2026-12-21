@@ -1,8 +1,10 @@
 // Director tokens. Keep this module independent of the host so contrast and identity can be tested locally.
 export const type = Object.freeze({
   ui: "Helvetica Neue,Helvetica,Arial,sans-serif", data: "Menlo,Consolas,monospace",
-  title: 25, section: 19, body: 16, control: 14, code: 13,
+  title: 25, section: 19, body: 16, control: 13, code: 13,
 });
+export const buttonSize = Object.freeze({ height: 28, small: 24, padding: 8, smallPadding: 5, gap: 4, icon: 16 });
+export const paneHeader = Object.freeze({ height: 52, title: buttonSize.small, metrics: 20, gap: 2, inset: 8 });
 export const spacing = Object.freeze([4, 8, 12, 16, 24, 32]);
 export const radius = Object.freeze({ action: 8, card: 12, panel: 15, dialog: 20 });
 export const motionMs = Object.freeze({ hover: 120, view: 160, drawer: 220, move: 260, confirm: 320, activityCycle: 1650 });

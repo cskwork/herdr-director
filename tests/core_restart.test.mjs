@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { paneHeader } from "../mods/claudex/director.js";
 
 const source = readFileSync(new URL("../mods/claudex/main.js", import.meta.url), "utf8")
   .replace(/^import .*$/gm, "").replace("export default class", "class");
@@ -90,7 +91,7 @@ function host() {
     async sleep(ms) { h.now += ms; },
   };
   const { Claudex } = vm.runInNewContext(source + "\n({ Claudex })", {
-    View: class {}, checking: () => false, props: () => h.props,
+    paneHeader, View: class {}, checking: () => false, props: () => h.props,
     spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => ({ pane: "bar", tab: "tab" }),
     window: () => ({ visible: true }), Date: { now: () => h.now },
     home: () => "/home/test", appHome: () => "/app",

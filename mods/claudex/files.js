@@ -8,8 +8,8 @@
 // Untracked files count all their lines as added. Every git call is read-only (READ, see gitstat.js).
 // Refresh: watch the shown worktree, poll Git every 10 s and the project ticket count every 2 s on either tab.
 // Must not import main.js: the view it gets is the main class's instance (devs(), folder(), space(), onScreen()).
-import { agentTile, badge, button, data, hover, iconButton, initControls, navTab, panelHeader, progressBar, releaseControls, transition } from "./components.js";
-import { radius } from "./director.js";
+import { agentTile, badge, button, smallButton, data, hover, iconButton, initControls, navTab, panelHeader, progressBar, releaseControls, transition } from "./components.js";
+import { buttonSize, radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input, InputState } from "gpui-base";
@@ -559,7 +559,7 @@ export class FilesPart {
 
   // ── Drawing ──
   seg(t, id, text, on, tip, action) {
-    const button = h_flex().id(id).h(20).px(7).flex_none().items_center().rounded(5).cursor_pointer().text_size(11)
+    const button = h_flex().id(id).h(buttonSize.small).px(buttonSize.smallPadding).flex_none().items_center().rounded(5).cursor_pointer().text_size(11)
       .border_1().border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.dim);
     return hover(t, button, this, id, t.hover, 5)
       .when(Boolean(tip), (el) => el.tooltip(tip))
@@ -567,7 +567,7 @@ export class FilesPart {
   }
 
   choice(t, id, label, on, tip, action) {
-    return button(t, this, id, label, (_, cx) => action(cx)).h(24).px(5).text_size(11.5)
+    return smallButton(t, this, id, label, (_, cx) => action(cx))
       .border_color(on ? t.action : t.stroke).text_color(on ? t.action : t.secondary).tooltip(tip);
   }
 
@@ -632,8 +632,8 @@ export class FilesPart {
       ...tags.map((tag) => tag.tip)].filter(Boolean).join("\n");
     const label = h_flex().gap(4).min_w(0).items_center().children(tags.map(tag => tag.dot))
       .child(div().min_w(0).truncate().child(name));
-    return button(t, this, `cxf-wt-${w.path}`, label, (_, cx) => this.select(w.path, cx))
-      .max_w_full().h(24).px(8).text_size(11.5).border_color(on ? t.action : t.stroke)
+    return smallButton(t, this, `cxf-wt-${w.path}`, label, (_, cx) => this.select(w.path, cx))
+      .max_w_full().border_color(on ? t.action : t.stroke)
       .text_color(on ? t.action : t.secondary).tooltip(tip);
   }
 
@@ -756,12 +756,12 @@ export class FilesPart {
       for (const [id, glyph, direction, step] of [["prev", "‹", "Previous", -1], ["next", "›", "Next", 1]]) {
         const next = this.worktrees[(index + step + length) % length];
         actions.push(iconButton(t, this, "cxf-" + id, glyph, `${direction} worktree · ${this.worktreeName(next)}`,
-          (_, cx) => this.select(next.path, cx)).text_size(t.type.section).font_normal());
+          (_, cx) => this.select(next.path, cx)).text_size(buttonSize.icon).font_normal());
       }
     }
     if (!props()?.overlay && !this.tickets?.form && !this.tickets?.saving && !this.newFile)
       actions.push(iconButton(t, this, "cxf-collapse", "×", "Hide Inspector · reopen from the top bar", () => this.collapse())
-        .accessibility_label("Hide Inspector").text_size(t.type.section).font_normal());
+        .accessibility_label("Hide Inspector").text_size(buttonSize.icon).font_normal());
     return panelHeader(t, "Inspector", { actions }).py(8).gap(4);
   }
 
@@ -841,7 +841,7 @@ export class FilesPart {
     const hidden = this.usageHidden;
     const card = v_flex().id("cxf-usage").flex_none().border_t_1().border_color(t.divider).px(16).py(4).text_size(11.5)
       .child(button(t, this, hidden ? "cxf-usage-show" : "cxf-usage-hide", "Plan usage",
-        (_, cx) => this.showUsage(hidden, cx), "ghost").px(0).text_size(t.type.body)
+        (_, cx) => this.showUsage(hidden, cx), "ghost").px(0)
         .tooltip(hidden ? "Show the Plan usage card" : "Hide the Plan usage card")
         .child(div().flex_1()).child(div().text_color(t.secondary).child(hidden ? "▸" : "▾")));
     if (hidden) return card;

@@ -7,7 +7,7 @@
 // local edits the file reloads silently. Ctrl+F finds (Enter / Shift+Enter, F3 / Shift+F3, Aa = match case), Ctrl+G
 // goes to a line ("42" or "42:7"), Esc closes the bar (the bar's on_key_down: the Editor keeps its own Esc).
 // Files over 1 MB and binary files are refused: readTextFile stops at 1 MiB and saving a cut file would lose data.
-import { badge, button, data, initControls, releaseControls } from "./components.js";
+import { badge, button, smallButton, data, initControls, releaseControls } from "./components.js";
 import { radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { div, svg } from "gpui-kit";
@@ -562,8 +562,8 @@ except FileNotFoundError:
   }
 
   chip(t, id, text, action, on, tip) {
-    return button(t, this, id, text, (_e, cx) => { cx.stop_propagation(); action(cx); cx.notify(); }, "ghost")
-      .h(28).px(8).text_size(12).text_color(on ? t.action : t.secondary)
+    return smallButton(t, this, id, text, (_e, cx) => { cx.stop_propagation(); action(cx); cx.notify(); }, "ghost")
+      .text_color(on ? t.action : t.secondary)
       .when(Boolean(on), el => el.bg(t.tile).border_color(t.action))
       .when(Boolean(tip), el => el.tooltip(tip)).on_mouse_down("left", stop);
   }

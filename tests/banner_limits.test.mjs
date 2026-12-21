@@ -1,7 +1,7 @@
 // Render the real lead, team and dev banners against a small GPUI tree recorder.
 import test from "node:test";
 import { directorHost } from "./director-host.js";
-import { palette } from "../mods/claudex/director.js";
+import { palette, paneHeader } from "../mods/claudex/director.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -97,6 +97,20 @@ test("missing and multi-account usage stay distinct from zero usage", () => {
   assert.ok(labels(feed("claudex-dev-t2")).includes("wk 54%"));
 });
 
+test("lead and team share the title row, chip row, insets and bottom border", () => {
+  assert.equal(paneHeader.height, 52);
+  for (const width of [320, 960]) for (const slot of ["lead", "feed"]) {
+    const [header] = render(slot, width, true)("claudex-head-" + slot);
+    assert.equal(header.attrs.h, paneHeader.height);
+    assert.equal(header.attrs.px, paneHeader.inset);
+    assert.equal(header.attrs.pt, paneHeader.gap);
+    assert.equal(header.attrs.gap, paneHeader.gap);
+    assert.equal(header.attrs.border_b_1, true);
+    assert.equal(header.attrs.border_color, theme.stroke);
+    assert.deepEqual(header.kids.map(row => row.attrs.h), [24, 20]);
+  }
+});
+
 test("the lead header stays compact and gives the place priority below 700px", () => {
   const status = { ...lead, place: { cwd: "/acme-shop", repo_name: "acme-shop", branch: "main" } };
   const header = width => render("lead", width, true, { status })("claudex-head-lead");
@@ -105,7 +119,7 @@ test("the lead header stays compact and gives the place priority below 700px", (
   assert.ok(labels(narrow).includes("· Claude Code"));
   assert.ok(labels(narrow).includes("Brief"));
   assert.ok(labels(narrow).includes("Terminal"));
-  assert.equal(narrow[0].attrs.max_h, 52);
+  assert.equal(narrow[0].attrs.h, paneHeader.height);
   assert.equal(narrow[0].attrs.justify_center, undefined);
   assert.ok(labels(narrow).includes("acme-shop · main"));
   assert.ok(!labels(narrow).includes(lead.account.label));

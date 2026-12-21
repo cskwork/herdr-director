@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { agentIdentity, dark, light, palette, resolveType, type } from "../mods/claudex/director.js";
+import { agentIdentity, buttonSize, dark, light, palette, resolveType, type } from "../mods/claudex/director.js";
 import { directorHost } from "./director-host.js";
 
 function contrast(first, second) {
@@ -72,6 +72,32 @@ test("dev numbers determine symbol and accent across providers, cycles and appea
     }
     for (const invalid of ["codex", 0, -1, 2.5, null, "", Infinity]) assert.equal(agentIdentity(t, invalid), null);
   }
+});
+
+test("compact buttons, tabs and popover triggers share desktop sizes and focus rings", () => {
+  assert.deepEqual(buttonSize, { height: 28, small: 24, padding: 8, smallPadding: 5, gap: 4, icon: 16 });
+  assert.equal(type.control, 13);
+  function element() {
+    const el = new Proxy({ attrs: {} }, { get: (node, key) => node[key] ?? ((value, apply) => {
+      if (key === "when" && value) apply(el);
+      else node.attrs[key] = value ?? true;
+      return el;
+    }) });
+    return el;
+  }
+  const { button, smallButton, iconButton, navTab, popoverTrigger, directorIcon } = directorHost(element);
+  const t = palette("dark"), click = () => {}, icon = directorIcon(t, "plus");
+  assert.equal(icon.attrs.size, buttonSize.icon);
+  for (const control of [button(t, null, "new", "New ticket", click), iconButton(t, null, "add", icon, "Add", click),
+    navTab(t, null, "board", "Board", true, click), popoverTrigger(t, null, "more", "More", click, icon)]) {
+    assert.equal(control.attrs.h, buttonSize.height);
+    assert.equal(control.attrs.text_size, type.control);
+    assert.equal(typeof control.attrs.focus, "function");
+  }
+  const small = smallButton(t, null, "brief", "Brief", click);
+  assert.equal(small.attrs.h, buttonSize.small);
+  assert.equal(small.attrs.px, buttonSize.smallPadding);
+  assert.equal(typeof small.attrs.focus, "function");
 });
 
 test("activity and hover use native timing only while enabled, focus stays immediate", () => {

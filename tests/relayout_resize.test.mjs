@@ -107,6 +107,18 @@ test("a move between screens debounces, sizes existing panes and balances the co
   assert.ok(!h.view.building);
 });
 
+test("a layout pass in Brief mode gives both attached terminals identical title strips", async () => {
+  const h = host();
+  h.view.live.brief = { root: "/p" };
+  h.layout();
+  await h.finish();
+  for (const slot of ["lead", "feed"]) {
+    const sizes = h.calls.filter(([, pane, direction]) => pane === slot && ["up", "down"].includes(direction));
+    assert.deepEqual(sizes, [["pane.resize", slot, "down", 3000], ["pane.resize", slot, "up", 12]]);
+  }
+  assert.ok(!h.calls.some(([cmd, pane]) => pane === "lead" && cmd.startsWith("terminal.")));
+});
+
 test("zoom alone resizes the two-row bar without rebuilding the terminal panes", async () => {
   const h = host();
   h.win.zoom = 0.56;
@@ -144,7 +156,7 @@ test("height alone triggers sizing with Files hidden and keeps the selected dev 
   h.sample(600);
   await h.finish();
   assert.ok(h.calls.every(([cmd, pane]) => cmd === "pane.resize" && pane !== "files"));
-  assert.deepEqual(h.calls.filter(([, pane]) => pane === "feed").map((a) => a.slice(2)), [["up", 3000], ["down", 214]]);
+  assert.deepEqual(h.calls.filter(([, pane]) => pane === "feed").map((a) => a.slice(2)), [["up", 3000], ["down", 210]]);
   assert.ok(h.measured.some(([cmd, op, address]) => cmd === "hc" && op === "get" && address === "d"));
 });
 

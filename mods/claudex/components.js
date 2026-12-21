@@ -1,10 +1,10 @@
 // GPUI builders. The owning view holds hover and keyboard focus. See RECIPE.md.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Switch } from "gpui-base";
-import { agentIdentity, motionMs, radius, type } from "./director.js";
+import { agentIdentity, buttonSize, motionMs, paneHeader, radius, type } from "./director.js";
 
 const row = () => h_flex().items_center().gap(8).min_w(0);
-export const directorIcon = (t, name, color = t.secondary, size = 18) =>
+export const directorIcon = (t, name, color = t.secondary, size = buttonSize.icon) =>
   svg("mods/claudex/brand/" + name + ".svg").flex_none().size(size).text_color(color);
 const label = (t, text, size = type.control) => div().font_family(t.type.ui).text_size(size).child(String(text));
 export const data = (t, text, size = type.code) => label(t, text, size).font_family(t.type.data);
@@ -49,7 +49,8 @@ export function hover(t, el, view, id, color = t.hover, rounding = radius.action
 
 function control(t, view, id, click, variant, trigger = false) {
   const primary = variant === "primary", danger = variant === "danger";
-  const el = row().id(id).flex_none().h(36).rounded(radius.action).border_1().justify_center()
+  const el = row().id(id).flex_none().h(buttonSize.height).gap(buttonSize.gap).whitespace_nowrap()
+    .rounded(radius.action).border_1().justify_center()
     .border_color(primary ? t.primary : danger ? t.danger : variant === "ghost" ? "#00000000" : t.stroke)
     .text_color(primary ? t.ink : danger ? t.danger : t.text).font_family(t.type.ui).text_size(type.control).font_semibold();
   if (primary) el.bg(t.primary);
@@ -70,22 +71,25 @@ function control(t, view, id, click, variant, trigger = false) {
 
 export function popoverTrigger(t, view, id, tip, toggle, icon, text) {
   return control(t, view, id, toggle, "ghost", true).tooltip(tip).accessibility_label(tip)
-    .when(icon, el => el.child(icon)).when(text, el => el.px(8).child(text)).when(!text, el => el.w(36));
+    .when(icon, el => el.child(icon)).when(text, el => el.px(buttonSize.padding).child(text)).when(!text, el => el.w(buttonSize.height));
 }
 
 export function button(t, view, id, text, click, variant = "secondary", icon) {
-  return control(t, view, id, click, variant).px(12).when(icon, el => el.child(icon)).child(text);
+  return control(t, view, id, click, variant).px(buttonSize.padding).when(icon, el => el.child(icon)).child(text);
+}
+export function smallButton(t, view, id, text, click, variant, icon) {
+  return button(t, view, id, text, click, variant, icon).h(buttonSize.small).px(buttonSize.smallPadding).text_size(12);
 }
 export function iconButton(t, view, id, icon, tip, click) {
-  return control(t, view, id, click, "ghost").w(36).tooltip(tip).child(icon);
+  return control(t, view, id, click, "ghost").w(buttonSize.height).tooltip(tip).child(icon);
 }
 export function navTab(t, view, id, text, active, click, count, { icon, compact, waiting } = {}) {
-  return control(t, view, id, click, "ghost").px(compact ? 8 : 12).h(44).role("tab").aria_selected(active)
+  return control(t, view, id, click, "ghost").px(compact ? buttonSize.smallPadding : buttonSize.padding).role("tab").aria_selected(active)
     .accessibility_label(text).when(icon, el => el.child(icon)).when(!compact, el => el.child(text))
     .text_color(active ? t.text : t.secondary)
-    .when(count != null, el => el.child(countPill(t, count)
+    .when(count != null, el => el.child(countPill(t, count).px(6).py(1)
       .when(waiting, pill => pill.bg(t.action + "22").text_color(t.action))))
-    .when(active, el => el.relative().child(div().absolute().bottom(0).left(8).right(8).h(3).rounded(1).bg(t.action)));
+    .when(active, el => el.relative().child(div().absolute().bottom(0).left(8).right(8).h(2).rounded(1).bg(t.action)));
 }
 
 export const badge = (t, text, color = t.secondary) => label(t, text, 12).flex_none().rounded(6).px(8).py(4)
@@ -154,9 +158,15 @@ export function agentTile(t, number, size = 36, { caption, history } = {}) {
 
 export const card = (t, selected = false) => v_flex().min_w(0).gap(12).p(16).rounded(radius.card)
   .border_1().border_color(selected ? t.action : t.stroke).bg(t.tile).text_color(t.text).font_family(t.type.ui);
+// Both native panes reserve the same title and metrics rows, even while status is loading.
+export function paneBanner(t, id, stacked) {
+  return v_flex().id(id).w_full().h(paneHeader.height).max_h("100%").flex_none().overflow_hidden()
+    .px(paneHeader.inset).pt(stacked ? paneHeader.gap : 0).gap(paneHeader.gap)
+    .bg(t.panel).text_color(t.text).text_size(11.5).border_b_1().border_color(t.stroke);
+}
 export function panelHeader(t, title, { icon, subtitle, actions = [], compact = false } = {}) {
   // A single row for native pane headers with a separate line of metrics.
-  if (compact) return row().text_color(t.text).font_family(t.type.ui)
+  if (compact) return row().h(paneHeader.title).gap(buttonSize.gap).flex_none().text_color(t.text).font_family(t.type.ui)
     .when(icon, el => el.child(icon))
     .child(label(t, title, type.body).flex_none().font_semibold())
     .when(subtitle, el => el.child(label(t, subtitle, type.code).min_w(0).truncate().text_color(t.secondary)))

@@ -10,8 +10,8 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, NumberInput, Popup, Radio, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { exec, appHome, props, settings, terminals } from "herdr";
-import { motionMs, radius, type } from "./director.js";
-import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, statusPillColor, toast, transition } from "./components.js";
+import { buttonSize, motionMs, radius, type } from "./director.js";
+import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, smallButton, statusPillColor, toast, transition } from "./components.js";
 import { openEditor } from "./editor.js";
 
 const OWNERS = [["lead", "Lead"], ["dev", "Dev"], ["user", "You"]];
@@ -224,7 +224,7 @@ const pill = (text, color) => div().flex_none().text_size(10.5).text_color(color
   .px(5).rounded(5).border_1().border_color(color).child(text);
 const nowBadge = (t) => div().flex_none().px(5).rounded(5).text_size(10.5)
   .font_semibold().bg(t.primary).text_color(t.ink).child("NOW");
-const disabledButton = (t, id, label, tip) => h_flex().id(id).h(20).px(7).flex_none().items_center().rounded(5)
+const disabledButton = (t, id, label, tip) => h_flex().id(id).h(buttonSize.small).px(buttonSize.smallPadding).flex_none().items_center().rounded(5)
   .border_1().border_color(t.border).text_size(11).text_color(t.dim).opacity(0.6).tooltip(tip).child(label);
 
 function commentPreview(t, ticket, el, view) {
@@ -449,7 +449,7 @@ function overwriteKey(form) {
 // so GPUI can wrap even a single long path and grow the button to fit all lines.
 const decisionText = () => div().min_w(0).max_w("100%").whitespace_normal();
 const decisionSegment = seg => (t, id, label, on, tip, action) =>
-  seg(t, id, decisionText().child(label), on, tip, action).min_w(0).max_w("100%").h_auto().min_h(20);
+  seg(t, id, decisionText().child(label), on, tip, action).min_w(0).max_w("100%").h_auto().min_h(buttonSize.small);
 
 export class TicketsPart {
   static decisionCount(decisions) {
@@ -504,7 +504,7 @@ export class TicketsPart {
     const action = host.reportAction?.key === key ? host.reportAction : {};
     const row = h_flex().flex_none().items_center().flex_wrap().gap(4).text_size(11);
     const button = (name, label, click, primary = false) => h_flex().id(`cxt-${id}-${name}`)
-      .h(21).px(7).flex_none().items_center().rounded(5).cursor_pointer().text_size(11)
+      .h(buttonSize.small).px(buttonSize.smallPadding).flex_none().items_center().rounded(5).cursor_pointer().text_size(11)
       .border_1().border_color(primary ? t.accent : t.border).text_color(primary ? t.accent : t.foreground)
       .hover(s => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); click(cx); }).child(label);
     const request = (cmd, cx) => {
@@ -958,7 +958,7 @@ export class TicketsPart {
       toggle(false, cx);
     };
     const trigger = h_flex().id("cxt-status-trigger").track_focus(form.trigger).tab_stop(true)
-      .w_full().h(30).px(8).items_center().rounded(radius.action).border_1().border_color(open ? t.accent : t.border)
+      .w_full().h(buttonSize.height).px(buttonSize.padding).items_center().rounded(radius.action).border_1().border_color(open ? t.accent : t.border)
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); toggle(!open, cx); })
       .child(div().flex_1().text_color(statusColor(t, form.status)).child(STATUS_LABEL[form.status])).child("▾");
@@ -1000,7 +1000,7 @@ export class TicketsPart {
     const history = form.history;
     const block = v_flex().flex_none().gap(4)
       .child(button(t, form, "cxt-history", history ? "▾ History" : "▸ History", load, "ghost")
-        .h(28).px(4).text_size(13).justify_start().text_color(t.secondary));
+        .h(buttonSize.small).px(4).justify_start().text_color(t.secondary));
     if (!history) return block;
     if (!history.entries?.length) return block.child(div().text_color(history.error ? t.danger : t.secondary)
       .child(history.error || (history.entries ? "No changes yet." : "Loading history…")));
@@ -1213,8 +1213,8 @@ export class TicketsPart {
       .when(!fresh || Boolean(this.saveError || this.error), el => el.child(decisionText().flex_none().text_color(t.danger)
         .child(fresh ? this.saveError || this.error : "Decision changed. Cancel and review it again.")))
       .child(h_flex().flex_none().items_center().flex_wrap().justify_end().gap(8)
-        .child(button(t, draft, "cxt-decision-cancel", "Cancel", this.saving ? null : cancel).h(44))
-        .child(button(t, draft, "cxt-answer-send", this.saving ? "Sending…" : "Send decision", enabled ? send : null, "primary").h(44)));
+        .child(button(t, draft, "cxt-decision-cancel", "Cancel", this.saving ? null : cancel))
+        .child(button(t, draft, "cxt-answer-send", this.saving ? "Sending…" : "Send decision", enabled ? send : null, "primary")));
     return v_flex().absolute().inset_0().p(16).items_center().justify_center().bg(t.ink + "B0")
       .on_mouse_down("left", (_, cx) => cx.stop_propagation()).on_click((_, cx) => cx.stop_propagation())
       .on_scroll_wheel((_, cx) => cx.stop_propagation()).child(dialog);
@@ -1224,7 +1224,8 @@ export class TicketsPart {
     const draft = this.decisionDraft, editing = draft?.d?.id === d.id;
     const lead = leadDecision(d), resolved = d.status === "answered" || d.status === "dropped";
     const row = () => h_flex().min_w(0).flex_none().items_center().flex_wrap().gap(8);
-    const act = (key, label, action, primary = false) => button(t, this, `cxt-${d.id}-${key}`, label,
+    const actionButton = this.width < 480 ? smallButton : button;
+    const act = (key, label, action, primary = false) => actionButton(t, this, `cxt-${d.id}-${key}`, label,
       this.saving ? null : (_, cx) => action(cx), primary ? "primary" : "secondary");
     const ticket = this.byId.get(d.linked_tickets[0]);
     const heading = lead ? "Decided by lead" : resolved ? d.status : "Your decision";
@@ -1261,9 +1262,9 @@ export class TicketsPart {
           : act("ack", "OK", cx => this.changeDecision(d, "ack", [], cx), true))
         .child(act("revert", "Revert", cx => this.startDecision("revert", d, cx))));
     }
-    if (!draft) return item.child(row()
+    if (!draft) return item.child(row().when(this.width < 480, el => el.gap(buttonSize.gap))
       .child(act("make", "Make decision", cx => this.startDecision("answer", d, cx), true))
-      .child(button(t, this, `cxt-${d.id}-open`, "Open ticket", ticket?.id && !this.form && !this.saving
+      .child(actionButton(t, this, `cxt-${d.id}-open`, "Open ticket", ticket?.id && !this.form && !this.saving
         ? (_, cx) => this.startForm(ticket, cx) : null).tooltip(this.form ? "Finish editing the current ticket first" : d.linked_tickets[0]))
       .child(act("text", "Add text", cx => this.startDecision("text", d, cx)))
       .child(act("later", "Later", cx => this.startDecision("later", d, cx)))
@@ -1478,7 +1479,7 @@ export class TicketsPart {
 
   moveToTodoButton(t, id) {
     const disabled = this.form || this.saving;
-    return h_flex().id(`cxt-${id}-todo`).size(20).flex_none().items_center().justify_center()
+    return h_flex().id(`cxt-${id}-todo`).size(buttonSize.small).flex_none().items_center().justify_center()
       .rounded(5).border_1().border_color(t.border).text_size(11).text_color(disabled ? t.dim : t.accent)
       .tooltip(disabled ? "Finish editing the current ticket first" : "Move to todo")
       .when(!disabled, el => el.cursor_pointer().hover(s => s.bg(t.selected)).on_click((_e, cx) => {
@@ -1588,7 +1589,7 @@ export class TicketsPart {
       this.menuId = this.menuId === id ? null : id;
       if (this.menuId) this.directorFocus.get("cxt-menu-edit").focus();
       cx.notify();
-    }).size(24).text_color(t.muted).text_size(18);
+    }).size(buttonSize.small).text_color(t.muted).text_size(buttonSize.icon);
     const popup = Popup.new(key + "-popup", trigger).anchor("bottom_right");
     if (this.menuId !== id) return popup;
     const dismiss = cx => { this.menuId = null; cx.notify(); };
@@ -1760,7 +1761,7 @@ export class TicketsPart {
           directorIcon(t, "plus"), "New ticket in " + STATUS_LABEL[status], this.form || this.saving ? null : (_, cx) => {
             cx.stop_propagation();
             this.startForm(null, cx, status);
-          }).size(compact ? 22 : 32)))
+          }).size(compact ? buttonSize.small : buttonSize.height)))
         .when(working, el => el.child(activitySignal(t, status).tooltip("Dev working")));
       const group = v_flex().id("cxt-group-" + status).bg(t.panel).rounded(radius.panel).overflow_hidden().child(header);
       if (stacked) group.flex_none().items_stretch();
@@ -1812,7 +1813,7 @@ export class TicketsPart {
           const selected = this.view.boardView === boardView;
           return navTab(t, this, "cxt-view-" + boardView, label, selected, modal ? null : (_, cx) => {
             if (!selected) this.setView({ boardView }, cx);
-          }).h(36).when(selected, el => el.bg(t.tile));
+          }).when(selected, el => el.bg(t.tile));
         })))
       .child(div().flex_1());
     if (deciding) return header.when(!this.decisionDraft && !this.saving, el => el
@@ -1858,7 +1859,7 @@ export class TicketsPart {
     else root.flex_1();
     const note = (text, color) => div().p(10).text_size(12).text_color(color || t.dim).child(text);
     const editing = this.saving || this.form;
-    const choice = (...args) => seg(...args).h(26).rounded(radius.action).text_size(12);
+    const choice = (...args) => seg(...args).h(buttonSize.small).rounded(radius.action).text_size(12);
     const editor = () => this.saving ? note("Saving…") : this.editor(t, choice, live);
     if (!board && editing) return root.child(editor());
     if (this.closeNotice) root.child(note(this.closeNotice, t.ansi3));

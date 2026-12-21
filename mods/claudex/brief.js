@@ -1,9 +1,9 @@
 // The lead header grows into this view. Only the composer can request a terminal send.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { button, card, emptyState, sectionLabel, statusPill } from "./components.js";
+import { button, smallButton, card, emptyState, sectionLabel, statusPill } from "./components.js";
 import { TicketsPart } from "./tickets.js";
-import { radius, type } from "./director.js";
+import { buttonSize, radius, type } from "./director.js";
 
 const paragraph = text => div().min_w(0).max_w("100%").whitespace_normal().child(text);
 const clipped = (s, n = 140) => s.length > n ? s.slice(0, n - 1) + "…" : s;
@@ -97,16 +97,16 @@ export function renderBrief(t, view, brief, team, message, navigate, date) {
       .when(message, el => el.child(paragraph(message.status).text_size(13)
         .text_color(message.pending ? t.attention : message.status === "Sent" ? t.working : t.danger)))
       .when(message?.text && !message.pending && !view.composer.value(), el => el.child(
-        button(t, view, "lead-restore", "Restore", (_, cx) => {
+        smallButton(t, view, "lead-restore", "Restore", (_, cx) => {
           if (view.composer.value() || view.composerFolder !== view.folder()) return;
           view.composer.set_value(message.text);
           delete message.text;
           view.composer.focus();
           cx.notify();
-        }).h(24).px(6))))
+        }))))
     .child(h_flex().items_center().gap(8).rounded(radius.card).border_1().border_color(t.stroke).bg(t.backdrop).p(8)
       .child(div().flex_1().min_w(0).h(32).child(Input.new(view.composer).size_full().text_size(type.body).text_color(t.text)))
       .child(button(t, view, "lead-send", "↑", message?.pending ? null : (_, cx) => view.submitMessage(cx), "primary")
-        .w(36).px(0).text_size(20).accessibility_label("Send message").tooltip("Send message · Enter")));
-  return v_flex().flex_1().min_h(0).border_t_1().border_color(t.divider).child(body).child(composer);
+        .w(buttonSize.height).px(0).text_size(buttonSize.icon).accessibility_label("Send message").tooltip("Send message · Enter")));
+  return v_flex().flex_1().min_h(0).child(body).child(composer);
 }

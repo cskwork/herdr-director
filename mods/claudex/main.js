@@ -38,8 +38,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
-import { agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, hover, iconButton, initControls, navTab, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, statusPill, statusPillColor, toggle } from "./components.js";
-import { radius } from "./director.js";
+import { agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
+import { buttonSize, paneHeader, radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { renderBrief } from "./brief.js";
 import { FilesPart } from "./files.js";
@@ -107,9 +107,9 @@ const ROLE = "claudex.role", TASK = "claudex.task", PROJECT = "claudex.project",
 const MARKER = "claudex.marker";
 const LAYOUT = "claudex-8";                 // stamp of the applied layout: change it to re-apply on every tab
 const BAR = 110, HEADER_INSET = 10;          // Herdr's pane title extends ~10px below its minimum pane height
-const HEAD_H = 52, CARD_W = 640, CARD_H = 148;
+const CARD_W = 640, CARD_H = 148;
 const FILES_W = 320;                        // px added to the Files column's minimum width
-const FEED_LIFT = 12;                       // px the idle feed's title bar sits above the window's bottom edge
+const STRIP_LIFT = 12;                       // lift both minimised terminal titles clear of the window edge
 const RESIZE_PX = 120, RESIZE_WAIT = 600;   // window change on either axis, then ms without another change
 const POLL_MS = 4000;
 const RESTART_WAIT = 60000;
@@ -467,9 +467,8 @@ const devAge = (d) => {
   return m < 1 ? "<1m" : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d`;
 };
 const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
-const banner = (t, id) => v_flex().id(id).px(8).gap(4).bg(t.panel)
-  .text_color(t.text).text_size(11.5).overflow_hidden();
 const bannerLine = () => h_flex().w_full().min_w(0).gap(6).items_center();
+const metricsLine = () => bannerLine().h(paneHeader.metrics).flex_none();
 
 // Keep all ticket text, dev labels and report contents out of automatic terminal input.
 function eventMessage(events) {
@@ -1834,11 +1833,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const read = notes?.filter(n => n.state === "read").length || 0;
     const count = pending || read ? `${pending} note${pending === 1 ? "" : "s"} pending / ${read} read`
       : notes?.length ? `Notes (${notes.length})` : "+ Note";
-    return this.btn(t, `claudex-notes-${id}`, count, "View notes or leave an instruction for the next milestone", cx => {
+    const labelChip = div().px(4).text_size(11).rounded(5).border_1().border_color(pending ? t.action : t.stroke).child(count);
+    return smallButton(t, this, `claudex-notes-${id}`, labelChip, (_, cx) => {
       cx.stop_propagation();
       openOverlay({ mod: MOD, kind: "dialog", width: 580, height: 0.68,
         props: { part: "inbox", space: this.spaceId, folder: root, slug, label } });
-    }, pending ? t.accent : null).h(19).px(6).text_size(11);
+    }, "ghost").px(0).font_normal().text_color(pending ? t.action : t.secondary)
+      .tooltip("View notes or leave an instruction for the next milestone");
   }
 
   refreshNotes(cx, action) {
@@ -2051,14 +2052,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!addr && this.feedSize !== "overview") {
       // Minimum first, then lifted a little so its title bar doesn't sit on the window's bottom edge.
       const lift = this.feedSize === "overview-minimum";
-      run("pane.resize", { pane: feed.pane, direction: lift ? "up" : "down", px: lift ? FEED_LIFT : 3000 });
+      run("pane.resize", { pane: feed.pane, direction: lift ? "up" : "down", px: lift ? STRIP_LIFT : 3000 });
       this.feedSize = lift ? "overview" : "overview-minimum";
       return false;
     }
     if (addr && this.feedSize !== "detail") {
       const reset = this.feedSize !== "header-minimum";
       // Leave room for the team header, the open card and Herdr’s pane title.
-      run("pane.resize", { pane: feed.pane, direction: reset ? "up" : "down", px: reset ? 3000 : Math.round(HEADER_INSET + CARD_H + this.teamHeight()) });
+      run("pane.resize", { pane: feed.pane, direction: reset ? "up" : "down", px: reset ? 3000 : Math.round(HEADER_INSET + CARD_H + paneHeader.height) });
       this.feedSize = reset ? "header-minimum" : "detail";
       return false;
     }
@@ -2753,7 +2754,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       openOverlay({ mod: MOD, kind: "dialog", width: this.viewport?.width * 0.9 > 620 ? 620 : 0.9,
         height: active ? 0.62 : 0.72, props: { part: "away", space: this.spaceId, folder: this.folder() } });
     }, "ghost", directorIcon(t, "moon", color)).text_color(color).accessibility_label(label)
-      .when(compact, el => el.w(36).gap(0).px(0)).when(active, el => el.border_color(color));
+      .when(compact, el => el.w(buttonSize.height).gap(0).px(0)).when(active, el => el.border_color(color));
   }
 
   async awayCall(...args) {
@@ -3066,10 +3067,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       () => run("pane.resize", { pane: me.pane, direction: "up", px: 3000 }), null,
       () => run("pane.resize", { pane: me.pane, direction: "down", px: BAR }), null,
       () => run("pane.resize", { pane: lead().pane, direction: this.live.brief ? "down" : "up", px: 3000 }), null,
-      () => {
-        if (!this.live.brief) run("pane.resize", { pane: lead().pane, direction: "down", px: HEADER_INSET + HEAD_H });
-        this.leadSize = this.live.brief ? "brief" : "terminal";
-      }, null,
+      () => this.restoreLeadBorder(lead()), null,
       // Files: its only vertical border is its left one (never resize it vertically: its top border is the bar's).
       ...(want ? [() => { const f = files(); if (f) run("pane.resize", { pane: f.pane, direction: "right", px: 3000 }); }, null,
         () => { const f = files(); if (f) run("pane.resize", { pane: f.pane, direction: "left", px: FILES_W }); }, null] : []),
@@ -3208,6 +3206,14 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     });
   }
 
+  // After reaching the minimum, use the same second step for a layout pass and a tab switch.
+  restoreLeadBorder(lead) {
+    const brief = this.live.brief;
+    run("pane.resize", { pane: lead.pane, direction: brief ? "up" : "down",
+      px: brief ? STRIP_LIFT : HEADER_INSET + paneHeader.height });
+    this.leadSize = brief ? "brief" : "terminal";
+  }
+
   // Resize only the border already shared with the header. Unlike terminal.show
   // or terminal.park this leaves the verified PTY attached to its original pane.
   syncLeadView(cx) {
@@ -3229,18 +3235,18 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (brief) {
       brief.target = this.owned.lead;
       brief.engine = engineIn(lead);
-      if (this.leadSize !== "brief") {
+      if (this.leadSize === "brief-minimum") this.restoreLeadBorder(lead);
+      else if (this.leadSize !== "brief") {
         run("pane.resize", { pane: lead.pane, direction: "down", px: 3000 });
-        this.leadSize = "brief";
+        this.leadSize = "brief-minimum";
       }
       if (request?.composer) request.composer.focus();
       if (!brief.reading && Date.now() >= (brief.next || 0)) this.readBrief(cx, brief);
-    } else if (this.leadSize === "brief") {
+    } else if (this.leadSize === "brief" || this.leadSize === "brief-minimum") {
       run("pane.resize", { pane: lead.pane, direction: "up", px: 3000 });
       this.leadSize = "minimum";
     } else if (this.leadSize === "minimum") {
-      run("pane.resize", { pane: lead.pane, direction: "down", px: HEADER_INSET + HEAD_H });
-      this.leadSize = "terminal";
+      this.restoreLeadBorder(lead);
     }
     if (request && !brief) run("pane.focus", { pane: lead.pane });
   }
@@ -3280,11 +3286,11 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   leadTabs(t) {
     const active = Boolean(live.get(this.spaceId)?.brief);
-    const segment = (brief, title) => button(t, this, "lead-" + title.toLowerCase(), title,
+    const segment = (brief, title) => smallButton(t, this, "lead-" + title.toLowerCase(), title,
       () => this.selectLead(brief), "ghost").role("tab").aria_selected(active === brief)
-      .px(6).h(20).text_size(12).rounded(6).text_color(active === brief ? t.text : t.muted)
+      .rounded(6).text_color(active === brief ? t.text : t.muted)
       .when(active === brief, el => el.bg(t.selected));
-    return h_flex().flex_none().bg(t.backdrop).rounded(8).p(2)
+    return h_flex().flex_none().bg(t.backdrop).rounded(8)
       .child(segment(true, "Brief")).child(segment(false, "Terminal"));
   }
 
@@ -3490,8 +3496,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const title = h_flex().id("claudex-title").gap(8).items_center().flex_none()
       .tooltip(version?.tip || "Director")
       .child(image("mods/claudex/brand/Director.svg").size(small ? 24 : 32).flex_none())
-      .when(!small, el => el.child(div().text_size(24).font_bold().child("Director")))
-      .when(Boolean(version && width >= 1200), el => el.child(data(t, version.short, 11).text_color(t.muted)));
+      .when(!small, el => el.child(div().text_size(24).font_bold().child("Director")));
     const left = h_flex().flex_1().min_w(0).gap(12).items_center().overflow_hidden().child(title)
       .when(width >= 560, el => el.child(h_flex().id("claudex-project").min_w(0).gap(8).items_center()
         .border_l_1().border_color(t.stroke).pl(12).tooltip(folder)
@@ -3503,13 +3508,15 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         { icon: directorIcon(t, "overview", this.board ? t.secondary : t.text), compact }).tooltip("Overview · Lead terminal"))
       .child(this.boardButton(t, compact)).child(this.decisionButton(t, compact));
     const actions = h_flex().flex_1().min_w(0).gap(4).items_center().justify_end();
+    if (version) actions.child(data(t, version.short, 11).id("claudex-version").min_w(0).truncate()
+      .max_w(Math.min(96, width * 0.12)).text_color(t.muted).tooltip(version.tip));
     if (!this.board) {
       actions.child(this.updateButton(t))
         .child(iconButton(t, this, "claudex-files", directorIcon(t, "panel", this.filesWanted() ? t.action : t.secondary),
           "Side panel · Show or hide files, tickets and usage", (_event, cx) => this.toggleFiles(cx))
           .when(this.filesWanted(), el => el.bg(t.selected).border_color(t.action)));
     }
-    actions.child(iconButton(t, this, "claudex-preferences", directorIcon(t, "settings", t.text, 22),
+    actions.child(iconButton(t, this, "claudex-preferences", directorIcon(t, "settings", t.text),
       "Settings", () => this.openSettings()));
     if (!this.board) actions.child(this.barMenu(t, roles));
     return h_flex().id("claudex-navigation").flex_none().h(52).items_center().px(small ? 8 : 20)
@@ -3525,7 +3532,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   // ── Drawing ──
   buttonFrame(t, id, tip, enabled, color) {
-    return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(6).text_size(12)
+    return h_flex().id(id).h(buttonSize.small).px(buttonSize.smallPadding).flex_none().items_center().rounded(6).text_size(12)
       .border_1().border_color(color || t.border).text_color(color || (enabled ? t.foreground : t.dim)).tooltip(tip)
       .when(enabled, el => hover(t, el.cursor_pointer(), this, id, t.hover, 6));
   }
@@ -3660,14 +3667,16 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (result) return badge(t, result.ok ? "✓ Up to date" : "Check failed", result.ok ? t.working : t.danger)
         .id("claudex-check").tooltip(result.tip);
       return this.actionButton(t, "claudex-check", compact ? "↻" : "Check for updates", "Check for updates",
-        cx => checkNow(cx), "ghost").accessibility_label("Check for updates").text_size(compact ? 18 : 13).text_color(t.secondary);
+        cx => checkNow(cx), "ghost").accessibility_label("Check for updates").text_color(t.secondary)
+        .when(compact, el => el.w(buttonSize.height).px(0).text_size(buttonSize.icon));
     }
     const tip = (updates.releases || []).filter(r => r.new && r.entries.length)
       .map(r => [`v${r.version}`, ...r.entries.map(entry => `• ${entry}`)].join("\n")).join("\n\n");
     const label = `Update to v${version}`;
     return this.actionButton(t, "claudex-update", compact ? "↑" : label,
       [compact && label, tip || "Pull and reinstall Director"].filter(Boolean).join("\n"),
-      cx => applyUpdate(cx, this.spaceId, version)).accessibility_label(label).border_color(t.action).text_color(t.action);
+      cx => applyUpdate(cx, this.spaceId, version)).accessibility_label(label).border_color(t.action).text_color(t.action)
+      .when(compact, el => el.w(buttonSize.height).px(0).text_size(buttonSize.icon));
   }
 
   versionInfo() {
@@ -3779,7 +3788,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       const preset = enabled => cx => save(cx, Object.fromEntries(LEAD_DECISIONS.map(d => [d.key, enabled])));
       const presetButton = (key, label, help, enabled) =>
         this.actionButton(t, id + key, div().min_w(0).whitespace_normal().child(label), tip(help), preset(enabled))
-          .min_w(0).max_w("100%").h_auto().min_h(32).text_size(13)
+          .min_w(0).max_w("100%").h_auto().min_h(buttonSize.height)
           .when(enabled, el => el.text_color(t.attention).border_color(t.attention));
       panel.w(width).min_w(0).p(12).gap(8).text_size(13)
         .child(h_flex().gap(6).flex_none().min_w(0).flex_wrap()
@@ -4091,12 +4100,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         div().size(8).rounded_full().bg(used ? t.working : t.muted)).text_color(t.secondary))
       .child(this.actionButton(t, "claudex-new-ticket", narrow ? "" : "New ticket", "New ticket on the Board",
         () => this.openBoard(false, true), "primary", directorIcon(t, "plus", t.ink))
-        .accessibility_label("New ticket").when(narrow, btn => btn.w(36).px(0).gap(0)));
+        .accessibility_label("New ticket").when(narrow, btn => btn.w(buttonSize.height).px(0).gap(0)));
     return root.child(controls);
   }
-
-  // Keep the filters usable even when the lead header is manually collapsed.
-  teamHeight() { return HEAD_H + 4; }
 
   // Match the exact instance just like the Board. Keep a report with its own ticket,
   // even when a dev has several assignments or the slug was reused.
@@ -4300,7 +4306,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
         .child(this.teamBadge(t, a))
         .when(Boolean(showAccounts && a.account), (el) => el.child(this.accountPill(t, a.account)))));
     if (stacked) return root.child(row.child(div().flex_1()).child(this.gear(t, "feed")))
-      .child(bannerLine().min_h(18).child(groups));
+      .child(metricsLine().child(groups));
     return root.child(row.child(groups.flex_1()).child(this.gear(t, "feed")));
   }
 
@@ -4340,7 +4346,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const selected = opened || (slug && cards?.selectedBranch === "claudex/" + slug);
     const dense = this.denseTeam && !opened;
     const root = card(t, selected).id(key).flex_none().px(12).py(8).gap(4).text_size(12)
-      .when(dense, el => el.line_height("16px"));
+      .when(dense, el => el.py(4).gap(2).line_height("16px"));
     const age = devAge(dev);
     const tip = [title, age && `Time since start: ${age}`, taken ? "Already open in its own pane" : "Show terminal"];
     if (!opened && !taken) hover(t, root.cursor_pointer(), this, key, t.hover, 12).on_click(() => this.pickDev(dev.address));
@@ -4377,9 +4383,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const roles = this.ready && !this.settingsError ? this.roles() : null;
     const devs = team ? this.devs(terminals()) : null;
     let st = team ? null : pub.status?.[pub.lead];
-    const root = banner(t, `claudex-head-${slot}`).pt(team || this.stacked !== false ? 4 : 0)
-      .when(team, (el) => el.w_full().h(this.teamHeight()).flex_none().border_b_1().border_color(t.border))
-      .when(!team, (el) => el.size_full().max_h(HEAD_H))
+    const root = paneBanner(t, `claudex-head-${slot}`, this.stacked !== false)
       .on_size_change((size, cx) => {
         // GPUI measures in window pixels, but sizes the contents in logical pixels.
         const zoom = settings().zoom || 1;
@@ -4420,7 +4424,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return { label: devShort(dev, cards), state: paneStatus(stateOf(dev) || status?.state, status, ticket, dev.state) };
     });
     return v_flex().size_full().bg(t.panel).text_color(t.text).font_family(t.type.ui)
-      .child(header.flex_none().h(HEAD_H))
+      .child(header)
       .child(renderBrief(t, this, brief, teamStates, data.message, navigate, commitDate));
   }
 
@@ -4430,7 +4434,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!st) return root.child(controls(row.child(div().flex_1())));
     const stacked = slot === "dev" || this.stacked !== false;
     const line = stacked ? row : bannerLine().child(row.overflow_hidden());
-    const figures = stacked ? bannerLine() : line;
+    const figures = slot === "dev" ? bannerLine() : stacked ? metricsLine() : line;
     const engine = st.engine;
     const codex = engine === "codex";
     const ctx = st.context || {};
@@ -4470,7 +4474,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     return root.child(line).when(stacked, (el) => el.child(figures));
   }
   gear(t, slot) {
-    return h_flex().id(`claudex-gear-${slot}`).flex_none().px(6).h(20).items_center().rounded(5).cursor_pointer().text_color(t.dim)
+    return h_flex().id(`claudex-gear-${slot}`).flex_none().size(buttonSize.small).items_center().justify_center().rounded(5).cursor_pointer().text_color(t.dim)
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Settings")
       .on_click(() => this.openSettings())
       .child("⚙");
@@ -4505,7 +4509,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const choose = (a, cx) => { if (!disabled && !blocked(a)) { R.account = a.value; toggle(false, cx); } };
     const restricted = blocked(current);
     const trigger = h_flex().id(`${id}-trigger`).track_focus(menu.trigger).tab_stop(!disabled)
-      .w_full().min_w(0).h(32).px(8).gap(8).items_center().rounded(radius.action).border_1()
+      .w_full().min_w(0).h(buttonSize.height).px(buttonSize.padding).gap(buttonSize.gap).items_center().rounded(radius.action).border_1()
       .border_color(open || menu.trigger.is_focused() ? t.accent : t.border)
       .when(disabled, el => el.opacity(0.55))
       .when(!disabled, el => el.cursor_pointer().hover((s) => s.bg(t.hover))
@@ -4639,7 +4643,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       list.child(h_flex().flex_none().items_center().gap(8).px(8).rounded(radius.action)
         .when(selected, el => el.bg(t.selected)).when(!installed, el => el.opacity(0.6).text_color(t.dim))
         .child(this.allowAgent(t, dev, row, true))
-        .child(h_flex().id(`s-dev-agent-${key}`).min_w(0).flex_1().gap(6).items_center().min_h(36)
+        .child(h_flex().id(`s-dev-agent-${key}`).min_w(0).flex_1().gap(6).items_center().min_h(buttonSize.height)
           .cursor_pointer().hover(s => s.bg(t.hover)).tooltip(`${name} (${key})`)
           .on_click((_e, cx) => { this.openAccount = null; this.selectedAgent = key; cx.notify(); })
           .child(this.agentIcon(t, row, 16))
@@ -4712,7 +4716,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
   }
   renderSettings(t, cx) {
     const P = props() || {}, version = this.versionInfo();
-    const root = v_flex().id("claudex-settings").size_full().min_h(0).overflow_hidden().bg(t.panel).text_color(t.text).text_size(14)
+    const root = v_flex().id("claudex-settings").size_full().min_h(0).overflow_hidden().bg(t.panel).text_color(t.text).text_size(t.type.control)
       .on_size_change((s, cx) => {
         if (Math.abs((this.sw || 0) - s.width) > 4 || Math.abs((this.sh || 0) - s.height) > 4) {
           this.sw = s.width; this.sh = s.height; cx.notify();
@@ -4740,12 +4744,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const choice = (id, label, on, click, tip, caution = false) => h_flex().id(id).role("button").aria_selected(on).flex_none().max_w_full().items_center()
       .cursor_pointer().rounded(radius.action).hover(s => s.bg(t.hover)).tooltip(tip || label)
       .on_click((_e, cx) => { click(); cx.notify(); })
-      .child(chip(t, label, on).max_w_full().truncate().text_size(13).py(6)
+      .child(chip(t, label, on).max_w_full().truncate().px(buttonSize.smallPadding).py(0)
+        .h(buttonSize.height).flex().items_center()
         .bg(on ? t.action + "14" : t.panel).hover(s => s.bg(t.hover))
         .when(caution,
           el => el.text_color(t.attention)));
     const line = (label, items) => h_flex().gap(8).items_start()
-      .child(h_flex().w(84).h(32).flex_none().items_center().text_color(t.secondary).child(label))
+      .child(h_flex().w(84).h(buttonSize.height).flex_none().items_center().text_color(t.secondary).child(label))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(items));
     const note = text => div().text_size(13).text_color(t.muted).whitespace_normal().child(text);
     const modeLine = (role, R, engine, label) => {
