@@ -189,10 +189,14 @@ mean off. Ignore unknown keys. **Everything — 100% autonomous** sets every key
 
 The lead checks every applicable key before deciding. For enabled choices it records its
 recommendation with `--decided-by-lead`. For actions it adds a `Flagged:` ticket comment.
-Repo file deletions, CI workflows, dependency manifests, lockfiles and new dependencies
-keep their flags. Never include secret values. For disabled categories use a waiting Board
+Never include secret values. For disabled categories use a waiting Board
 decision and continue unrelated work. These settings never extend the request, change
 integration permissions or override explicit user actions, assignments, waits or away mandates.
+
+At `ask`, `merge` and `push`, deleting repo files or user data, touching migrations,
+CI or workflow files, dependency manifests or lockfiles, or adding dependencies requires a waiting
+Board decision unless the user explicitly approved the change. Only `auto` lets the lead
+proceed and flag these changes. Sensitive categories still apply at every level.
 
 ### Concurrent devs per project
 

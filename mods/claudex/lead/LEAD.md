@@ -75,9 +75,12 @@ A dropped question grants no approval. Never infer permission from a decision fo
 - **Actions.** Immediately add a lead comment on the ticket with the action and reason, e.g.
   `claudex-ticket comment T-2 "Flagged: Deleted legacy.csv after replacing the fixture."`
   During a mandate the return card collects these comments automatically.
-- **Automatic but flagged.** For repo file deletions, CI workflows, dependency manifests,
-  lockfiles and new dependencies, proceed and flag each change with the path or package and
-  reason. Check the diff for missed flags. A flag never grants permission.
+- **Automatic but flagged only at `auto`.** Check `claudex-dev integration` before deleting
+  repo files or user data, touching migrations, CI or workflow files, dependency manifests
+  or lockfiles, or adding dependencies. At `ask`, `merge` and `push`, use a waiting Board
+  decision unless the user explicitly approved the change. At `auto`, apply the sensitive
+  rules (§8), then proceed and flag each change with its path or package and reason.
+  Check the diff for missed flags. A flag never grants permission.
 
 ## 2. Split the work
 
@@ -446,7 +449,8 @@ Decisions (§1) never change the merge or push level.
 - At `push` or `auto`, also push the tested base once. Check every outgoing commit first.
 
 **Sensitive actions at every level.** Apply §1 before acting, including before integration.
-Keep the automatic flags (§1). Use a waiting decision if scope or permission remains unclear.
+Recheck the repo changes in §1 for required approvals or flags. If permission remains unclear,
+use a waiting decision.
 
 | Key | Requires this key or explicit approval |
 |---|---|

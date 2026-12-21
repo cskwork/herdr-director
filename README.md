@@ -13,8 +13,8 @@ and copying messages between agent sessions.
   click **⇄ Swap** twice to reverse the default roles of Claude Code (lead) and Codex (dev).
 - **Keep parallel edits separate.** The lead briefs each dev in its own Git worktree, reviews each diff
   and reruns the relevant checks.
-- **Choose how much to automate.** Choose **Ask** (default), **Merge**, **Merge + push** or
-  [**Full auto**](#full-auto) to let the lead make and record product choices too.
+- **Choose how much to automate.** Set when the lead can merge and push, then pick the
+  [decisions](#decisions) it can make on its own.
 
 Claudex is free and [open source](LICENSE). Agents use your existing plans. [Quick start](#quick-start)
 
@@ -174,7 +174,7 @@ In the editor you can also steer the work:
 | --- | --- |
 | **Pause** / **Resume** | Claudex interrupts the working dev. On resume, the lead continues with the same dev. |
 | **Force now** | Moves the ticket to the front of the queue and resumes it if paused. |
-| Status `done` or `canceled` | Stops the work. With unmerged work, the lead asks you what to keep, merge or drop. |
+| Status `done` or `canceled` | Stops the work. The lead asks what to do with unmerged work or keeps it if you delegated that decision. |
 
 Claudex types your ticket actions into the lead terminal once the lead is idle, so keep the tab open.
 **dispatching** means a ticket is waiting for the lead or a dev to pick it up.
@@ -225,7 +225,8 @@ in Herdr's private data for this project. New tickets stay outside it. Pauses an
 
 The lead follows your current **Integration** setting. **Ask** puts merge requests on the Board.
 **Merge** allows local merges after review and passing checks. **Merge + push** also pushes
-that work automatically. **Full auto** adds product choices within the selected work.
+that work automatically. [Decisions](#decisions) apply only within the selected work.
+Investigations stay report-only while you're away.
 Required approvals wait under **To decide** while unrelated tickets continue.
 The lead follows these rules through its playbook. Away mode keeps the agents' usual tool permissions.
 
@@ -253,29 +254,39 @@ the recommendation and explain why. Select **External wait** when work depends o
 With **Wait for answer** selected, each linked ticket shows a wait until the question is answered or
 dropped. Other waits, pauses and manual blocks stay in place.
 
-#### Full auto
+#### Decisions
 
-Choose **Integration → Full auto** in the bar. The lead follows
-**Merge + push** and records its recommendation under **To decide → Decided by lead** before
-acting on a product choice. Each entry shows the tickets, options, chosen answer and reason.
+Use **Decisions** to choose what the lead handles on its own for this project at any integration level.
+Run `claudex-dev decisions` from any project folder to see which of the 13 categories are on.
+
+- **The lead decides alone** covers product choices, merge conflicts, checks that can't run locally,
+  implementing investigation recommendations, canceled or closed work, canceled dependencies,
+  ambiguous scope and the lead's own follow-ups.
+- **Sensitive** covers secrets and credentials, spending, data outside the repo, Git history and
+  public actions such as publishing or deploying to production, all off by default.
+
+For each checked category, the lead stays within your request, records its choice under
+**To decide → Decided by lead** or flags the action on the ticket, and keeps going.
+Otherwise it asks on the Board and continues unrelated work.
 
 - Click **OK** to mark a choice reviewed. **Show all** brings it back for later review.
 - Click **Revert** and **Confirm revert** to create a linked `todo` ticket and notify the lead.
   The original choice stays in the history. Code stays unchanged until the follow-up is done.
   A new ticket stays outside any active away mandate.
-- **Never automatic.** The lead waits for you before creating, changing or using credentials,
-  tokens, keys or accounts, spending money on APIs or cloud services, running far beyond your
-  request, deleting data outside the repo, migrating shared databases, force pushing, rebasing
-  pushed commits or deleting remote branches. Publishing, posting messages, opening issues or
-  PRs on other repos and deploying to production also require your approval. Only the affected
-  ticket waits.
-- **Automatic but flagged.** For repo file deletions, CI workflows, dependency manifests,
-  lockfiles and new dependencies, look for **Flagged** in Board or List. Hover for details
-  or open the ticket to read the lead's comments.
 
-The lead follows these rules through its playbook. Full auto keeps the existing tool permissions.
-The lead still reviews the diff, stops on conflicts and runs the full suites on the combined
-changes before integrating.
+#### Full auto
+
+Choose **Integration → Full auto** in the bar for **Merge + push** with **Product choices**
+on by default. You can turn them off in [Decisions](#decisions).
+
+At this level the lead makes and flags [changes such as file deletions and new dependencies](#safety-and-control)
+without asking first.
+Sensitive actions still need your approval unless you enabled their category.
+Look for **Flagged** in Board or List and hover for details.
+
+The lead follows these rules through its playbook. Tool permissions stay the same.
+The lead still reviews the diff and runs the checks on the combined changes. A failed check
+always stops integration.
 
 #### Investigations
 
@@ -285,10 +296,12 @@ An investigation can finish without any commits.
 
 In review, click **Open report** on the Board card, in the ticket editor or in **Dev Team**.
 The report opens in the built-in editor even after the dev has stopped. Close the ticket if the
-report answers your question. To request code, click **Implement** and **Confirm**. This returns the
+report answers your question. To request code, click **Implement** and **Confirm** or answer the
+lead's question in **To decide** if the ticket is waiting. Approval returns the
 same ticket to `todo` as a change, keeping its discussion and dependencies. The lead writes a new brief
 and reuses the idle dev if its worktree is clean and the base unchanged. Otherwise a fresh dev starts
-from the report. A recommendation alone never starts implementation.
+from the report. Turn on **Implement investigations** in [Decisions](#decisions) to let the lead
+act on its recommendation within your request.
 
 ### Settings
 
@@ -301,7 +314,7 @@ Open **Settings** from **⋯** in the bar or the ⚙ in the lead header. Setting
   Untick it and click **Save** to suspend automatic reminders without restarting the lead.
 - **Lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
   each merge. **Merge** lets the lead merge locally when checks pass, without pushing. **Merge + push** also
-  pushes the branch after merging. [**Full auto**](#full-auto) also delegates product choices.
+  pushes the branch after merging. [**Full auto**](#full-auto) delegates product choices by default.
   Click **Save** to apply the choice. The **Integration** menu in the bar changes the same setting immediately.
   The lead reads it before each integration without restarting.
 - **Devs**: tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
@@ -343,9 +356,9 @@ The **Plan usage** card at the bottom of the side panel lists every account in u
   only there. Your working files stay untouched until a merge.
 - **Review.** The lead reads every diff and reruns the checks itself. Merges target the branch you had checked
   out when the task started.
-- **Integration.** At **Ask**, **Merge** and **Merge + push** the lead still asks for deletions,
-  migrations, CI, dependencies, secrets and anything it doubts. [**Full auto**](#full-auto)
-  has its own rules for approvals and flagged changes.
+- **Integration.** At **Ask**, **Merge** and **Merge + push** the lead needs your approval for
+  repo file or user data deletions, migrations, CI or workflow changes, dependency manifests,
+  lockfiles and new dependencies. [**Full auto**](#full-auto) flags these changes.
 - **Escalation.** The lead groups blocking questions on the Board. It never deploys unless you ask.
 - **Stopping work.** Pause, resume, force or close any ticket from the editor. Closing a ticket stops its dev.
 - **Permissions.** Agents start with auto-approval by default. Switch a role to **Ask first** in Settings to keep
