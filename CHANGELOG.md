@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.50] - 2026-12-21
+
+- fix(update): swap verified copies and defer busy linked pulls (807dd0c)
+
 ## [0.1.49] - 2026-12-21
 
 - Align Director pane headers and terminal titles, compact controls and keep the version visible (03bbf73)
