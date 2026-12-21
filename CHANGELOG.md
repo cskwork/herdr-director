@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.38] - 2026-12-21
+
+- Files: dim Git-ignored entries in All for each worktree (d75c388)
+
 ## [0.1.37] - 2026-12-21
 
 - Read the live checkout version for linked Claudex installs (9756639)
