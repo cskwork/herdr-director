@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.41] - 2026-12-21
+
+- T-94 Redesign the Director tech lead and dev team panes (5f9812d)
+
 ## [0.1.40] - 2026-12-21
 
 - T-96 Redesign the Inspector and file editor with Director controls (4776a70)
