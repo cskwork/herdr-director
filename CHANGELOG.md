@@ -2,6 +2,13 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.54] - 2026-12-21
+
+- feat(layout): copy the active personal layout and preserve custom renderers (bbf3b9c)
+- feat(layout): add opt-in Director marks to Herdr tabs and pane headers (b24870f)
+- fix(director): match private report names on word boundaries and explain refusals (58fc925)
+- feat(director): add opt-in public issue reporting for Director faults (36774ab)
+
 ## [0.1.53] - 2026-12-21
 
 - fix(migration): serialize project first use and preserve existing Director branches (db3d587)
