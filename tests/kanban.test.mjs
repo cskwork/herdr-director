@@ -132,6 +132,8 @@ function host() {
       if (method === "on_size_change") sizes.set(id, args[0]);
       if (method === "max_w") node.maxWidth = args[0];
       if (method === "min_w") node.minWidth = args[0];
+      if (method === "h_auto") node.autoHeight = true;
+      if (method === "whitespace_normal") node.wrap = true;
       if (method === "flex_basis") node.basis = args[0];
       if (method === "truncate") node.truncate = true;
       if (method === "overflow_hidden" || method === "overflow_x_scrollbar") node.overflowX = method;
@@ -139,6 +141,7 @@ function host() {
       if (method === "text_color" && state?.placeholder) fields.set(state.placeholder, color);
       if (method === "w") { widths.push(args[0]); node.width = args[0]; }
       if (method === "child" && typeof args[0] === "string") {
+        node.text = args[0];
         labels.push(args[0]);
         styles.push([args[0], color]);
       }
@@ -1166,6 +1169,33 @@ test("thread counts comments and offers a jump to the beginning only on overflow
 const decision = { id: "D-1", question: "Which format?", kind: "user_choice", status: "open", revision: 3,
   options: [{ label: "CSV", cost: "Plain text" }, { label: "XLSX", cost: "Two days" }],
   recommended: "CSV", why: "Already supported", linked_tickets: ["T-4"], wait: true };
+
+test("To decide bounds long text and grows answer buttons without changing the saved option", async () => {
+  const h = host();
+  const label = "/src/" + "LongFileName".repeat(30) + ".ts";
+  const cost = "Rebase onto main and resolve the conflict. ".repeat(6);
+  const open = { ...decision, question: "Keep " + label, options: [{ label, cost }], recommended: label, why: cost };
+  const lead = { ...open, id: "D-2", status: "decided_by_lead", answer: label, answered_at: today };
+  h.items = [ticket(4, "doing", { title: label, decisions: [open, lead] })];
+  await h.open("board");
+  await h.click("view-decisions");
+  await h.resize({ width: 320 });
+  const descendants = node => [node, ...node.children.flatMap(descendants)];
+  for (const id of ["D-1", "D-2"]) {
+    const texts = descendants(h.elements.get("cxt-decision-" + id)).filter(n => n.text?.includes(label) || n.text === cost);
+    assert.equal(texts.length, 5); // Linked ticket, question, recommendation/choice, option, cost.
+    for (const node of texts) {
+      assert.equal(node.minWidth, 0);
+      assert.equal(node.maxWidth, "100%");
+      assert.ok(node.wrap && !node.truncate);
+    }
+  }
+  const button = h.elements.get("cxt-D-1-option-0");
+  assert.equal(button.maxWidth, "100%");
+  assert.ok(button.autoHeight);
+  await h.click("D-1-option-0");
+  assert.ok(h.commands.find(c => c[2] === "decide").includes("--option=" + label));
+});
 
 test("To decide bypasses filters and sends a single revision-bound answer with exact optional text", async () => {
   const h = host();

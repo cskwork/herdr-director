@@ -70,7 +70,7 @@ function host() {
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (["checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h", "max_w", "border_color", "bg",
         "on_open_change", "on_size_change", "h", "min_w", "hover"].includes(method)) (controls[id] ??= {})[method] = args[0];
-      if (["border_1", "flex_none", "truncate"].includes(method)) (controls[id] ??= {})[method] = true;
+      if (["border_1", "flex_none", "truncate", "h_auto", "whitespace_normal"].includes(method)) (controls[id] ??= {})[method] = true;
       if (method === "id") id = args[0];
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
@@ -2183,7 +2183,7 @@ async function decisionsBar(lead) {
   render();
   const toggle = (key, value) => h.controls[decisionId + "-" + key].on_change(value, h.cx);
   const preset = name => h.clicks[decisionId + "-" + name]({}, h.cx);
-  return { h, render, projects, toggle, preset };
+  return { h, view, render, projects, toggle, preset };
 }
 
 test("Decisions shows both groups, strict booleans and the inherited Full auto product choice", async () => {
@@ -2202,13 +2202,34 @@ test("Decisions shows both groups, strict booleans and the inherited Full auto p
     for (const key of Object.keys(decisionLabels)) {
       const id = decisionId + "-" + key;
       assert.equal(h.controls[id].checked, expected.includes(key), key);
-      assert.match(h.tips[id + "-row"], /^[^\n]+$/);
+      assert.match(h.tips[id + "-row"], /^.{1,38}(\n.{1,38})*$/);
       assert.equal(h.tips[decisionId].includes("(" + key + ")"), expected.includes(key));
     }
     assert.ok(h.labels.includes(`Decisions · ${expected.length ? expected.length + "/13" : "None"} ▾`));
     assert.equal(h.controls[decisionId].border_color, expected.includes("public") ? "yellow" : "gray");
     assert.equal(h.shared["claudex.settings.rev"], undefined);
   }
+});
+
+test("compact Decisions wraps presets and tooltips while preserving checkbox explanations", async () => {
+  const { h, view, render } = await decisionsBar({ decisions: { investigations: true } });
+  const row = decisionId + "-investigations-row";
+  const explanation = h.tips[row].replaceAll("\n", " ");
+  view.viewport = { width: 190, height: 720 };
+  render();
+  for (const key of ["all", "none"]) {
+    const preset = h.controls[decisionId + "-" + key];
+    assert.equal(preset.max_w, "100%");
+    assert.ok(preset.h_auto);
+  }
+  assert.equal(h.controls[row].min_w, 0);
+  assert.ok(h.controls[row].whitespace_normal);
+  for (const id of [row, decisionId, decisionId + "-all"]) {
+    assert.match(h.tips[id], /\n/);
+    assert.ok(h.tips[id].split("\n").every(s => s.length <= 20));
+  }
+  assert.equal(h.tips[row].replaceAll("\n", " "), explanation);
+  assert.equal(h.tips[decisionId].replaceAll("\n", " "), "Implement investigations (investigations)");
 });
 
 test("Decisions saves quick checkbox edits and explicit presets without touching other project settings", async () => {

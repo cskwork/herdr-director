@@ -28,7 +28,8 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    with a dropdown arrow. **Full auto** uses `ansi3` for the text and border. The menu marks the current level
    with a check, explains each choice on hover and saves a selection immediately without restarting the lead.
    Beside it, **Decisions · None**, **Decisions · N/13** or **Decisions · All** shows how many choices the
-   lead can make without asking. Hover for the checked keys. The menu groups the checkboxes under
+   lead can make without asking. Hover for the checked keys. The menu uses up to 288 px and wraps
+   the presets, labels, tooltips and footer in narrow windows. It groups the checkboxes under
    **The lead decides alone** and **Sensitive**. Hover over each row for its meaning. The Sensitive heading
    uses `ansi3`, as does the button when any sensitive choice is on. **Everything — 100% autonomous** checks
    all 13 boxes, including sensitive actions. **None** clears them all. Each change saves immediately to
@@ -133,7 +134,9 @@ The narrow stacked layout does not change.
   estimate, time spent, progress, comment count and pending dependencies. Below 700 px the details
   wrap under the title.
 - **To decide** counts open questions and unreviewed lead choices separately, including on closed
-  tickets. The bar uses the same counts and opens this view. Under **Decided by lead**, each card
+  tickets. The bar uses the same counts and opens this view. Text wraps inside each card, including
+  linked tickets, costs and long paths. Answer buttons grow vertically to fit their labels.
+  Under **Decided by lead**, each card
   shows the question, linked tickets, chosen option, reason and read-only options with costs.
   **OK** acknowledges in one click. **Revert** offers **Confirm revert** and **Cancel**.
   Confirmation creates a linked Dev ticket in `todo` and notifies the lead. **Show all** includes

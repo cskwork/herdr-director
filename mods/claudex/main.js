@@ -3372,33 +3372,45 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   decisionsMenu(t, roles) {
     const id = "claudex-lead-decisions";
-    if (!roles) return this.btn(t, id, "Decisions", this.settingsError || "Loading settings…");
+    const width = Math.max(0, Math.min(288, (this.viewport?.width || 800) - 24));
+    // Herdr takes plain strings for tooltips. Estimate a line in the padded panel,
+    // preferring word boundaries but also breaking long paths in settings errors.
+    const columns = Math.max(1, Math.floor((width - 22) / 7));
+    const line = new RegExp(`.{1,${columns}}(?:\\s|$)|.{${columns}}`, "gmu");
+    const tip = text => (text.match(line) || []).map(s => s.trimEnd()).join("\n");
+    if (!roles) return this.btn(t, id, "Decisions", tip(this.settingsError || "Loading settings…"));
     const checked = LEAD_DECISIONS.filter(d => decisionEnabled(roles.lead, d.key));
     const total = LEAD_DECISIONS.length;
     const summary = !checked.length ? "None" : checked.length === total ? "All" : `${checked.length}/${total}`;
-    const tip = checked.map(d => `${d.label} (${d.key})`).join("\n") || "No decisions delegated to the lead.";
-    const trigger = this.buttonFrame(t, id, tip, true, checked.some(d => d.sensitive) ? t.ansi3 : null)
+    const summaryTip = checked.map(d => tip(`${d.label} (${d.key})`)).join("\n") || tip("No decisions delegated to the lead.");
+    const trigger = this.buttonFrame(t, id, summaryTip, true, checked.some(d => d.sensitive) ? t.ansi3 : null)
       .child(`Decisions · ${summary} ▾`);
     const folder = this.folder();
     return this.barPopover(t, id + "-menu", trigger, panel => {
       const save = (cx, decisions) => this.saveBarEdit(cx, folder, roles, { decisions });
       const preset = enabled => cx => save(cx, Object.fromEntries(LEAD_DECISIONS.map(d => [d.key, enabled])));
-      panel.w(288).p(10).gap(4).text_size(12).text_color(t.foreground)
-        .child(h_flex().gap(6).flex_none()
-          .child(this.btn(t, id + "-all", "Everything — 100% autonomous", "Enable all decisions, including sensitive actions.", preset(true), t.ansi3))
-          .child(this.btn(t, id + "-none", "None", "Turn off all decisions.", preset(false))));
-      const list = v_flex().id(id + "-list").gap(2).max_h(Math.max(120, (this.viewport?.height || 800) - 190)).overflow_y_scrollbar();
+      const presetButton = (key, label, help, enabled) =>
+        this.btn(t, id + key, div().min_w(0).whitespace_normal().child(label), tip(help), preset(enabled), enabled ? t.ansi3 : null)
+          .min_w(0).max_w("100%").h_auto().min_h(24);
+      panel.w(width).min_w(0).p(10).gap(4).text_size(12).text_color(t.foreground)
+        .child(h_flex().gap(6).flex_none().min_w(0).flex_wrap()
+          .child(presetButton("-all", "Everything — 100% autonomous", "Enable all decisions, including sensitive actions.", true))
+          .child(presetButton("-none", "None", "Turn off all decisions.", false)));
+      const list = v_flex().id(id + "-list").min_w(0).gap(2)
+        .max_h(Math.max(120, (this.viewport?.height || 800) - 190)).overflow_y_scrollbar();
       for (const sensitive of [false, true]) {
-        list.child(div().flex_none().pt(6).pb(2).font_semibold().text_color(sensitive ? t.ansi3 : t.foreground)
+        list.child(div().flex_none().min_w(0).whitespace_normal().pt(6).pb(2)
+          .font_semibold().text_color(sensitive ? t.ansi3 : t.foreground)
           .child(sensitive ? "Sensitive" : "The lead decides alone"));
         for (const d of LEAD_DECISIONS) {
           if (Boolean(d.sensitive) !== sensitive) continue;
           const row = id + "-" + d.key;
-          list.child(div().id(row + "-row").flex_none().py(2).px(4).rounded(4).hover(s => s.bg(t.hover)).tooltip(d.tip)
+          list.child(div().id(row + "-row").flex_none().min_w(0).whitespace_normal()
+            .py(2).px(4).rounded(4).hover(s => s.bg(t.hover)).tooltip(tip(d.tip))
             .child(this.devCheckbox(t, row, d.label, checked.includes(d), (value, cx) => save(cx, { [d.key]: value }))));
         }
       }
-      return panel.child(list).child(div().flex_none().pt(4).text_size(11).text_color(t.dim)
+      return panel.child(list).child(div().flex_none().min_w(0).whitespace_normal().pt(4).text_size(11).text_color(t.dim)
         .child("Within your request only. Each choice is recorded."));
     });
   }

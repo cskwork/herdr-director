@@ -410,6 +410,12 @@ function overwriteKey(form) {
   return keys.length ? JSON.stringify(keys.map(key => [key, draftValue(form, key)])) : null;
 }
 
+// flex_wrap moves whole items. Bound the text too, including the node inside a segment,
+// so GPUI can wrap even a single long path and grow the button to fit all lines.
+const decisionText = () => div().min_w(0).max_w("100%").whitespace_normal();
+const decisionSegment = seg => (t, id, label, on, tip, action) =>
+  seg(t, id, decisionText().child(label), on, tip, action).min_w(0).max_w("100%").h_auto().min_h(20);
+
 export class TicketsPart {
   static decisionCount(decisions) {
     const open = decisions.filter(d => d.status === "open").length;
@@ -947,7 +953,7 @@ export class TicketsPart {
   }
 
   decisionField(t, state) {
-    return div().h(28).min_w(0).flex_1().px(7).rounded(5).border_1().border_color(t.input).bg(t.background)
+    return div().h(28).min_w(0).flex_1().flex_basis(120).px(7).rounded(5).border_1().border_color(t.input).bg(t.background)
       .cursor_text().child(Input.new(state).h_full().w_full().text_size(12.5)
         .text_color(state.value() ? t.foreground : t.dim));
   }
@@ -971,7 +977,7 @@ export class TicketsPart {
       this.changeDecision(null, "add", [...args, "--", links[0], draft.question.value().trim()], cx);
     };
     return v_flex().flex_none().p(12).gap(8).rounded(8).bg(t.chrome).border_1().border_color(t.accent)
-      .child(row().child(div().font_semibold().child("New decision"))
+      .child(row().child(decisionText().font_semibold().child("New decision"))
         .children(["User choice", "External wait"].map((label, i) =>
           seg(t, `cxt-kind-${i}`, label, Boolean(draft.external) === Boolean(i), null,
             cx => { draft.external = Boolean(i); cx.notify(); }))))
@@ -996,39 +1002,40 @@ export class TicketsPart {
   decisionCard(t, seg, d, cancel) {
     const draft = this.decisionDraft, editing = draft?.d?.id === d.id;
     const lead = leadDecision(d);
-    const row = () => h_flex().flex_none().items_center().flex_wrap().gap(6);
+    const row = () => h_flex().min_w(0).flex_none().items_center().flex_wrap().gap(6);
     const button = (key, label, action, selected = false) => seg(t, `cxt-${d.id}-${key}`, label, selected, null, action);
     const card = v_flex().id(`cxt-decision-${d.id}`).flex_none().min_w(0).p(12).gap(8)
       .rounded(8).bg(t.chrome).border_1().border_color(editing ? t.accent : t.border)
-      .child(row().child(div().font_semibold().text_color(t.accent).child(d.id))
-        .child(pill(lead ? age(d.answered_at) : d.kind === "external_wait" ? "External wait" : "User choice", t.dim))
-        .when(d.status === "deferred", el => el.child(pill(`Later · ${decisionDate(d.defer_until)}`, t.ansi3)))
-        .child(div().text_size(11.5).text_color(t.dim).child(d.linked_tickets.map(id => {
+      .child(row().child(decisionText().font_semibold().text_color(t.accent).child(d.id))
+        .child(pill(lead ? age(d.answered_at) : d.kind === "external_wait" ? "External wait" : "User choice", t.dim).max_w("100%"))
+        .when(d.status === "deferred", el => el.child(pill(`Later · ${decisionDate(d.defer_until)}`, t.ansi3).max_w("100%")))
+        .child(decisionText().text_size(11.5).text_color(t.dim).child(d.linked_tickets.map(id => {
           const ticket = this.byId.get(id);
           return ticket ? `${id} ${ticket.title} (${ticket.status})` : id;
         }).join("  ·  "))))
-      .child(div().text_size(15).font_semibold().child(d.question));
+      .child(decisionText().text_size(15).font_semibold().child(d.question));
     if (d.status === "answered" || d.status === "dropped")
-      return card.child(div().text_color(t.dim).child(d.status === "dropped" ? "Dropped"
+      return card.child(decisionText().text_color(t.dim).child(d.status === "dropped" ? "Dropped"
         : `Answered ${age(d.answered_at)} · ${d.answer}${d.answer_text ? " · " + d.answer_text : ""}`));
     const active = !lead && (!draft || (editing && draft.mode === "text" && draft.d.revision === d.revision));
     const choice = lead ? `Chosen · ${d.answer}` : `Recommended · ${d.recommended}`;
-    card.child(div().text_color(t.ansi2).child(`${choice} — ${d.why}`));
+    card.child(decisionText().text_color(t.ansi2).child(`${choice} — ${d.why}`));
     for (const [i, option] of d.options.entries()) {
       card.child(row()
         .child(active ? button(`option-${i}`, option.label, cx =>
           this.changeDecision(d, "answer", [`--option=${option.label}`], cx), option.label === d.recommended).text_color(t.foreground)
-          : div().font_semibold().child(option.label))
-        .child(div().text_color(t.dim).child(option.cost)));
+          : decisionText().font_semibold().child(option.label))
+        .child(decisionText().text_color(t.dim).child(option.cost)));
     }
     if (lead) {
-      if (d.status === "reverted") return card.child(div().text_color(t.dim).child(`Reverted · Follow-up ${d.revert_ticket}`));
+      if (d.status === "reverted") return card.child(decisionText().text_color(t.dim).child(`Reverted · Follow-up ${d.revert_ticket}`));
       if (editing && draft.mode === "revert" && draft.d.revision === d.revision)
-        return card.child(row().child(`Create a todo ticket to undo “${d.answer}” and notify the lead? No code changes now.`)
+        return card.child(row()
+          .child(decisionText().child(`Create a todo ticket to undo “${d.answer}” and notify the lead? No code changes now.`))
           .child(button("confirm", "Confirm revert", cx => this.changeDecision(d, "revert", [], cx), true)).child(cancel()));
       if (draft) return card;
       return card.child(row()
-        .child(d.acknowledged_at ? div().text_color(t.dim).child("Acknowledged")
+        .child(d.acknowledged_at ? decisionText().text_color(t.dim).child("Acknowledged")
           : button("ack", "OK", cx => this.changeDecision(d, "ack", [], cx), true))
         .child(button("revert", "Revert", cx => this.startDecision("revert", d, cx))));
     }
@@ -1038,10 +1045,12 @@ export class TicketsPart {
       .child(div().flex_1())
       .child(button("drop", "Drop", cx => this.startDecision("drop", d, cx))));
     if (!editing || draft.mode === "revert") return card;
-    if (draft.d.revision !== d.revision) return card.child(row().child("Decision changed. Review it again.").child(cancel()));
-    if (draft.mode === "drop") return card.child(row().child("Remove this wait without giving approval?")
+    if (draft.d.revision !== d.revision) return card.child(row()
+      .child(decisionText().child("Decision changed. Review it again.")).child(cancel()));
+    if (draft.mode === "drop") return card.child(row().child(decisionText().child("Remove this wait without giving approval?"))
       .child(button("confirm", "Drop decision", cx => this.changeDecision(d, "drop", [], cx))).child(cancel()));
-    if (draft.date) return card.child(row().child("Show again on (YYYY-MM-DD)").child(this.decisionField(t, draft.date).max_w(130))
+    if (draft.date) return card.child(row().child(decisionText().child("Show again on (YYYY-MM-DD)"))
+      .child(this.decisionField(t, draft.date).max_w(130))
       .child(button("defer", "Defer", cx => this.changeDecision(d, "answer", [`--defer-until=${draft.date.value()}`], cx), true))
       .child(cancel()));
     return card.child(row().child(this.decisionField(t, draft.text))
@@ -1063,13 +1072,13 @@ export class TicketsPart {
       ? current?.status !== "decided_by_lead" || current.revision !== draft.d.revision
       : !["open", "deferred"].includes(current?.status));
     const cards = items => items.map(d => this.decisionCard(t, seg, d, cancel));
-    const section = lead.length ? [div().font_semibold().child("Decided by lead"), ...cards(lead)] : [];
+    const section = lead.length ? [decisionText().font_semibold().child("Decided by lead"), ...cards(lead)] : [];
     const list = v_flex().id("cxt-decisions").flex_1().min_h(0).min_w(0).overflow_y_scrollbar()
       .child(v_flex().flex_none().w_full().max_w(920).gap(10).p(12)
         .when(draft?.mode === "add", el => el.child(this.newDecision(t, seg, draft, cancel)))
         .when(Boolean(stale),
-          el => el.child(h_flex().gap(6).child("This decision has changed.").child(cancel())))
-        .when(!draft && !decisions.length, el => el.child(div().text_color(t.dim).child("No open decisions.")))
+          el => el.child(h_flex().flex_wrap().gap(6).child(decisionText().child("This decision has changed.")).child(cancel())))
+        .when(!draft && !decisions.length, el => el.child(decisionText().text_color(t.dim).child("No open decisions.")))
         .children(leadFirst ? [...section, ...cards(others)] : [...cards(others), ...section]));
     return list;
   }
@@ -1432,12 +1441,13 @@ export class TicketsPart {
       .when(board, (el) => el.flex_wrap().child(div().flex_none().font_semibold().text_size(14).child("Claudex Board")))
       .child(div().when(!board, (el) => el.flex_1()).min_w(0).truncate().text_size(11.5)
         .text_color(t.dim).tooltip(this.path).child(`${this.open.length} open`))
-      .when(board, (el) => el.child(h_flex().flex_none().rounded(6).bg(t.chrome).p(2)
+      .when(board, (el) => el.child(h_flex().flex_none().max_w("100%").flex_wrap().rounded(6).bg(t.chrome).p(2)
         .children(["board", "list", "decisions"].map(boardView => {
           const label = boardView === "decisions" ? `To decide · ${TicketsPart.decisionCount(this.decisions)}`
             : boardView === "board" ? "Board" : "List";
           const selected = this.view.boardView === boardView;
-          return seg(t, `cxt-view-${boardView}`, label, selected, null, (cx) => {
+          const tab = boardView === "decisions" ? decisionSegment(seg) : seg;
+          return tab(t, `cxt-view-${boardView}`, label, selected, null, (cx) => {
             if (!selected) this.setView({ boardView }, cx);
           }).when(selected, (button) => button.bg(t.selected));
         }))));
@@ -1507,7 +1517,7 @@ export class TicketsPart {
       .on_size_change(({ width }, cx) => {
         const wide = width / (settings().zoom || 1) >= 700;
         if (wide !== this.wide) { this.wide = wide; cx.notify(); }
-      }).child(deciding ? this.decisionList(t, seg) : this.board(t, live));
+      }).child(deciding ? this.decisionList(t, decisionSegment(seg)) : this.board(t, live));
     return root.child(h_flex().flex_1().min_w(0).min_h(0).items_stretch().child(viewport)
       .when(Boolean(this.form), (el) => el.child(v_flex().id("cxt-drawer").flex_none().w(420).max_w("65%").min_w(280)
         .min_h(0).border_l_1().border_color(t.border).bg(t.chrome).child(editor()))));
