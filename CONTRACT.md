@@ -780,13 +780,20 @@ restarts. Writers flock the project inbox directory across read, change and atom
 ### Optional Director layout
 
 The window-wide option is off without `data/director/layout.json`. Settings invokes `mods/director/layout.py`
-with the window’s app home. After confirmation it checks the host version and shipped file hashes,
-clones `sheet-tabs`, `sheet-pane` and `main` under fresh names and changes only the picture lookups and
-two mod references. Herdr copies the clicks and options and selects the layout during cloning. The private
-record stores the prior layout, settings snapshot and copy fingerprints. Turn off and uninstall restore the
-prior choice if the copy is still selected, preserve unrelated settings changes and leave edited copies alone.
-Herdr owns the click history under `layouts/.state/`. Refresh requires a recognized host and keeps the
-previous copy until its replacement passes verification.
+with the window’s app home. Confirmation names the active layout. Director checks that name again,
+requires Herdr 0.1.21 and checks hashes for shipped renderers and the stock main layout. Personal
+renderers must contain each required anchor exactly once. An incompatible tab renderer blocks activation.
+An incompatible pane header stays in place and Settings shows **Tabs only**.
+
+Herdr clones the compatible mods and the active layout under fresh names. Director changes picture
+lookups in the cloned mods and only their references in the layout copy. Herdr selects the copy,
+duplicates clicks and adds a temporary entry for any saved options in `settings.json`. Herdr owns
+`layouts/.state/`. Director never writes there. The private record stores the original layout, settings
+snapshot and source and copy fingerprints. Turn off and uninstall restore the prior choice if the copy
+is still selected, preserve unrelated settings changes and leave edited copies alone. If the original
+disappears, Settings offers an explicit return to main. Changes to the original layout, its renderers
+or saved options mark the copy stale. Refresh clones the original again, keeping the previous copy
+until the replacement passes verification.
 
 `layout.js` registers local bar and Board owners in memory using exact space, tab, pane and mod props
 from the core’s `herdr-app` document. Closing the owner unregisters it. The renderer rechecks live panes,

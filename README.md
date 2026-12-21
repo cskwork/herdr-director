@@ -368,14 +368,16 @@ Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead heade
 project. **Director layout** and [Auto issue](#auto-issue) apply to all projects.
 
 **Director layout** is off by default. To show the D on Director tabs, the overflow list and pane headers,
-choose **Turn on** then **Confirm switch**. Herdr switches all spaces to a personal copy of its **Herdr**
-(`main`) layout. This takes effect immediately. Agent icons and status indicators stay in place.
-Only the original Herdr 0.1.21 layout is supported. If you already use a personal layout, Director leaves it alone.
+choose **Turn on**, check the active layout’s name, then **Confirm switch**. Herdr switches all spaces
+to a copy of that layout, including its options and clicks. Agent icons and status indicators stay in place.
+Director supports Herdr 0.1.21 and compatible personal layouts. If the pane header is too customised,
+Settings shows **Tabs only**. If the tab renderer is incompatible, Director explains why and stays off.
 
-The choice survives a restart. Exiting a project releases its pane associations. After a Herdr update,
-use **Refresh** when the new version is supported or **Turn off** to return to the original layout.
-Turning it off or uninstalling Director removes only unchanged copies. If you edited the copy, Director
-stops and keeps it. Switch back in Herdr’s layout picker and review your edits.
+The choice survives a restart. Exiting a project releases its pane associations. Edits to the original
+reach the copy only after **Refresh** and confirmation. Settings flags an outdated copy after a renderer
+change or Herdr update. **Turn off** restores the original layout. If it was deleted, Settings offers
+**Turn off to main**. Turning off or uninstalling Director removes only unchanged copies. If you edited
+the copy, Director keeps it. Switch back in Herdr’s layout picker and review your edits.
 
 ![Director Settings in light mode with lead and dev engines, permissions and integration controls](docs/screenshots/settings.png)
 

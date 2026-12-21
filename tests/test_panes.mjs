@@ -3962,10 +3962,14 @@ test("Brief composer clears drafts and drops pending messages when the lead chan
 
 test("Director layout asks before cloning, cancels cleanly and offers refresh or disable", async () => {
   const h = host(), actions = [];
+  let missing = false;
   h.exec = async (_, args) => {
     if (args[0] === "/app/mods/director/layout.py") {
       actions.push(args[2]);
-      return { code: 0, stdout: JSON.stringify({ enabled: args[2] === "enable" }) };
+      if (args[2] === "disable") return { code: 1, stderr: "Switch failed" };
+      if (args[2] === "enable") assert.equal(args[3], "studio");
+      return { code: 0, stdout: JSON.stringify({ enabled: missing || args[2] === "enable",
+        source: "studio", selected: true, tabsOnly: true, missing }) };
     }
     return { code: 0, stdout: "{}" };
   };
@@ -3976,6 +3980,8 @@ test("Director layout asks before cloning, cancels cleanly and offers refresh or
   assert.match(render(), /personal copy/);
   click("s-layout");
   assert.match(render(), /Confirm switch/);
+  assert.match(render(), /copy of “studio”.*require Refresh/);
+  assert.match(render(), /Tabs only: your pane header is customised/);
   click("s-layout-off");
   assert.deepEqual(actions, ["status"]);
   render();
@@ -3984,9 +3990,18 @@ test("Director layout asks before cloning, cancels cleanly and offers refresh or
   click("s-layout");
   await h.drain();
   assert.deepEqual(actions, ["status", "enable"]);
-  popup.chrome = { enabled: true, stale: true, selected: true };
+  popup.chrome.stale = true;
   assert.match(render(), /Refresh/);
   click("s-layout-off");
   await h.drain();
-  assert.equal(actions.at(-1), "disable");
+  assert.match(render(), /Switch failed/);
+  assert.match(render(), /Turn off/);
+  missing = true;
+  click("s-layout-off");
+  await h.drain();
+  assert.match(render(), /“studio” was deleted/);
+  assert.match(render(), /Turn off to main/);
+  click("s-layout-off");
+  await h.drain();
+  assert.equal(actions.at(-1), "disable-main");
 });

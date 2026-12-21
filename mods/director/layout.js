@@ -36,9 +36,11 @@ export function picture(all, tab, pane) {
       (Array.isArray(term.argv) && term.argv.includes(id.marker))) return mark;
 }
 
-async function request(action) {
+async function request(action, source) {
   const home = appHome();
-  const r = await exec("python3", [home + "/mods/director/layout.py", home, action], { timeout: 240000 });
+  const args = [home + "/mods/director/layout.py", home, action];
+  if (source) args.push(source);
+  const r = await exec("python3", args, { timeout: 240000 });
   if (r.code !== 0) throw new Error(r.stderr?.trim() || "Could not verify the Director layout.");
   return JSON.parse(r.stdout);
 }
@@ -79,14 +81,19 @@ export function syncTabs(cx, all) {
 }
 
 export function layoutAction(view, cx, action) {
+  const previous = view.chrome;
   view.chrome = { busy: true };
   cx.notify();
   // layout.clone switches immediately and can dismiss its own dialog.
   cx.spawn(async cx => {
     try {
-      view.chrome = await request(action);
+      view.chrome = await request(action, previous?.source);
     } catch (e) {
-      view.chrome = { message: e.message };
+      view.chrome = { ...previous, confirm: false, message: e.message };
+      if (action.startsWith("disable")) {
+        const current = await request("status").catch(() => null);
+        if (current?.missing) view.chrome = current;
+      }
       if (action !== "status") notify({ title: "Director layout", body: e.message, level: "warning" });
     }
     if (!view.closed) cx.notify();

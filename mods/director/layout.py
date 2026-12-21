@@ -20,7 +20,8 @@ MODS = {
     "pane": "48d90956538fdb799ec7c5cc3e895219f512c4a535211619e52fa6df60dc49a3",
 }
 UNSUPPORTED = "Unrecognized Herdr version or files. Director layout requires Herdr 0.1.21."
-PERSONAL = "Your current layout is personal or unsupported. Select Herdr (main) first."
+NO_TABS = "Cannot turn on Director layout. This tab renderer is missing, customised or unsupported."
+MISSING = "The original layout was deleted. Choose Turn off to main in Director Settings."
 EDITED = "The Director copy has changes. It was kept. Switch layouts in Herdr and review your copy."
 PICTURE = 'globalThis[Symbol.for("director.picture")]?.'
 
@@ -32,6 +33,11 @@ def require(ok, message):
 
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def tree_digest(tree):
+    # Herdr reorders fields when saving a clone.
+    return digest(json.dumps(tree, sort_keys=True).encode())
 
 
 def read(path):
@@ -53,7 +59,8 @@ def replace(path, before, after):
 
 def files(folder):
     require(not folder.is_symlink() and folder.is_dir(), EDITED)
-    return {p.name: read(p) for p in sorted(folder.iterdir())}
+    return {str(p.relative_to(folder)): read(p) for p in sorted(folder.rglob("*"))
+            if p.is_symlink() or not p.is_dir()}
 
 
 def fingerprint(folder):
@@ -130,22 +137,74 @@ class Layout:
         require(json.loads(self.app("do", command, json.dumps(args))).get("ok") is True,
                 f"Herdr refused {command}.")
 
-    def sources(self):
-        require(self.app("--version") == "herdr-app " + VERSION and digest(read(self.main) or b"") == MAIN, UNSUPPORTED)
+    def layout_path(self, name):
+        require(isinstance(name, str) and name and Path(name).name == name and name not in (".", ".."),
+                "Invalid layout name.")
+        return self.main.with_name(name + ".json")
+
+    def surfaces(self, tree):
+        # Walk only layout nodes, never option declarations, props or other mod references.
+        tabs, headers, other = [], [], []
+        stack = [tree]
+        while stack:
+            node = stack.pop()
+            stack.extend(node.get("children", []))
+            content = node.get("content") or {}
+            mod = content.get("mod")
+            if mod and (node.get("id") == "tabs" or mod == "sheet-tabs"):
+                tabs.append(content)
+            elif isinstance(mod, str) and Path(mod).name == mod and mod not in ("", ".", ".."):
+                other.append(content)
+            if content.get("tab") == "active":
+                header = (content.get("pane") or {}).get("header") or {}
+                headers.append(header.get("content") or {})
+        if not tabs:
+            # A personal layout may rename both the tab block and its mod.
+            for content in other:
+                folder = self.home / "mods" / content["mod"]
+                if folder.is_symlink():
+                    continue
+                try:
+                    patch("tabs", read(folder / "main.js") or b"")
+                except (ValueError, OSError):
+                    continue
+                tabs.append(content)
+        require(len(tabs) == 1, NO_TABS)
+        return {"tabs": tabs[0], "pane": headers[0] if len(headers) == 1 else {}}
+
+    def sources(self, name):
+        require(self.app("--version") == "herdr-app " + VERSION, UNSUPPORTED)
+        raw = read(self.layout_path(name))
+        require(raw, MISSING)
+        require(name != "main" or digest(raw) == MAIN, UNSUPPORTED)
+        installed = json.loads(read(self.home / "installed.json") or b"{}")
         sources = {}
-        for kind, expected in MODS.items():
-            src = files(self.home / "mods" / ("sheet-" + kind))
-            content = b"".join(k.encode() + b"\0" + v for k, v in src.items()
-                               if k not in ("gpui-kit.d.ts", "jsconfig.json"))
-            require(digest(content) == expected, UNSUPPORTED)
-            sources[kind] = src
-        return sources
+        stamp = [digest(raw)]
+        for kind, content in self.surfaces(json.loads(raw)).items():
+            mod = content.get("mod")
+            try:
+                require(isinstance(mod, str) and Path(mod).name == mod and mod not in ("", ".", ".."), NO_TABS)
+                src = files(self.home / "mods" / mod)
+                data = b"".join(k.encode() + b"\0" + v for k, v in src.items()
+                                if k not in ("gpui-kit.d.ts", "jsconfig.json"))
+                stamp.append(digest(data))
+                if mod in installed or mod in ("sheet-tabs", "sheet-pane"):
+                    require(mod == "sheet-" + kind and digest(data) == MODS[kind], UNSUPPORTED)
+                require("mod.json" in src and (kind != "tabs" or "layout.js" not in src), NO_TABS)
+                patch(kind, src["main.js"])  # Require every anchor before any clone switches the window.
+                sources[kind] = (mod, src)
+            except (KeyError, ValueError, OSError):
+                if kind == "tabs":
+                    raise ValueError(NO_TABS) from None
+                # A custom or absent header does not prevent patching tabs.
+        return sources, stamp
 
     def paths(self, record):
         name = record["name"]
-        require(re.fullmatch(r"director-[0-9a-f]{12}", name) and record["previous"] == "main",
+        self.layout_path(record["previous"])
+        require(re.fullmatch(r"director-[0-9a-f]{12}", name) and record["previous"] != name,
                 "Invalid Director layout record.")
-        return {"layout": self.main.with_name(name + ".json"),
+        return {"layout": self.layout_path(name),
                 **{k: self.home / "mods" / (name + "-" + k) for k in MODS}}
 
     def unchanged(self, path, kind, expected):
@@ -161,8 +220,9 @@ class Layout:
         return actual == expected
 
     def check(self, record):
-        for kind, path in self.paths(record).items():
-            require(self.unchanged(path, kind, record["files"][kind]), EDITED)
+        paths = self.paths(record)
+        for kind, expected in record["files"].items():
+            require(self.unchanged(paths[kind], kind, expected), EDITED)
         settings = json.loads(read(self.settings) or b"{}")
         require(settings.get("layouts", {}).get(record["name"]) == record["options"], EDITED)
 
@@ -173,19 +233,24 @@ class Layout:
             raw = read(path)
             shared = json.loads(raw or b"{}")
             if shared.get("layout") == name:
+                require(self.layout_path(target).is_file(), MISSING)
                 shared["layout"] = target
                 replace(path, raw, json.dumps(shared).encode())
         elif self.status() == name:
+            require(self.layout_path(target).is_file(), MISSING)
             self.command(name, "layout.switch", name=target)
             require(self.status() == target, "Could not restore the previous layout.")
         raw = read(self.settings)
         settings = json.loads(raw or b"{}")
         options = settings.get("layouts", {})
-        if name in options and options[name] == record["options"]:
+        removed = name in options and options[name] == record["options"]
+        if removed:
             del options[name]
-            original = record["settings"].encode()
-            replace(self.settings, raw, original if settings == json.loads(original)
-                    else (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode())
+        original = record["settings"].encode()
+        if raw and raw != original and settings == json.loads(original):
+            replace(self.settings, raw, original)
+        elif removed:
+            replace(self.settings, raw, (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode())
         for kind, path in self.paths(record).items():
             if kind not in record["files"] or not os.path.lexists(path):
                 continue
@@ -194,31 +259,34 @@ class Layout:
             if kind == "layout":
                 path.unlink()
             else:
-                for child in path.iterdir():
-                    if child.name in record["files"][kind] or child.name == "gpui-kit.d.ts":
+                for child in sorted(path.rglob("*"), reverse=True):
+                    if child.is_dir():
+                        child.rmdir()
+                    elif str(child.relative_to(path)) in record["files"][kind] or child.name == "gpui-kit.d.ts":
                         child.unlink()
                 path.rmdir()
 
-    def enable(self, old, raw, active):
-        sources = self.sources()
+    def enable(self, old, raw, active, original):
+        sources, stamp = self.sources(original)
         self.status(clean=True)
         name = "director-" + secrets.token_hex(6)
         settings = (read(self.settings) or b"{}").decode()
         options = json.loads(settings).get("layouts", {})
-        record = dict(name=name, previous="main", version=VERSION, files={}, options=options.get("main"),
-                      settings=old["settings"] if old else settings)
+        record = dict(name=name, previous=original, version=VERSION, files={}, options=options.get(original),
+                      source=stamp, settings=old["settings"] if old else settings)
         paths = self.paths(record)
         require(name not in options and not any(os.path.lexists(p) for p in paths.values()), EDITED)
         pending = None
         try:
-            for kind, src in sources.items():
+            for kind, (source, src) in sources.items():
                 dest = paths[kind]
-                source = "sheet-" + kind
                 meta = dict(json.loads(src["mod.json"]), cloned_from=dict(name=source, version=VERSION))
-                src["mod.json"] = json.dumps(meta, indent=2).encode()
-                if kind == "tabs":
-                    js = src["main.js"].replace(b"mods/sheet-tabs/", f"mods/{dest.name}/".encode())
-                    src["main.js"] = js.replace(b'mod: "sheet-tabs"', f'mod: "{dest.name}"'.encode())
+                src["mod.json"] = json.dumps(meta, indent=2, ensure_ascii=False).encode()
+                # Herdr retargets a clone's own assets and overlay launches.
+                for filename, code in src.items():
+                    if filename.endswith(".js"):
+                        code = code.replace(f"mods/{source}/".encode(), f"mods/{dest.name}/".encode())
+                        src[filename] = code.replace(f'mod: "{source}"'.encode(), f'mod: "{dest.name}"'.encode())
                 record["files"][kind] = {k: digest(v) for k, v in src.items()}
                 self.command(active, "mod.clone", name=source, **{"as": dest.name})
                 require(files(dest) == src, EDITED)
@@ -232,15 +300,32 @@ class Layout:
                 record["files"][kind]["main.js"] = digest(patched)
                 require(fingerprint(dest) == record["files"][kind], EDITED)
             # Save the previous choice and options before the first command which can switch windows.
-            record["files"]["layout"] = CLONE
-            pending = json.dumps(dict(pending=record, previous=old)).encode()
+            record["files"]["layout"] = CLONE if original == "main" else None
+            source = read(self.layout_path(original))
+            require(source and digest(source) == stamp[0], "The original layout changed. Please retry.")
+            meta = dict(name=original, version=VERSION)
+            base = tree_digest(dict(json.loads(source), cloned_from=meta))
+            pending = json.dumps(dict(pending=record, previous=old, base=base)).encode()
             replace(self.manifest, raw, pending)
-            self.command(active, "layout.clone", name="main", **{"as": name})
-            before = layout = read(paths["layout"])
-            require(digest(layout or b"") == CLONE, UNSUPPORTED)
+            self.command(active, "layout.clone", name=original, **{"as": name})
+            before = read(paths["layout"])
+            require(before, "Herdr did not create the layout.")
+            tree = json.loads(before)
+            if original == "main":
+                require(digest(before) == CLONE, UNSUPPORTED)
+            else:
+                require(tree_digest(tree) == base, EDITED)
+            record["files"]["layout"] = digest(before)
             self.check(record)
-            for k in MODS:
-                layout = once(layout, f'"mod": "sheet-{k}"', f'"mod": "{paths[k].name}"')
+            targets = self.surfaces(tree)
+            for k, (mod, _) in sources.items():
+                require(targets[k].get("mod") == mod, EDITED)
+                targets[k]["mod"] = paths[k].name
+            layout = (json.dumps(tree, indent=2, ensure_ascii=False) + "\n").encode()
+            # Record both exact versions before publication for interruption recovery.
+            updated = json.dumps(dict(pending=record, previous=old, patched=digest(layout))).encode()
+            replace(self.manifest, pending, updated)
+            pending = updated
             replace(paths["layout"], before, layout)
             record["files"]["layout"] = digest(layout)
             # Herdr records the last successfully parsed tree beside its private clicks.
@@ -255,6 +340,8 @@ class Layout:
                 raise ValueError("Herdr did not load the Director renderers.")
             require(self.status(clean=True) == name, "Herdr did not activate the copy.")
             self.check(record)
+            if old:
+                self.check(old)  # Keep edits made while Herdr was loading the replacement.
             replace(self.manifest, pending, json.dumps(record).encode())
         except Exception:
             self.restore(record, active)
@@ -262,8 +349,8 @@ class Layout:
                 self.finish_pending(pending, old)
             raise
         if old:
-            self.restore(old, "main")
-        return {"enabled": True}
+            self.restore(old, original)
+        return dict(enabled=True, selected=True, source=original, tabsOnly="pane" not in sources)
 
     def window_closed(self):
         if not os.path.lexists(self.endpoint):
@@ -283,7 +370,7 @@ class Layout:
         else:
             self.manifest.unlink()
 
-    def run(self, action):
+    def run(self, action, expected=None):
         raw = read(self.manifest)
         old = json.loads(raw) if raw else None
         offline = action == "uninstall" and self.window_closed()
@@ -295,18 +382,27 @@ class Layout:
                 self.paths(previous)
             target = previous["name"] if previous else record["previous"]
             tree = read(paths["layout"])
-            if tree and digest(tree) != CLONE:
-                original = tree
-                for k in MODS:
-                    original = once(original, f'"mod": "{paths[k].name}"', f'"mod": "sheet-{k}"')
-                require(digest(original) == CLONE, EDITED)
-                record["files"]["layout"] = digest(tree)
+            if tree:
+                actual = digest(tree)
+                if record["files"]["layout"] is None:
+                    # Quit between layout.clone and its first readback.
+                    require(tree_digest(json.loads(tree)) == old["base"], EDITED)
+                else:
+                    require(actual in (record["files"]["layout"], old.get("patched")), EDITED)
+                record["files"]["layout"] = actual
+            if not self.layout_path(target).is_file():
+                if action == "status":
+                    return dict(enabled=True, missing=True, source=target)
+                require(action == "disable-main" and self.main.is_file(), MISSING)
+                target = "main"
             self.restore(record, target, offline)
             self.finish_pending(raw, previous)
             old, raw = previous, read(self.manifest)
+            if not old and action == "disable-main":
+                return dict(enabled=False, source=target)
         if old:
             self.paths(old)
-        if action in ("disable", "uninstall"):
+        if action in ("disable", "disable-main", "uninstall"):
             if not old:
                 return {"enabled": False}
             try:
@@ -315,31 +411,40 @@ class Layout:
                 if action != "uninstall":
                     raise
                 return {"message": EDITED}
-            self.restore(old, old["previous"], offline)
+            target = old["previous"]
+            if not self.layout_path(target).is_file():
+                require(action == "disable-main" and self.main.is_file(), MISSING)
+                target = "main"
+            current = None if offline else self.status()
+            self.restore(old, target, offline)
             self.manifest.unlink()
-            return {"enabled": False}
+            return dict(enabled=False, source=target if offline or current == old["name"] else current)
         active = self.status()
+        original = old["previous"] if old else active
         if old:
             self.check(old)
         if action == "status":
-            if old:
-                try:
-                    self.sources()
-                    stale = (old["version"] != VERSION or old["files"]["tabs"].get("layout.js") !=
-                             digest(read(Path(__file__).with_name("layout.js"))))
-                except (ValueError, OSError):
-                    stale = True
-                return dict(enabled=True, stale=stale, selected=active == old["name"])
-            if active != "main":
-                return dict(enabled=False, message=PERSONAL)
-            self.sources()
-            return dict(enabled=False)
-        require((action == "enable" and not old and active == "main")
-                or (action == "refresh" and old and active == old["name"]), PERSONAL)
-        return self.enable(old, raw, active)
+            if not old:
+                sources, _ = self.sources(active)
+                return dict(enabled=False, source=active, tabsOnly="pane" not in sources)
+            missing = not self.layout_path(original).is_file()
+            try:
+                _, stamp = self.sources(original)
+                options = json.loads(read(self.settings) or b"{}").get("layouts", {})
+                stale = (old["version"] != VERSION or stamp != old.get("source") or
+                         options.get(original) != old["options"] or old["files"]["tabs"].get("layout.js") !=
+                         digest(read(Path(__file__).with_name("layout.js"))))
+            except (ValueError, OSError):
+                stale = True
+            return dict(enabled=True, source=original, stale=stale, selected=active == old["name"],
+                        missing=missing, tabsOnly="pane" not in old["files"])
+        require((expected is None or expected == original) and
+                ((action == "enable" and not old) or (action == "refresh" and old and active == old["name"])),
+                "Layout changed. Reopen Settings to confirm the new layout.")
+        return self.enable(old, raw, active, original)
 
 
-def main(home, action):
+def main(home, action, expected=None):
     if action == "owners":
         return owners()
     layout = Layout(home)
@@ -347,11 +452,11 @@ def main(home, action):
         return {}
     with layout.manifest.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return layout.run(action)
+        return layout.run(action, expected)
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(main(Path(sys.argv[1]), sys.argv[2])))
+        print(json.dumps(main(Path(sys.argv[1]), *sys.argv[2:])))
     except Exception as error:
         sys.exit(str(error))

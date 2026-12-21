@@ -1,6 +1,7 @@
 """Small synthetic Herdr installation. Never call a real window."""
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,11 @@ import pytest
 spec = importlib.util.spec_from_file_location("layout", Path(__file__).parents[1] / "mods/director/layout.py")
 layout = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(layout)
-TREE = b'{"a":{"mod": "sheet-tabs"},"b":{"mod": "sheet-pane"}}'
+TREE = json.dumps({"children": [
+    {"id": "tabs", "content": {"mod": "sheet-tabs"}},
+    {"id": "main", "content": {"tab": "active", "pane": {"header": {"content": {"mod": "sheet-pane"}}}}},
+    {"id": "sidebar", "content": {"mod": "sheet-side"}},
+]}).encode()
 TABS = b"""const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
 ?? allPanes.find(p => p.tab === tab.id);
         const program = lead?.program;
@@ -42,7 +47,8 @@ def host(tmp_path, monkeypatch):
         if args[0] == "--version":
             return "herdr-app " + h.version
         if args[0] == "status":
-            return json.dumps(dict(layout=h.active, errors=["error"] if h.fail == "verify" and h.active != "main" else []))
+            broken = h.fail == "verify" and h.active.startswith("director-")
+            return json.dumps(dict(layout=h.active, errors=["error"] if broken else []))
         assert args[0] == "do"
         cmd, arg = args[1], json.loads(args[2])
         h.commands.append(cmd)
@@ -50,16 +56,20 @@ def host(tmp_path, monkeypatch):
             if h.fail == "check" and arg["name"] == "sheet-pane":
                 raise ValueError("second mod refused")
             dest = tmp_path / "mods" / arg["as"]
-            dest.mkdir()
-            (dest / "main.js").write_bytes((dest.parent / arg["name"] / "main.js").read_bytes())
-            meta = dict(cloned_from=dict(name=arg["name"], version=h.version))
+            shutil.copytree(dest.parent / arg["name"], dest)
+            meta = json.loads((dest / "mod.json").read_text())
+            meta.update(cloned_from=dict(name=arg["name"], version=h.version))
             (dest / "mod.json").write_text(json.dumps(meta, indent=2))
         elif cmd == "layout.clone":
             h.active = arg["as"]
-            h.main.with_name(h.active + ".json").write_bytes(TREE)
+            source = arg["name"]
+            tree = json.loads(h.layout_path(source).read_bytes())
+            if source != "main":
+                tree.update(cloned_from=dict(name=source, version=h.version))
+            h.layout_path(h.active).write_text(json.dumps(tree))
             settings = json.loads(h.settings.read_text())
             if h.fail != "options":
-                settings["layouts"][h.active] = settings["layouts"]["main"]
+                settings["layouts"][h.active] = settings["layouts"][source]
             h.settings.write_text(json.dumps(settings))
         else:
             assert cmd == "layout.switch"
@@ -81,7 +91,8 @@ def test_round_trip_restart_and_uninstall(host):
     assert "label(tab, lead)" in paths["tabs"].joinpath("main.js").read_text()
     assert "const st = p.status;" in paths["pane"].joinpath("main.js").read_text()
     assert host.main.read_bytes() == TREE
-    assert host.run("status") == dict(enabled=True, stale=False, selected=True)
+    assert host.run("status") == dict(enabled=True, stale=False, selected=True, source="main",
+                                        missing=False, tabsOnly=False)
     # A new process with no window may restore the saved choice on uninstall.
     shared = host.home / "shared.json"
     shared.write_text(json.dumps(dict(layout=host.active, other=True)))
@@ -104,7 +115,8 @@ def test_failed_clone_restores_main(host, fail):
 
 def test_personal_unknown_or_edited_layout_is_untouched(host):
     host.active = "mine"
-    with pytest.raises(ValueError, match="personal"):
+    host.layout_path("mine").write_text('{"children":[]}')
+    with pytest.raises(ValueError, match="tab renderer"):
         host.run("enable")
     host.active = "main"
     host.version = "new"
@@ -179,3 +191,162 @@ def test_mod_props_only_in_the_correct_local_space(monkeypatch):
     monkeypatch.setattr(layout.subprocess, "run", rpc)
     assert layout.owners() == [dict(space="s", tab="tab", pane="board", part="board"),
                                dict(space="s", tab="tab", pane="bar", part="main")]
+
+
+@pytest.fixture
+def studio(host):
+    host.active = "studio"
+    tree = json.loads(TREE)
+    tree.update(cloned_from=dict(name="main", version="0.1.20"), title="Studio")
+    nodes = tree["children"]
+    nodes[1]["content"]["pane"]["header"]["content"]["mod"] = "studio-pane"
+    nodes[2]["content"] = dict(mod="studio-side", props=dict(mod="sheet-tabs"))
+    host.layout_path("studio").write_text(json.dumps(tree, indent=4))
+    pane = host.home / "mods/studio-pane"
+    pane.mkdir()
+    (pane / "main.js").write_bytes(b"// custom spacing\n" + PANE)
+    (pane / "main.js.bak").write_bytes(PANE)
+    (pane / "mod.json").write_text(json.dumps(dict(cloned_from=dict(name="sheet-pane", version=layout.VERSION))))
+    host.settings.write_text('{"layouts":{"main":{},"studio":{"pane_gaps":"4"}},"zoom":1}\n')
+    return host
+
+
+def test_personal_copy_and_refresh(studio):
+    h = studio
+    original = h.layout_path("studio").read_bytes()
+    settings = h.settings.read_bytes()
+    pane = h.home / "mods/studio-pane/main.js"
+    assert h.run("status") == dict(enabled=False, source="studio", tabsOnly=False)
+    with pytest.raises(ValueError, match="Layout changed"):
+        h.run("enable", "main")
+    assert not h.commands
+    h.run("enable", "studio")
+    paths = h.paths(json.loads(h.manifest.read_text()))
+    nodes = json.loads(paths["layout"].read_text())["children"]
+    assert nodes[0]["content"]["mod"] == paths["tabs"].name
+    assert nodes[1]["content"]["pane"]["header"]["content"]["mod"] == paths["pane"].name
+    assert nodes[2] == json.loads(original)["children"][2]
+    assert json.loads(h.settings.read_text())["layouts"][h.active] == {"pane_gaps": "4"}
+    assert (paths["pane"] / "main.js.bak").read_bytes() == PANE
+    assert (paths["pane"] / "main.js").read_bytes() == layout.patch("pane", pane.read_bytes())
+    assert pane.read_bytes() == b"// custom spacing\n" + PANE
+    assert not h.run("status")["stale"]
+    pane.write_bytes(b"// new spacing\n" + PANE)
+    assert h.run("status")["stale"]
+    h.run("refresh", "studio")
+    assert all(not path.exists() for path in paths.values())
+    assert not h.run("status")["stale"]
+    assert (h.home / "mods" / (h.active + "-pane/main.js")).read_bytes().startswith(b"// new spacing")
+    h.run("disable")
+    assert h.active == "studio" and h.layout_path("studio").read_bytes() == original
+    assert h.settings.read_bytes() == settings
+    assert pane.read_bytes() == b"// new spacing\n" + PANE
+
+
+@pytest.mark.parametrize("contents", [PANE * 2, b"custom header"])
+def test_unpatchable_header_keeps_personal_renderer(studio, contents):
+    h = studio
+    (h.home / "mods/studio-pane/main.js").write_bytes(contents)
+    assert h.run("status")["tabsOnly"] and h.run("enable")["tabsOnly"]
+    assert h.run("status")["tabsOnly"]
+    assert h.commands.count("mod.clone") == 1
+    assert "studio-pane" in h.layout_path(h.active).read_text()
+    h.run("disable")
+    assert h.active == "studio"
+
+
+def test_personal_tab_anchors_and_unknown_shipped_renderer(studio):
+    h = studio
+    path = h.layout_path("studio")
+    tree = json.loads(path.read_bytes())
+    tree["children"][0].update(id="strip", content=dict(mod="studio-tabs"))
+    path.write_text(json.dumps(tree))
+    tabs = h.home / "mods/studio-tabs"
+    shutil.copytree(h.home / "mods/sheet-tabs", tabs)
+    for code in (TABS + TABS, TABS.replace(b"c.id", b"other")):
+        (tabs / "main.js").write_bytes(code)
+        with pytest.raises(ValueError, match="tab renderer"):
+            h.run("enable")
+        assert not h.commands and not h.manifest.exists()
+    (tabs / "main.js").write_bytes(b"// personal\n" + TABS)
+    h.run("enable")
+    h.run("disable")
+    h.active = "main"
+    (h.home / "mods/sheet-pane/main.js").write_bytes(PANE + b" ")
+    assert h.run("enable")["tabsOnly"]
+    h.run("disable")
+    (h.home / "mods/sheet-tabs/main.js").write_bytes(TABS + b" ")
+    with pytest.raises(ValueError, match="tab renderer"):
+        h.run("enable")
+
+
+def test_deleted_original_requires_explicit_fallback(studio):
+    h = studio
+    h.run("enable")
+    h.layout_path("studio").unlink()
+    assert h.run("status")["missing"]
+    with pytest.raises(ValueError, match="deleted"):
+        h.run("disable")
+    assert h.active.startswith("director-")
+    h.run("disable-main")
+    assert h.active == "main" and not h.manifest.exists()
+
+
+def test_personal_rollback_and_uninstall(studio, monkeypatch):
+    h = studio
+    before = h.settings.read_bytes()
+    h.fail = "verify"
+    with pytest.raises(ValueError, match="errors"):
+        h.run("enable")
+    assert h.active == "studio" and h.settings.read_bytes() == before
+    h.fail = None
+
+    def interrupt(_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(layout.time, "sleep", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            h.run("enable")
+    assert h.run("status")["source"] == h.active == "studio"
+    assert h.settings.read_bytes() == before
+    h.run("enable")
+    shared = h.home / "shared.json"
+    shared.write_text(json.dumps(dict(layout=h.active)))
+    layout.main(h.home, "uninstall")
+    assert json.loads(shared.read_text())["layout"] == "studio"
+    assert h.settings.read_bytes() == before and not list(h.home.glob("*/director-*"))
+
+
+def test_interrupted_personal_clone_with_deleted_source(studio, monkeypatch):
+    h = studio
+    app = h.app
+
+    def interrupt(*args):
+        result = app(*args)
+        if args[:2] == ("do", "layout.clone"):
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as m:
+        m.setattr(h, "app", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            h.run("enable")
+    h.layout_path("studio").unlink()
+    assert h.run("status")["missing"]
+    h.run("disable-main")
+    assert h.active == "main" and not h.manifest.exists() and not list(h.home.glob("*/director-*"))
+
+
+def test_edit_during_refresh_keeps_the_whole_previous_copy(studio, monkeypatch):
+    h = studio
+    h.run("enable")
+    previous = h.active
+    paths = h.paths(json.loads(h.manifest.read_text()))
+    custom = paths["pane"] / "note"
+    monkeypatch.setattr(layout.time, "sleep", lambda _: custom.write_text("work in progress"))
+    with pytest.raises(ValueError, match="changes"):
+        h.run("refresh")
+    assert h.active == previous and custom.read_text() == "work in progress"
+    assert all(path.exists() for path in paths.values())
+    assert json.loads(h.manifest.read_text())["name"] == previous

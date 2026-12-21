@@ -5019,22 +5019,26 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       });
     };
     const layout = this.chrome || { busy: true };
-    const layoutLabel = layout.confirm ? "Confirm switch" : layout.stale ? "Refresh" : "Turn on";
+    const layoutLabel = layout.confirm ? "Confirm switch" : layout.enabled ? "Refresh" : "Turn on";
+    const source = `“${layout.source}”`;
+    const detail = layout.missing ? `${source} was deleted. Turn off to return to Herdr (main).`
+      : layout.message || (layout.busy ? "Checking…" : layout.confirm || !layout.enabled
+        ? `Herdr switches all spaces to a personal copy of ${source} with the Director mark. Later edits to the original require Refresh.`
+        : !layout.selected ? "Another layout is active. Turn off to remove the unused copy."
+        : `${layout.stale ? "Copy out of date. " : ""}Refresh to pick up changes to ${source}. Turn off to restore it.`);
     const layoutRow = h_flex().flex_wrap().gap(8).items_center()
       .child(div().child("Director layout"))
-      .child(div().flex_1().min_w(210).child(note(layout.message || (layout.busy ? "Checking…" : layout.stale
-        ? "Herdr changed. Refresh switches to a new personal copy, or turn this off."
-        : layout.enabled ? "Turn off to remove the unmodified copy and return to your previous layout."
-        : "Herdr switches to a personal copy for all spaces, with the D on Director tabs and panes."))))
-      .when(!layout.message && !layout.busy && (!layout.enabled || (layout.stale && layout.selected)), el =>
+      .child(div().flex_1().min_w(210).child(note(detail))
+        .when(layout.tabsOnly, el => el.child(note("Tabs only: your pane header is customised."))))
+      .when(!layout.busy && !layout.missing && (layout.enabled ? layout.selected : !layout.message), el =>
         el.child(this.actionButton(t, "s-layout", layoutLabel, layoutLabel, cx => {
           if (layout.confirm) layoutAction(this, cx, layout.enabled ? "refresh" : "enable");
-          else { layout.confirm = true; cx.notify(); }
+          else { layout.confirm = true; layout.message = null; cx.notify(); }
         })))
       .when(layout.enabled || layout.confirm, el => el.child(this.actionButton(t, "s-layout-off",
-        layout.confirm ? "Cancel" : "Turn off", "Director layout", cx => {
+        layout.confirm ? "Cancel" : layout.missing ? "Turn off to main" : "Turn off", "Director layout", cx => {
           if (layout.confirm) { layout.confirm = false; cx.notify(); }
-          else layoutAction(this, cx, "disable");
+          else layoutAction(this, cx, layout.missing ? "disable-main" : "disable");
         })));
     const restartNote = "Restart tries to resume with the same engine and account. A change or a failed resume starts a new conversation.";
     return root

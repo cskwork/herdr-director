@@ -411,10 +411,13 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
   1.5 s, resuming its conversation (`claude --resume` / `codex resume`) when the engine and account folder are
   unchanged, else starting a new one. Devs take new settings at their next start.
-- **Director layout** in Settings starts off. **Turn on** and **Confirm switch** copy Herdr’s main layout
-  for the whole window and put the D on Director and Board tabs, including overflow, and Director pane
-  strips. This change is independent of **Save** and **⋯ → Layout**. Use **Turn off** to switch back.
-  For an outdated copy, **Refresh** also needs confirmation. Personal edits stop automatic replacement.
+- **Director layout** in Settings starts off. Choose **Turn on**, check the active layout’s name and
+  **Confirm switch** to use a copy across the window. It keeps your options and clicks and adds the D
+  to Director and Board tabs, including overflow, and Director pane strips. **Tabs only** keeps a
+  customised pane header. An incompatible tab renderer blocks the switch. This change is independent
+  of **Save** and **⋯ → Layout**. Use **Refresh** and confirm to pick up later edits to the original.
+  **Turn off** switches back. If the original is gone, **Turn off to main** returns to Herdr’s default.
+  Director keeps edited copies and stops automatic replacement.
 - **Side panel** toggles the right column (remembered per project). Closing its pane by hand also hides it.
   **⋯ → Layout** recreates missing panes and resets the sizes. A large change in window width or height resets
   the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
