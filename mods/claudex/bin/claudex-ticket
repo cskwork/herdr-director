@@ -297,15 +297,24 @@ def status_changes(ticket: dict):
 
 
 def spent_min(ticket: dict, stamp: str) -> int:
-    """Count only doing intervals. Keep partial minutes until the final sum."""
+    """Split doing intervals at pause boundaries. Round only the final sum."""
     start = ticket.get("created_at")
+    doing = next((before for before, _, _ in status_changes(ticket)), ticket.get("status")) == "doing"
+    paused = False
     seconds = 0
-    for before, after, at in status_changes(ticket):
-        if before == "doing":
+    for entry in ticket.get("history", []):
+        if not isinstance(entry, dict) or entry.get("field") not in ("status", "paused", "resumed"):
+            continue
+        at = entry.get("at")
+        if doing and not paused:
             seconds += elapsed(start, at)
-        start = at if after == "doing" else None
-    if ticket.get("status") == "doing":
-        seconds += elapsed(start, stamp)
+        if entry["field"] == "status":
+            doing = entry.get("to") == "doing"
+        else:
+            paused = entry["field"] == "paused"
+        start = at
+    if doing and not paused:
+        seconds += elapsed(start, ticket.get("paused_at") or stamp)
     return seconds // 60
 
 
@@ -481,6 +490,15 @@ def update_ticket(ticket: dict, args: argparse.Namespace,
         ticket[field] = value
         changes.append(field)
     status_to = ticket.get("status") if "status" in changes else None
+    new_round = (getattr(args, "new_round", False) or status_to in ("todo", "doing")
+                 or any(key in changes for key in ("dev", "assignee", "kind")))
+    reset_progress = new_round and "progress" in ticket
+    if reset_progress:
+        ticket["dev_round"] = ticket.get("dev_round", 1) + 1
+        for field in ("progress", "progress_at", "progress_by", "progress_dev", "progress_round"):
+            ticket.pop(field, None)
+    if ticket.get("kind") == "investigation" and ("kind" in changes or status_to == "doing"):
+        ticket.pop("investigation_report", None)  # Expect the new run's deliverable.
     if status_to in CLOSED and isinstance(ticket.get("ci"), dict):
         stop_ci(ticket["ci"])
     pause_changed = paused is not None and (paused == "yes") != bool(ticket.get("paused_at"))
@@ -534,7 +552,7 @@ def update_ticket(ticket: dict, args: argparse.Namespace,
         line = f'- {stamp[:10]} · "{title}": {entry["from"]} → {entry["to"]} (set by the user)\n'
     if args.cmd == "set" and (args.dev_number is not None or "dev" in changes or args.dev == "none"):
         changed |= set_dev_number(ticket, args.dev_number)
-    return changed or bool(event), event, line
+    return changed or bool(event) or reset_progress, event, line
 
 
 def append_learned(meta: Folder, line: str) -> None:
@@ -556,7 +574,7 @@ def summary(ticket: dict, index: TicketIndex) -> str:
     number = ticket.get("dev_number")
     prefix = f"Dev #{number} · " if type(number) is int and number > 0 else "dev: "
     dev = f'  ({prefix}{ticket["dev"]})' if ticket["dev"] else ""
-    details = [f'spent {ticket["spent_min"]}m']
+    details = [f'time in doing {ticket["spent_min"]}m']
     if ticket.get("estimate_min") is not None:
         details.insert(0, f'est {ticket["estimate_min"]}m')
     if ticket.get("kind") == "investigation":
@@ -983,8 +1001,10 @@ def ack_decision(queue: Queue, root: str, data: dict, args: argparse.Namespace) 
 
 def investigation_report(meta: Folder, root: str, ticket: dict) -> dict:
     """Resolve the deliverable on demand, never opening an arbitrary path from a checkout."""
-    dev = ticket.get("dev")
-    if ticket.get("kind") != "investigation" or not isinstance(dev, str) or not re.fullmatch(r"[a-z0-9_-]+", dev):
+    investigation = ticket.get("kind") == "investigation"
+    saved = ticket.get("investigation_report")
+    dev = Path(saved).parent.name if isinstance(saved, str) else ticket.get("dev")
+    if (not investigation and not saved) or not isinstance(dev, str) or not re.fullmatch(r"[a-z0-9_-]+", dev):
         raise Refused("Expected an investigation with a run slug")
     directory = Path(root) / ".claudex" / "runs" / dev
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -995,11 +1015,16 @@ def investigation_report(meta: Folder, root: str, ticket: dict) -> dict:
         finally:
             runs.close()
         try:
-            manifest = json.loads(run.read("report.json", limit=1_000_000) or "{}")
-            path = manifest.get("report") if isinstance(manifest, dict) else None
+            # Implementation can replace report.json. Until approval, bind the token to it as well.
+            manifest, path = None, saved
+            if investigation:
+                manifest = json.loads(run.read("report.json", limit=1_000_000) or "{}")
+                path = manifest.get("report") if isinstance(manifest, dict) else None
+                if saved is not None and path != saved:
+                    raise ValueError("report.json no longer references the reviewed report")
             if (not isinstance(path, str) or Path(path).suffix.lower() != ".md"
                     or path != str(directory / Path(path).name)):
-                raise ValueError("report.json must reference an absolute Markdown path in the run folder")
+                raise ValueError("Expected an absolute Markdown path in the run folder")
             text = run.read(Path(path).name, limit=1_000_000)
             if not text or not text.strip() or "\0" in text:
                 raise ValueError("Missing or empty Markdown report")
@@ -1011,16 +1036,26 @@ def investigation_report(meta: Folder, root: str, ticket: dict) -> dict:
     return {"root": root, "report": path, "token": token}
 
 
+def remember_report(meta: Folder, root: str, ticket: dict) -> bool:
+    """Keep review possible even when the dev exited without a valid deliverable."""
+    if ticket.get("kind") != "investigation" or ticket.get("investigation_report"):
+        return False
+    try:
+        ticket["investigation_report"] = investigation_report(meta, root, ticket)["report"]
+    except ValueError:
+        return False
+    return True
+
+
 def approve_implementation(meta: Folder, root: str, data: dict, ticket: dict, token: str) -> None:
     waiting = TicketIndex(data["tickets"], now()).computed(ticket)["waiting_on"]
-    if ticket.get("status") != "review" or ticket.get("paused_at") or waiting:
+    if (ticket.get("kind") != "investigation" or ticket.get("status") != "review"
+            or ticket.get("paused_at") or waiting):
         raise Refused("Implementation needs an unpaused review with no waiting dependencies")
     report = investigation_report(meta, root, ticket)
     if report["token"] != token:
         raise Refused("Ticket or report changed. Review it again before confirming")
     ticket["investigation_report"] = report["report"]
-    ticket.pop("progress", None)
-    ticket.pop("progress_at", None)
 
 
 def progress(meta: Folder, data: dict, args: argparse.Namespace) -> int:
@@ -1030,13 +1065,17 @@ def progress(meta: Folder, data: dict, args: argparse.Namespace) -> int:
         if not tickets:
             log.error("unknown ticket: %s", args.id)
             return 3
+        if args.dev and tickets[0].get("dev") != args.dev:
+            raise Refused(f"{args.id} is not bound to dev {args.dev}")
     else:
         tickets = [t for t in data["tickets"] if t.get("status") == "doing" and t.get("dev") == args.dev]
         if not tickets:
             raise ValueError(f"no doing tickets for dev {args.dev}")
     stamp = now()
     for ticket in tickets:
-        ticket.update(progress=max(0, min(100, args.pct)), progress_at=stamp)
+        ticket.update(progress=max(0, min(100, args.pct)), progress_at=stamp,
+                      progress_by="dev" if args.dev else "lead", progress_dev=ticket.get("dev"),
+                      progress_round=ticket.get("dev_round", 1))
     meta.write("tickets.json", dump(data))
     if args.json:
         index = TicketIndex(data["tickets"], stamp)
@@ -1135,6 +1174,8 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
         return ack_decision(queue, root, data, args)
     if args.cmd == "add":
         ticket, event = add_ticket(data, args)
+        if ticket["status"] == "review":
+            remember_report(meta, root, ticket)
         meta.write("tickets.json", dump(data))
         if event and queue:
             with queue as q:
@@ -1200,8 +1241,14 @@ def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
         if q and replacing:
             pickup = next((e for e in q.events() if e.get("root") == root and e.get("id") == args.id
                            and matches(e, ticket)), None)
+        # Capture a legacy review before the old slug is lost, including a combined conversion and handoff.
+        if args.cmd == "set" and (args.kind == "change" or
+                                  (args.dev is not None and "review" in (ticket.get("status"), args.status))):
+            remember_report(meta, root, ticket)
         changed, event, line = update_ticket(ticket, args, pickup)
         if args.cmd == "set":
+            if ticket.get("status") == "review" and (args.status or args.kind or args.dev):
+                changed |= remember_report(meta, root, ticket)
             if args.ci_revision is not None:
                 changed |= set_ci(ticket, args.ci_revision, args.ci_pr, local_ci_enabled(root, args.queue))
             elif args.ci_pr is not None:
@@ -1327,6 +1374,11 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
         if ticket["id"] in dropped:
             continue
         item = {k: v for k, v in ticket.items() if k != "history"}
+        # The Dev Team cards also consume this snapshot, independently of the ticket renderer.
+        if (item.get("assignee") != "dev" or not item.get("dev") or item.get("progress_dev") != item["dev"]
+                or item.get("progress_by") not in ("dev", "lead")
+                or item.get("progress_round") != item.get("dev_round", 1)):
+            item.pop("progress", None)
         item.setdefault("kind", "change")
         item.update(index.computed(ticket))
         if isinstance(item.get("ci"), dict) and item["ci"].get("state") == "pending":
@@ -1414,7 +1466,7 @@ def stats(tickets: list[dict], as_json: bool) -> None:
     for row in rows:
         title = " ".join(row["title"].splitlines())
         ratio = f'{row["ratio"]:.2f}' if row["ratio"] is not None else "n/a"
-        print(f'{row["id"]}  {title}  est {minutes(row["estimate_min"])} · spent {row["spent_min"]}m'
+        print(f'{row["id"]}  {title}  est {minutes(row["estimate_min"])} · time in doing {row["spent_min"]}m'
               f' · ratio {ratio} · lead {row["lead_min"]}m · queue {minutes(row["queue_min"])}'
               f' · review wait {row["review_min"]}m · rework {row["rework"]}')
     ratio = f"{typical:.2f}" if ratios else "n/a"
@@ -1589,6 +1641,7 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--if-revision", help="revision from list or show --json --with-revision")
             p.add_argument("--if-ready", action="store_true", help="require no pause or outstanding waits")
             p.add_argument("--dev-number", type=dev_number, help=argparse.SUPPRESS)
+            p.add_argument("--new-round", action="store_true", help=argparse.SUPPRESS)
             p.add_argument("--ci-revision", metavar="SHA")
             p.add_argument("--ci-pr", metavar="URL")
             p.add_argument("--priority", choices=("now", "none"),
@@ -1660,8 +1713,13 @@ def main(argv: list[str]) -> int:
             args.comment = args.comment.strip()
             if not 1 <= len(args.comment) <= 4000:
                 raise ValueError("comment must contain 1 to 4000 characters after trimming")
-        if args.cmd == "progress" and args.id is None:
-            args.dev = branch_slug(args.root)
+        if args.cmd == "progress":
+            try:
+                args.dev = branch_slug(args.root)
+            except ValueError:
+                if args.id is None:
+                    raise
+                args.dev = None
         root_path = project_root(args.root)
         root = os.path.realpath(root_path)
         if args.cmd == "ack" and args.kind in AWAY_EVENTS:
@@ -1680,10 +1738,10 @@ def main(argv: list[str]) -> int:
                 log.error("unknown ticket: %s", args.id)
                 return 3
             if args.cmd == "set":
-                if args.dev_number is not None and (args.dev is not None or not args.if_dev
+                if (args.dev_number is not None or args.new_round) and (args.dev is not None or not args.if_dev
                         or args.if_assignee != "dev" or not args.if_revision or args.if_status not in STATUSES
                         or args.if_status in CLOSED):
-                    raise Refused("Publishing a dev number requires a guarded open Dev ticket")
+                    raise Refused("Dev handoff requires a guarded open Dev ticket")
                 if args.dev is not None:
                     args.dev_number = None if args.dev == "none" else live_dev_number(root, args.dev)
             # One lock for every writer (the lead's CLI and the view, which calls this CLI too).

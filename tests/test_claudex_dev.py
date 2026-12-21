@@ -2063,9 +2063,9 @@ def test_unfinished_turn_keeps_doing(fake, settings, tmp_path, cmd, state, code)
 @pytest.mark.parametrize("delivered", [True, False])
 def test_rework_only_on_delivery_for_ready_review(fake, tmp_path, cmd, delivered):
     activity = dict(by="lead", phase="reviewing", at="2026-12-20T12:00:00Z")
-    review = dict(status="review", activity=activity)
+    review = dict(status="review", activity=activity, progress=100, progress_dev="x", progress_by="dev", progress_round=1)
     store = bound_tickets(tmp_path, review, dict(review, paused_at="today"),
-                          dict(review, depends_on=["T-1"]), dict(review, dev="y"))
+                          dict(review, depends_on=["T-1"]), dict(review, dev="y"), dict(review, status="doing"))
     before = store.read_bytes()
     hc = fake([("idle", 0), ("working", 0)])
     if not delivered:
@@ -2075,7 +2075,9 @@ def test_rework_only_on_delivery_for_ready_review(fake, tmp_path, cmd, delivered
     if not delivered:
         assert store.read_bytes() == before
         return
-    ready, paused, waiting, other = json.loads(store.read_text())["tickets"]
+    ready, paused, waiting, other, doing = json.loads(store.read_text())["tickets"]
+    assert all(t["dev_round"] == 2 and "progress" not in t for t in (ready, doing))
+    assert all(t["progress"] == 100 for t in (paused, waiting, other))
     assert ready["status"] == "doing" and ready["activity"] is None
     assert [(e["from"], e["to"]) for e in ready["history"]] == [("review", "doing")]
     assert waiting["status"] == "review" and waiting["activity"] is None
@@ -2085,7 +2087,7 @@ def test_rework_only_on_delivery_for_ready_review(fake, tmp_path, cmd, delivered
 @pytest.mark.parametrize("cmd", ["start", "run"])
 def test_launch_clears_activity_without_reordering(fake, settings, tmp_path, cmd):
     activity = dict(by="lead", phase="preparing", at="2026-12-20T12:00:00Z")
-    item = dict(activity=activity, updated_at="old")
+    item = dict(activity=activity, updated_at="old", progress=100, progress_at="old")
     store = bound_tickets(tmp_path, item, dict(item, paused_at="today"), dict(item, status="done", assignee="lead"))
     original = json.loads(store.read_text())["tickets"]
     fake([None, ("idle", 0), ("idle", 0), ("blocked", 0)])
@@ -2093,7 +2095,9 @@ def test_launch_clears_activity_without_reordering(fake, settings, tmp_path, cmd
     if cmd == "run":
         args += ["--file", _brief(tmp_path)]
     assert cd.main(args) == (0 if cmd == "start" else 3)
-    assert json.loads(store.read_text())["tickets"] == [dict(original[0], activity=None, dev_number=1), *original[1:]]
+    expected = dict(original[0], activity=None, dev_number=1, dev_round=2)
+    del expected["progress"], expected["progress_at"]
+    assert json.loads(store.read_text())["tickets"] == [expected, *original[1:]]
 
 
 @pytest.mark.parametrize("cmd", ["stop", "wait"])
@@ -2428,7 +2432,9 @@ def test_investigation_run_expects_markdown_and_keeps_dev(fake, settings, tmp_pa
     monkeypatch.setattr(cd, "send_line", send)
     assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == code
     assert not hc.sent("kill") and not hc.sent("rm")
-    assert json.loads(store.read_text())["tickets"][0]["status"] == "review"
+    saved = json.loads(store.read_text())["tickets"][0]
+    assert saved["status"] == "review"
+    assert saved.get("investigation_report") == (str(run / "audit.md") if deliverable == "report" else None)
 
 
 @pytest.mark.parametrize("case", ["clean", "moved", "untracked", "staged", "committed", "wrong_cwd", "gone"])

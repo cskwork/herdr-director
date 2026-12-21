@@ -73,8 +73,10 @@ function formComment(form) {
     : `Enter a reason in Detail (1–4000 characters) to create a ${form.status} ticket` };
 }
 
-export const ticketProgress = ({ status, progress }) =>
-  (status === "doing" || status === "blocked") && Number.isFinite(progress) ? progress : null;
+export const ticketProgress = ({ status, assignee, dev, dev_round = 1, progress, progress_by, progress_dev, progress_round }) =>
+  (status === "doing" || status === "blocked") && assignee === "dev" && dev && dev === progress_dev
+    && (progress_by === "dev" || progress_by === "lead") && progress_round === dev_round
+    && Number.isFinite(progress) ? progress : null;
 
 export function sortTickets(items) {
   return [...items].sort((a, b) => Number(b.priority === "now") - Number(a.priority === "now")
@@ -272,7 +274,8 @@ function workWarnings(t, dev) {
 
 function progressTip(ticket, dev) {
   const when = age(ticket.progress_at, true);
-  return `Reported by ${dev.label || "the dev"}` + (when ? ` ${when}` : "");
+  const reporter = ticket.progress_by === "lead" ? "Lead" : dev.label || "the dev";
+  return `Reported by ${reporter}` + (when ? ` ${when}` : "");
 }
 
 const commentBadge = (t, count) => pill(`💬 ${count}`, t.dim).tooltip(count === 1 ? "1 comment" : `${count} comments`);
@@ -292,7 +295,7 @@ function ticketFooter(t, ticket, el, dev) {
     .when(Boolean(estimate), (row) => row.child(div().child(`est ${estimate}`)))
     .when(Boolean(estimate && spent), (row) => row.child(div().text_color(t.dim).child("·")))
     .when(Boolean(spent), (row) => row.child(div().text_color(overEstimate(ticket) ? t.ansi3 : t.dim)
-      .tooltip("Time spent in doing").child(spent)))
+      .tooltip("Time in doing (excluding pauses)").child(spent)))
     .child(div().flex_1())
     .when(count > 0, (row) => row.child(commentBadge(t, count)));
   if (progress != null) {
@@ -1256,7 +1259,7 @@ export class TicketsPart {
     const progress = ticketProgress(ticket);
     const estimate = formatMinutes(ticket.estimate_min), spent = formatMinutes(ticket.spent_min);
     const count = ticket.comments?.length;
-    const info = [estimate && `est ${estimate}`, spent && `spent ${spent}`,
+    const info = [estimate && `est ${estimate}`, spent && `Time in doing ${spent} (excluding pauses)`,
       count && `${count} comment${count > 1 ? "s" : ""}`, age(updated_at)].filter(Boolean).join(" · ");
     const tip = [title, detail, info, needsReason(status) && ticket.comments?.[count - 1]?.text].filter(Boolean).join("\n");
     const row = (narrow ? v_flex().py(5).gap(3) : h_flex().items_center().h(30).gap(5))
@@ -1295,7 +1298,7 @@ export class TicketsPart {
       cell(156, (estimate || spent) && h_flex().gap(5).tooltip(info)
         .when(Boolean(estimate), (line) => line.child(div().child(`est ${estimate}`)))
         .when(Boolean(spent), (line) => line.child(div().text_color(overEstimate(ticket) ? t.ansi3 : t.dim)
-          .child(`spent ${spent}`))));
+          .child(`in doing ${spent}`))));
       cell(36, progress != null && percent());
       cell(52, count > 0 && commentBadge(t, count));
       return narrow ? row.child(heading).child(details) : row;

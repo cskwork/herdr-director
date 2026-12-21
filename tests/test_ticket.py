@@ -59,7 +59,7 @@ def test_add_defaults_and_format(tmp_path):
         "kind": "change", "dev": None, "activity": None, "created_at": stamp, "updated_at": stamp, "history": [],
     }]}
     assert text == json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    assert ticket(tmp_path, "list") == "T-1  todo    lead  Réparer  spent 0m\n"
+    assert ticket(tmp_path, "list") == "T-1  todo    lead  Réparer  time in doing 0m\n"
 
 
 def without_dependencies(ticket):
@@ -71,7 +71,7 @@ def test_list_show_and_done(tmp_path):
     detail = "line 1\nline 2"
     assert ticket(tmp_path, "add", title, "--detail", detail, "--status", "doing",
                   "--assignee", "lead", "--dev", "dev-banner") == "T-1\n"
-    row = f"T-1  doing   lead  {title}  (dev: dev-banner)  spent 0m\n"
+    row = f"T-1  doing   lead  {title}  (dev: dev-banner)  time in doing 0m\n"
     assert ticket(tmp_path, "list") == row
     assert row + detail in ticket(tmp_path, "show", "T-1")
     ticket(tmp_path, "done", "T-1")
@@ -85,8 +85,8 @@ def test_list_show_and_done(tmp_path):
     assert json.loads(ticket(tmp_path, "show", "T-1", "--json")) == done
     assert json.loads(ticket(tmp_path, "list", "--json")) == [todo]
     assert json.loads(ticket(tmp_path, "list", "--json", "--all")) == [done, todo]
-    assert ticket(tmp_path, "list") == "T-2  todo    user  Decide  spent 0m\n"
-    assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ") + "T-2  todo    user  Decide  spent 0m\n"
+    assert ticket(tmp_path, "list") == "T-2  todo    user  Decide  time in doing 0m\n"
+    assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ", 1) + "T-2  todo    user  Decide  time in doing 0m\n"
 
 
 @pytest.mark.parametrize("slug", ["cx-fix", "a" * 30, "fix-"])
@@ -319,9 +319,9 @@ def test_backlog_visible_in_all_and_json(tmp_path):
     ticket(tmp_path, "add", "Finished", "--status", "done")
     ticket(tmp_path, "add", "First")
     ticket(tmp_path, "set", "T-3", "--priority", "now")
-    assert ticket(tmp_path, "list") == "T-3  NOW  todo    lead  First  spent 0m\n"
-    assert "T-1  backlog  lead  Later  spent 0m" in ticket(tmp_path, "list", "--all").splitlines()
-    assert ticket(tmp_path, "show", "T-1").startswith("T-1  backlog  lead  Later  spent 0m\n")
+    assert ticket(tmp_path, "list") == "T-3  NOW  todo    lead  First  time in doing 0m\n"
+    assert "T-1  backlog  lead  Later  time in doing 0m" in ticket(tmp_path, "list", "--all").splitlines()
+    assert ticket(tmp_path, "show", "T-1").startswith("T-1  backlog  lead  Later  time in doing 0m\n")
     later, done, first = [without_dependencies(t) for t in json.loads((tmp_path / FILE).read_text())["tickets"]]
     assert json.loads(ticket(tmp_path, "list", "--json")) == [first, later]
     assert json.loads(ticket(tmp_path, "list", "--all", "--json")) == [first, later, done]
@@ -337,10 +337,10 @@ def test_list_puts_now_first_in_file_order(tmp_path):
     ticket(tmp_path, "set", "T-4", "--priority", "now")
     ticket(tmp_path, "set", "T-2", "--priority", "now")
     assert ticket(tmp_path, "list").splitlines() == [
-        "T-2  NOW  doing   dev   Urgent  spent 0m",
-        "T-4  NOW  todo    lead  Also urgent  spent 0m",
-        "T-1  todo    lead  First  spent 0m",
-        "T-3  todo    lead  Third  spent 0m",
+        "T-2  NOW  doing   dev   Urgent  time in doing 0m",
+        "T-4  NOW  todo    lead  Also urgent  time in doing 0m",
+        "T-1  todo    lead  First  time in doing 0m",
+        "T-3  todo    lead  Third  time in doing 0m",
     ]
     ticket(tmp_path, "done", "T-2")
     first, urgent, third, other = [without_dependencies(t) for t in json.loads((tmp_path / FILE).read_text())["tickets"]]
@@ -377,7 +377,7 @@ def test_priority_history_and_view_fields(tmp_path, pending):
     assert cleared["priority"] is None and cleared["notify_lead"] == pending
     assert cleared["history"] == forced["history"] + [
         {"at": cleared["updated_at"], "by": "lead", "field": "priority", "from": "now", "to": None}]
-    assert ticket(tmp_path, "list") == "T-1  todo    lead  Request  spent 0m\n"
+    assert ticket(tmp_path, "list") == "T-1  todo    lead  Request  time in doing 0m\n"
     assert not any(line.startswith("priority:") for line in ticket(tmp_path, "show", "T-1").splitlines())
 
 
@@ -475,7 +475,7 @@ def test_worktree_and_root_share_main_checkout(tmp_path):
     sub.mkdir()
     ticket(tmp_path, "--root", main, "add", "Shared")
     ticket(sub, "set", "T-1", "--assignee", "dev")
-    assert ticket(main, "list") == "T-1  todo    dev   Shared  spent 0m\n"
+    assert ticket(main, "list") == "T-1  todo    dev   Shared  time in doing 0m\n"
     learned = '# What Claudex learned\n\n- 2026-12-17 · "Shared": lead → dev (set by the user)\n'
     (main / ".claudex/learned.md").write_text(learned)
     assert ticket(tmp_path, "learned", "--root", sub) == learned
@@ -584,7 +584,8 @@ def git(*args):
 
 
 def test_spent_sums_doing_before_rounding_and_is_never_saved(tmp_path):
-    out = json.loads(ticket(tmp_path, "add", "Job", "--status", "doing", "--estimate", "20", "--json"))
+    out = json.loads(ticket(tmp_path, "add", "Job", "--assignee", "dev", "--status", "doing",
+                            "--estimate", "20", "--json"))
     assert out["spent_min"] == 0
     ticket(tmp_path, "set", "T-1", "--status", "blocked", "--comment", "Waiting")
     ticket(tmp_path, "set", "T-1", "--status", "doing")
@@ -606,7 +607,7 @@ def test_spent_sums_doing_before_rounding_and_is_never_saved(tmp_path):
     board = json.loads(ticket(tmp_path, "board"))["tickets"][0]
     assert board["spent_min"] == 14 and board["progress"] == 40 and "history" not in board
     for cmd in (("list",), ("show", "T-1")):
-        assert "est 20m · spent 14m · progress 40%" in ticket(tmp_path, *cmd)
+        assert "est 20m · time in doing 14m · progress 40%" in ticket(tmp_path, *cmd)
     ticket(tmp_path, "set", "T-1", "--estimate", "none")
     saved = json.loads(path.read_text())["tickets"][0]
     assert "spent_min" not in saved and saved["estimate_min"] is None
@@ -624,6 +625,44 @@ def test_stats_empty_is_read_only(tmp_path):
         "Count 0 · median ratio n/a · suggested multiplier 1.00",
         "Flow · no done tickets"]
     assert not (tmp_path / ".claudex").exists()
+
+
+def test_time_in_doing_excludes_pauses_across_status_changes_and_stats(tmp_path):
+    ticket(tmp_path, "add", "Work", "--status", "doing", "--estimate", "2")
+    for option, value in [("--paused", "yes"), ("--status", "review"), ("--status", "doing"),
+                          ("--paused", "no"), ("--paused", "yes")]:
+        ticket(tmp_path, "set", "T-1", option, value)
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    job = data["tickets"][0]
+    job["created_at"] = "2020-01-01T10:00:00Z"
+    for entry, time in zip(job["history"], ("00:40", "01:00", "03:00", "05:00", "05:30")):
+        entry["at"] = f"2020-01-01T10:{time}Z"
+        if entry["field"] == "paused":
+            job["paused_at"] = entry["to"] = entry["at"]
+        elif entry["field"] == "resumed":
+            entry["from"] = job["paused_at"]
+    path.write_text(json.dumps(data))
+    assert json.loads(ticket(tmp_path, "board"))["tickets"][0]["spent_min"] == 1
+    assert "time in doing 1m" in ticket(tmp_path, "show", "T-1")
+    ticket(tmp_path, "done", "T-1")
+    data = json.loads(path.read_text())
+    for entry in data["tickets"][0]["history"][-2:]:
+        entry["at"] = "2020-01-01T10:15:00Z"
+    path.write_text(json.dumps(data))
+    stats = json.loads(ticket(tmp_path, "stats", "--json"))
+    assert stats["tickets"][0]["spent_min"] == 1
+    assert stats["summary"]["multiplier"] == 0.5
+    assert stats["tickets"][0]["lead_min"] == 15 and stats["tickets"][0]["review_min"] == 2
+
+
+def test_time_in_doing_stops_at_paused_at_without_history(tmp_path):
+    ticket(tmp_path, "add", "Work", "--status", "doing")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    data["tickets"][0].update(created_at="2020-01-01T10:00:00Z", paused_at="2020-01-01T10:12:30Z")
+    path.write_text(json.dumps(data))
+    assert json.loads(ticket(tmp_path, "show", "T-1", "--json"))["spent_min"] == 12
 
 
 def test_stats_ignores_missing_and_subminute_doing_intervals_for_ratios(tmp_path):
@@ -669,7 +708,7 @@ def test_stats_uses_only_completed_estimates_for_ratios(tmp_path):
         "median_review_min": 0, "review_share": 0, "rework_count": 0, "rework_rate": 0}
     assert result["summary"] == {"count": 2, "median_ratio": 1.25, "multiplier": 1.25}
     text = ticket(tmp_path, "stats")
-    assert "T-1  First  est 10m · spent 5m · ratio 0.50 · lead 5m" in text
+    assert "T-1  First  est 10m · time in doing 5m · ratio 0.50 · lead 5m" in text
     assert "Count 2 · median ratio 1.25 · suggested multiplier 1.25" in text
     assert "p90" not in text
 
@@ -700,7 +739,7 @@ def test_stats_sums_reviews_before_rounding_without_an_estimate(tmp_path):
         "count": 1, "median_lead_min": 34, "p90_lead_min": None, "median_queue_min": 3,
         "median_review_min": 12, "review_share": 12 / 34, "rework_count": 1, "rework_rate": 1}
     assert ticket(tmp_path, "stats").splitlines() == [
-        "T-1  Rounds  est n/a · spent 18m · ratio n/a · lead 34m · queue 3m · review wait 12m · rework 1",
+        "T-1  Rounds  est n/a · time in doing 18m · ratio n/a · lead 34m · queue 3m · review wait 12m · rework 1",
         "Count 0 · median ratio n/a · suggested multiplier 1.00",
         "Flow · median lead 34m · queue 3m · review wait 12m · 35% of lead time · rework 1/1 (100%)"]
     assert json.loads(path.read_text()) == data
@@ -750,8 +789,13 @@ def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path):
     stamp = out[0]["progress_at"]
     assert re.fullmatch(STAMP, stamp)
     for i in (0, 3):
-        data["tickets"][i].update(progress=100, progress_at=stamp)
+        data["tickets"][i].update(progress=100, progress_at=stamp, progress_by="dev", progress_dev="fix",
+                                  progress_round=1)
     assert json.loads(path.read_text()) == data  # no reordering, history, notifications or persisted spent_min
+    ticket(work, "progress", "98", "--ticket", "T-2", exit_code=4)
+    assert json.loads(path.read_text()) == data
+    row = json.loads(ticket(work, "progress", "99", "--ticket", "T-1", "--json"))[0]
+    assert row["progress_by"] == "dev" and row["progress_dev"] == "fix"
     ticket(tmp_path, "progress", "-5", "--ticket", "T-1", "--root", main)
     assert json.loads(path.read_text())["tickets"][0]["progress"] == 0
     ticket(main, "progress", "10", "--ticket", "T-9", exit_code=3)
@@ -760,6 +804,36 @@ def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path):
     before = path.read_text()
     ticket(tmp_path, "progress", "50", "--root", work, exit_code=1)
     assert path.read_text() == before and not (work / FILE).exists()
+
+
+@pytest.mark.parametrize("handoff", [("--dev", "next"), ("--dev", "none"), ("--assignee", "lead"),
+                                     ("--status", "doing"), ("--status", "todo")])
+def test_progress_belongs_to_one_dev_and_round(tmp_path, handoff):
+    ticket(tmp_path, "add", "Job", "--assignee", "dev", "--dev", "fix", "--status", "doing")
+    ticket(tmp_path, "progress", "100", "--ticket", "T-1")
+    ticket(tmp_path, "set", "T-1", "--paused", "yes")
+    ticket(tmp_path, "set", "T-1", "--paused", "no", "--dev", "fix")
+    row = json.loads(ticket(tmp_path, "board"))["tickets"][0]
+    assert row["progress"] == 100 and row["progress_dev"] == "fix" and row["progress_by"] == "lead"
+    ticket(tmp_path, "set", "T-1", "--status", "review")
+    ticket(tmp_path, "set", "T-1", *handoff)
+    stored = json.loads((tmp_path / FILE).read_text())["tickets"][0]
+    assert not any(key.startswith("progress") for key in stored)
+    assert "progress" not in ticket(tmp_path, "show", "T-1")
+    new = json.loads(ticket(tmp_path, "progress", "0", "--ticket", "T-1", "--json"))[0]
+    assert new["progress_round"] == new["dev_round"] == 2
+    assert new["progress_dev"] == new["dev"]
+
+
+def test_board_hides_legacy_and_mismatched_progress_from_dev_cards(tmp_path):
+    ticket(tmp_path, "add", "Job", "--assignee", "dev", "--dev", "fix", "--status", "doing")
+    path = tmp_path / FILE
+    data = json.loads(path.read_text())
+    for fields in [{}, dict(progress_by="dev", progress_dev="old", progress_round=1),
+                   dict(progress_by="dev", progress_dev="fix", progress_round=1, dev_round=2)]:
+        data["tickets"][0].update(progress=100, **fields)
+        path.write_text(json.dumps(data))
+        assert "progress" not in json.loads(ticket(tmp_path, "board"))["tickets"][0]
 
 
 def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypatch, isolate_terminal):
@@ -807,13 +881,13 @@ def test_separate_git_dir_and_submodule_use_their_own_checkout(tmp_path):
     git("init", "-q", "--separate-git-dir", main / ".git/modules/other", other)
     ticket(lib, "add", "Lib")
     ticket(other, "add", "Other")
-    assert ticket(lib, "list") == "T-1  todo    lead  Lib  spent 0m\n"
-    assert ticket(other, "list") == "T-1  todo    lead  Other  spent 0m\n"
+    assert ticket(lib, "list") == "T-1  todo    lead  Lib  time in doing 0m\n"
+    assert ticket(other, "list") == "T-1  todo    lead  Other  time in doing 0m\n"
     assert (lib / FILE).exists() and (other / FILE).exists()
     assert not (main / ".git/modules/.claudex").exists() and not (main / FILE).exists()
     work = tmp_path / "lib-work"
     git("-C", lib, "worktree", "add", "-q", "--detach", work)
-    assert ticket(work, "list") == "T-1  todo    lead  Lib  spent 0m\n"
+    assert ticket(work, "list") == "T-1  todo    lead  Lib  time in doing 0m\n"
 
 
 # ---------------------------------------------------------------- the user's notifications and the private queue
@@ -1575,6 +1649,55 @@ def test_implement_confirms_current_report_and_queues_once(tmp_path):
     event = pending(tmp_path, queue)
     assert event["kind"] == "implement" and event["title"] == "Trace"
     assert ack(tmp_path, queue, event)["acked"] and pending(tmp_path, queue) is None
+    ticket(tmp_path, "set", "T-1", "--dev", "implementation")
+    (path.parent / "report.json").write_text('{"status": "done"}')
+    assert json.loads(ticket(tmp_path, "report", "T-1"))["report"] == str(path)
+    ticket(tmp_path, "set", "T-1", "--status", "review")
+    token = json.loads(ticket(tmp_path, "report", "T-1"))["token"]
+    ticket(tmp_path, *args, token, exit_code=4)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_review_and_lead_conversion_preserve_original_report(tmp_path, legacy):
+    path = investigation(tmp_path)
+    if not legacy:
+        ticket(tmp_path, "set", "T-1", "--status", "doing")
+        ticket(tmp_path, "set", "T-1", "--status", "review")
+        assert json.loads((tmp_path / FILE).read_text())["tickets"][0]["investigation_report"] == str(path)
+    assert json.loads(ticket(tmp_path, "report", "T-1"))["report"] == str(path)
+    ticket(tmp_path, "set", "T-1", "--dev", "none")
+    assert json.loads(ticket(tmp_path, "report", "T-1"))["report"] == str(path)
+    ticket(tmp_path, "set", "T-1", "--kind", "change", "--status", "todo", "--dev", "new")
+    (path.parent / "report.json").unlink()
+    assert json.loads(ticket(tmp_path, "report", "T-1"))["report"] == str(path)
+    assert str(path) in ticket(tmp_path, "show", "T-1")
+
+
+def test_lead_conversion_and_handoff_in_one_edit_revalidates_saved_path(tmp_path):
+    path = investigation(tmp_path)
+    ticket(tmp_path, "set", "T-1", "--kind", "change", "--status", "todo", "--dev", "new")
+    assert json.loads(ticket(tmp_path, "report", "T-1"))["report"] == str(path)
+    outside = path.rename(tmp_path / "secret.md")
+    path.symlink_to(outside)
+    ticket(tmp_path, "report", "T-1", exit_code=1)
+    data = json.loads((tmp_path / FILE).read_text())
+    data["tickets"][0]["investigation_report"] = str(outside)
+    (tmp_path / FILE).write_text(json.dumps(data))
+    ticket(tmp_path, "report", "T-1", exit_code=1)
+
+
+def test_new_investigation_round_uses_its_own_run(tmp_path):
+    path = investigation(tmp_path)
+    ticket(tmp_path, "set", "T-1", "--status", "review")
+    ticket(tmp_path, "set", "T-1", "--dev", "retry", "--status", "doing")
+    ticket(tmp_path, "report", "T-1", exit_code=1)
+    run = path.parent.parent / "retry"
+    run.mkdir()
+    retry = run / "retry.md"
+    retry.write_text("New findings")
+    (run / "report.json").write_text(json.dumps({"report": str(retry)}))
+    ticket(tmp_path, "set", "T-1", "--status", "review")
+    assert json.loads(ticket(tmp_path, "report", "T-1"))["report"] == str(retry)
 
 
 @pytest.mark.parametrize("change", [("--status", "doing"), ("--paused", "yes"), ("--depends-on", "T-2")])

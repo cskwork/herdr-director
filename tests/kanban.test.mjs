@@ -34,13 +34,19 @@ test("durations hide zero spent, shorten whole hours, pad remaining minutes and 
   assert.equal(overEstimate({ estimate_min: 20, spent_min: 21 }), true);
 });
 
-test("only doing and blocked show numeric progress, including zero", () => {
+const devReport = { assignee: "dev", dev: "fix", progress_by: "dev", progress_dev: "fix", progress_round: 1 };
+
+test("only doing and blocked show numeric progress from the current dev and round, including zero", () => {
   for (const status of ["doing", "blocked"]) {
-    for (const progress of [0, 40, 100]) assert.equal(ticketProgress({ status, progress }), progress);
-    for (const progress of ["40", undefined, null]) assert.equal(ticketProgress({ status, progress }), null);
+    for (const progress of [0, 40, 100]) assert.equal(ticketProgress({ ...devReport, status, progress }), progress);
+    for (const progress of ["40", undefined, null]) assert.equal(ticketProgress({ ...devReport, status, progress }), null);
   }
   for (const status of ["backlog", "todo", "review", "done", "canceled"])
-    assert.equal(ticketProgress({ status, progress: 40 }), null);
+    assert.equal(ticketProgress({ ...devReport, status, progress: 40 }), null);
+  for (const change of [{ dev: "other" }, { dev: null }, { assignee: "lead" }, { progress_by: undefined },
+    { progress_dev: undefined }, { progress_round: undefined }, { dev_round: 2 }])
+    assert.equal(ticketProgress({ ...devReport, status: "doing", progress: 100, ...change }), null);
+  assert.equal(ticketProgress({ ...devReport, status: "doing", progress: 35, dev_round: 2, progress_round: 2 }), 35);
 });
 
 test("only moving into blocked or canceled requires a fresh comment", () => {
@@ -258,7 +264,7 @@ test("Files always shows the list and replaces it with the editor even with a sa
 test("List, Board and editor prefer the live dev number and keep the ticket number after exit", async () => {
   for (const layout of ["panel", "board"]) {
     const h = host();
-    h.items = [ticket(1, "doing", { assignee: "dev", dev: "fix", dev_number: 2, progress: 40, progress_at: today })];
+    h.items = [ticket(1, "doing", { ...devReport, dev_number: 2, progress: 40, progress_at: today })];
     const terminal = h.live.get("fix");
     Object.assign(terminal, { number: "7", task: "Fix login" });
     await h.open(layout);
@@ -496,7 +502,7 @@ test("Board width Auto fits 3, 5 and 7 columns in the window at 1280 and 900 px,
 test("Board List shows timing alongside progress, comments, owners and dependency warnings", async () => {
   const h = host();
   h.items = [
-    ticket(1, "blocked", { assignee: "dev", dev: "fix", dev_number: 2, estimate_min: 20, spent_min: 65,
+    ticket(1, "blocked", { ...devReport, dev_number: 2, estimate_min: 20, spent_min: 65,
       progress: 0, comments: thread, waiting_on: ["T-5"] }),
     ticket(2, "review", { assignee: "user", waiting_on: ["T-1"] }),
     ticket(3, "todo", { priority: "now", paused_at: today }),
@@ -510,7 +516,7 @@ test("Board List shows timing alongside progress, comments, owners and dependenc
     assert.equal(h.elements.get("cxt-T-1-edit").direction, width >= 700 ? "row" : "column");
     for (const label of ["Task 1", "Dev #7", "Lead", "You", "est 20m", "0%", "💬 2", "waits T-1", "NOW", "Ⅱ"])
       assert.ok(h.labels.includes(label), label);
-    assert.ok(h.styles.some(([s, color]) => s === "spent 1h 05m" && color === "warning"));
+    assert.ok(h.styles.some(([s, color]) => s === "in doing 1h 05m" && color === "warning"));
     assert.ok(h.styles.some(([s, color]) => s === "T-5 canceled" && color === "red"));
   }
   h.live.clear();
@@ -752,8 +758,8 @@ const thread = [
 test("List keeps progress inline and timing on hover, Board shows a compact footer and reason", async () => {
   const h = host();
   h.items = [
-    ticket(1, "blocked", { estimate_min: 20, spent_min: 65, progress: 40, progress_at: today, comments: thread }),
-    ticket(2, "doing", { estimate_min: 20, spent_min: 14, progress: 0 }),
+    ticket(1, "blocked", { ...devReport, estimate_min: 20, spent_min: 65, progress: 40, progress_at: today, comments: thread }),
+    ticket(2, "doing", { ...devReport, progress_by: "lead", estimate_min: 20, spent_min: 14, progress: 0 }),
     ticket(3, "review", { spent_min: 0, progress: 90, comments: thread.slice(0, 1) }),
   ];
   for (const board of [false, true]) {
@@ -761,15 +767,17 @@ test("List keeps progress inline and timing on hover, Board shows a compact foot
     for (const label of ["40%", "0%"]) assert.ok(h.labels.includes(label), label);
     assert.ok(!h.labels.includes("90%") && !h.labels.includes("0m"));
     assert.ok(h.tips.includes("Reported by the dev 5 min ago"));
+    assert.ok(h.tips.includes("Reported by Lead"));
     for (const [label, expected] of [["blocked", "red"], ["review", "purple"]])
       assert.ok(h.styles.some(([s, color]) => s === label && color === expected), label);
     if (board) {
+      assert.ok(h.tips.includes("Time in doing (excluding pauses)"));
       for (const label of ["est 20m", "·", "💬 2", "💬 1", "Missing key"])
         assert.ok(h.labels.includes(label), label);
       for (const [label, expected] of [["14m", "dim"], ["1h 05m", "warning"], ["Missing key", "dim"]])
         assert.ok(h.styles.some(([s, color]) => s === label && color === expected), label);
     } else {
-      assert.ok(h.tips.some(t => t.includes("est 20m · spent 1h 05m · 2 comments")));
+      assert.ok(h.tips.some(t => t.includes("est 20m · Time in doing 1h 05m (excluding pauses) · 2 comments")));
       assert.ok(!h.labels.includes("Missing key"));
     }
     assert.equal(h.widths.includes("40%"), board);

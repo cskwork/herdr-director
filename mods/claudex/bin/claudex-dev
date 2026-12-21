@@ -1844,6 +1844,9 @@ def handoff_tickets(dev: DevTerminal, items: list[dict], number: int | None = No
                 changes.extend(["--dev-number", str(number)])
         elif item.get("status") == "review" and not item.get("waiting_on"):
             changes.extend(["--status", "doing", "--if-ready"])
+        new_round = dev.fresh if number is not None else item.get("status") == "doing"
+        if new_round and item.get("progress") is not None:
+            changes.append("--new-round")
         if item.get("activity"):
             changes.extend(["--activity", "none"])
         if changes:

@@ -705,17 +705,24 @@ current folder). Outside Git, that folder is the root.
   depend on this one, in file order. Text `list` and `show` mark waiting tickets with `waits on T-12, T-13`
   and flag cancellations with `⚠ T-12 canceled`. `show` also prints `blocks T-20` when applicable.
 - `progress PCT [--ticket ID] [--json]` clamps an integer to 0–100. With no ID, update every `doing` ticket
-  whose `dev` matches the current worktree's `claudex/<slug>` branch (exit 1 without a match). Update only
-  `progress` and `progress_at`, keeping board order and notifications intact. JSON returns the updated tickets
-  as an array.
-- Every ticket in JSON includes computed `spent_min`, never stored. Sum the time in `doing` over status
-  history, starting at creation if created in `doing`, ending an open interval at read time. Round down
+  whose `dev` matches the current worktree's `claudex/<slug>` branch (exit 1 without a match). Record
+  `progress`, `progress_at`, `progress_by` (`dev` on that branch, `lead` for an explicit ID elsewhere),
+  `progress_dev` (current slug or null) and `progress_round` (current `dev_round`, default 1).
+  Refuse an explicit ID bound to another slug on a dev branch. Keep board order and notifications intact.
+  JSON returns the updated tickets as an array. The UI only shows reports for the assigned dev's
+  current slug and round in doing or blocked. Hide older reports without attribution.
+  Clear the report and advance its round on a change of dev, assignee or kind, on return to todo
+  or doing, on fresh launch or on successful delivery of a new turn in doing. Pausing preserves progress.
+- Every ticket in JSON includes computed `spent_min`, never stored. Sum elapsed time in `doing` over
+  status history, excluding pauses from `paused` to `resumed` or read time for an open pause (`paused_at`).
+  Count idle time and waits while unpaused in doing. Start at creation if created in doing. Round down
   to whole minutes after summing. Text `list` and `show` include time and progress when available
-  (`est 20m · spent 14m · progress 40%`). `show` also prints all comments.
+  (`est 20m · time in doing 14m · progress 40%`). `show` also prints all comments.
 - `stats [--json]` lists every `done` ticket. Each JSON row has `id`, `title`, `estimate_min`, `spent_min`,
   `ratio` and four computed flow fields. Only tickets with an estimate and at least one minute in `doing`
   contribute to `summary.count`, `median_ratio` and `multiplier`. Other rows have a null ratio. The multiplier
-  is the median spent/estimate ratio, or 1 without samples (`median ratio n/a · suggested multiplier 1.00`).
+  is the median ratio of unpaused time in doing to estimate, or 1 without samples
+  (`median ratio n/a · suggested multiplier 1.00`). Recompute historical ratios with pauses excluded.
   - `lead_min` runs from creation to the last move to `done` (zero if created and left done). `queue_min`
     sums time in `todo` before the first `doing` (zero if started in `doing`, null if never started).
     `review_min` sums all time in `review`. `rework` counts returns from `review` to `doing` or `todo`.
@@ -826,6 +833,10 @@ a decision. Its revision starts at 1 and increases on every change.
   nonempty UTF-8 Markdown file directly in that directory (`.md`, at most 1,000,000 bytes for the editor).
   Reject links and non-regular files. Missing or invalid deliverables fail the expectation (exit 1).
   No commits or diff are required. Even a successful `run` keeps the investigation dev alive.
+- On review or conversion, save the validated absolute Markdown path in `investigation_report`.
+  Preserve it across dev changes. A missing or invalid report must still allow review for diagnosis.
+  A new investigation round in doing uses its own run. Legacy investigations use the slug until
+  the path can be saved. Converted changes read the saved Markdown even after report.json is replaced.
 - `claudex-ticket report ID` validates the files on demand and returns `{root, report, token}`.
   The token binds confirmation to that ticket and report snapshot. Open report uses the Claudex editor.
   Review actions remain visible even with a live dev or no remaining worktree.
