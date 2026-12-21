@@ -66,10 +66,10 @@ faster. Hover over an agent badge in the Dev team header to check [usage](#usage
 
 ### 1. Install
 
-Clone the repository into `herdr-director`. The current Git URL still uses the former name.
+Clone the repository. Existing clones of `herdr-claudex` keep working: GitHub redirects the old URL.
 
 ```bash
-git clone https://github.com/leo-kling/herdr-claudex.git herdr-director
+git clone https://github.com/leo-kling/herdr-director.git
 cd herdr-director
 ./install.sh
 ```
