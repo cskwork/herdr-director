@@ -8,7 +8,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ui-sandbox"
 
 
 def sandbox_env(folder):
-    env = dict(os.environ, CLAUDEX_UI_SANDBOX=str(folder), HC_SESSION="inherited",
+    env = dict(os.environ, DIRECTOR_UI_SANDBOX=str(folder), HC_SESSION="inherited",
                HC_TERMINAL_SOCKET="/inherited/socket", XDG_RUNTIME_DIR="/inherited/run")
     exports = subprocess.check_output([SCRIPT, "env"], env=env, text=True)
     values = subprocess.check_output(["bash", "-c", exports + """
@@ -37,7 +37,7 @@ def test_long_sandbox_socket_paths(tmp_path):
 def test_stop_only_removes_matching_link(tmp_path):
     folder = tmp_path / "sandbox"
     link = sandbox_env(folder)[2].parent
-    env = dict(os.environ, CLAUDEX_UI_SANDBOX=str(folder))
+    env = dict(os.environ, DIRECTOR_UI_SANDBOX=str(folder))
     folder.mkdir()
     link.symlink_to(tmp_path)
     try:
@@ -53,11 +53,8 @@ def test_stop_only_removes_matching_link(tmp_path):
 
 
 def test_director_sandbox_env(tmp_path):
-    new, old = tmp_path / "new", tmp_path / "old"
+    new = tmp_path / "new"
     env = dict(os.environ, DIRECTOR_UI_SANDBOX=str(new), DIRECTOR_CODEX="wrong", DIRECTOR_BIN="/wrong")
     out = subprocess.check_output([SCRIPT, "env"], env=env, text=True)
     assert f"export HOME={new.resolve()}/userhome" in out and "unset DIRECTOR_CODEX" in out
     assert f"export DIRECTOR_BIN={new.resolve()}/bin" in out
-    result = subprocess.run([SCRIPT, "env"], capture_output=True, check=True, text=True,
-                            env=dict(env, CLAUDEX_UI_SANDBOX=str(old)))
-    assert result.stderr.count("Warning:") == 1 and f"export HOME={old.resolve()}/userhome" in result.stdout

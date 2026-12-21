@@ -128,13 +128,7 @@ class Publication:
         self.put(path, raw=(json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode(), mode=mode)
 
     def documents(self):
-        doc = home.read_document(runtime.rpc_for(self.session))
-        view = runtime.read(self.app / "view.json", {})
-        spaces = {space["id"] for space in doc["value"]["spaces"]}
-        if view.get("active") and view["active"] not in spaces:
-            raise ValueError("Selected core does not match the saved active space")
-        if any(space.get("machine") for space in doc["value"]["spaces"]):
-            raise ValueError("Remote core documents require a separate migration")
+        doc = runtime.preflight(self.app, self.session)
         ids = set()
         for name, content in herdr._blocks(doc["value"]).items():
             if content.get("mod") == "claudex":
@@ -426,9 +420,6 @@ def cutover(app, api, session, *, rollback=False, checkpoint=None):
         return
     check()
     if not saved:
-        obsolete = sorted(k for k in os.environ if k.startswith("CLAUDEX_"))
-        if obsolete:
-            raise ValueError("Resolve old environment overrides: " + ", ".join(obsolete))
         if rollback:
             raise ValueError("No cutover to roll back")
         actions = Publication(app, generation, record, api, session).build()

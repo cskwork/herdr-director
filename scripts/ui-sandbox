@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A throwaway Herdr window with Claudex installed from this checkout, a fake project full of tickets and
-# fake devs, to look at and screenshot every Claudex screen without touching your own window.
+# A throwaway Herdr window with Director installed from this checkout, a fake project full of tickets and
+# fake devs, to look at and screenshot every Director screen without touching your own window.
 usage() {
   cat <<'EOF'
 Usage: scripts/ui-sandbox start [--no-devs] [--wide|--demo] [--up-to-date]
@@ -11,7 +11,7 @@ Usage: scripts/ui-sandbox start [--no-devs] [--wide|--demo] [--up-to-date]
                                 [--hide-waiting]
        scripts/ui-sandbox open gallery | open settings [--agent KEY] [--changelog]
        scripts/ui-sandbox open form T-n|new | open tickets|board [--board|--list] [--done] [--set JSON]
-                              (board: [--form T-n]; any open: [--width PX] [--height FRACTION])
+                              (board: [--form T-n | --decision T-n]; any open: [--width PX] [--height FRACTION])
        scripts/ui-sandbox restart                  quit and reopen the sandbox window (terminals keep running)
        scripts/ui-sandbox do <command> [args]      herdr-app do, in the sandbox window
        scripts/ui-sandbox shot FILE.png            herdr-app shot, of the sandbox window
@@ -20,23 +20,23 @@ Usage: scripts/ui-sandbox start [--no-devs] [--wide|--demo] [--up-to-date]
        scripts/ui-sandbox env                      the environment the commands above use, as exports
        scripts/ui-sandbox stop                     close the window, end its core and delete the sandbox
 
-start   installs Claudex with ./install.sh --link --no-bin into a private HERDR_APP_HOME, makes a Git project
+start   installs Director with ./install.sh --link --no-bin into a private HERDR_APP_HOME, makes a Git project
         "acme-shop" with worktrees and ~26 tickets (through director-ticket), opens Herdr on its own
-        herdr-core (HC_SESSION) and opens the Claudex tab on the project. The lead (a short demo conversation)
+        herdr-core (HC_SESSION) and opens the Director tab on the project. The lead (a short demo conversation)
         and four devs on Claude Code, Codex and Antigravity are stand-ins (scripts/ui-sandbox-lib/fake-agent):
         no model is called. --no-devs leaves the Devs list empty (start them later with `devs start`).
-        --wide / --demo start at that size. A newer Claudex release is published to the sandbox's update
+        --wide / --demo start at that size. A newer Director release is published to the sandbox's update
         source, so the bar shows "Update to v…"; --up-to-date publishes none (the bar shows Check for updates).
-view    what the Files column shows: Files, or Tickets as List or Board with these filters. Claudex reads its
+view    what the Files column shows: Files, or Tickets as List or Board with these filters. Director reads its
         stored view at start only, so the sandbox window is quit and reopened. After that reopen the bar may
         show "Unverified panes" for a while: for Tickets shots, `open tickets` avoids the restart.
-open    a view only a click reaches, through mods/cx-uitest (sandbox only): Claudex's own code in a dialog.
+open    a view only a click reaches, through mods/director-uitest (sandbox only): Director's own code in a dialog.
         Settings (an agent's detail, the Changelog tab), the side panel's Tickets view with a ticket form open,
-        or the Claudex Board (Board or List, in a dialog: no tab is opened).
+        or the Director Board (Board or List, in a dialog: no tab is opened).
 size    narrow: a 1280x800 window at zoom 1. wide: the window maximized at zoom 0.56, laid out like a
         2560x1440 screen. demo: a 1240x775 (16:10) window at zoom 0.8, for the README pictures; reaching or
         leaving it reopens the window (terminals keep running). demo hides Herdr's sidebar.
-Sandbox folder: $DIRECTOR_UI_SANDBOX or $CLAUDEX_UI_SANDBOX (default /tmp/claudex-ui-sandbox). Herdr shows it in paths, so keep it
+Sandbox folder: $DIRECTOR_UI_SANDBOX (default /tmp/director-ui-sandbox). Herdr shows it in paths, so keep it
 neutral (e.g. DIRECTOR_UI_SANDBOX=/tmp/acme for screenshots). Every command runs with HOME set to the sandbox's
 userhome/ and its stand-in claude, codex and agy first on PATH: your ~/.config/herdr-app, ~/.local/bin and
 herdr-core are never written, and your ~/.claude, ~/.codex, ~/.gemini and keyring are never read.
@@ -45,14 +45,10 @@ EOF
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 lib="$here/scripts/ui-sandbox-lib"
-if [[ ${DIRECTOR_UI_SANDBOX+x} && ${CLAUDEX_UI_SANDBOX+x} && $DIRECTOR_UI_SANDBOX != "$CLAUDEX_UI_SANDBOX" ]]; then
-  echo "Warning: DIRECTOR_UI_SANDBOX and CLAUDEX_UI_SANDBOX differ. Using CLAUDEX_UI_SANDBOX." >&2
-fi
-sb="${CLAUDEX_UI_SANDBOX-${DIRECTOR_UI_SANDBOX-}}"
-sb="${sb:-/tmp/claudex-ui-sandbox}"
+sb="${DIRECTOR_UI_SANDBOX:-/tmp/director-ui-sandbox}"
 mkdir -p "$(dirname "$sb")"
 sb="$(cd "$(dirname "$sb")" && pwd -P)/$(basename "$sb")"
-session=cxui-sandbox
+session=drui-sandbox
 project="$sb/acme-shop" userhome="$sb/userhome"
 die() { echo "scripts/ui-sandbox: $*" >&2; exit 1; }
 
@@ -62,7 +58,7 @@ die() { echo "scripts/ui-sandbox: $*" >&2; exit 1; }
 short="$(python3 - "$sb" "${1:-}" <<'PY'
 import hashlib, os, sys
 sb, command = sys.argv[1:]
-path = "/tmp/cx-" + hashlib.sha256(os.fsencode(sb)).hexdigest()[:16]
+path = "/tmp/dr-" + hashlib.sha256(os.fsencode(sb)).hexdigest()[:16]
 if os.path.lexists(path):
     if not (os.path.islink(path) and os.lstat(path).st_uid == os.getuid() and os.readlink(path) == sb
             and os.path.isdir(sb) and not os.path.islink(sb) and os.stat(sb).st_uid == os.getuid()):
@@ -87,14 +83,14 @@ check_socket "$home/herdr-app.sock"
 
 # Every herdr-app and hc call goes through sx: the sandbox's window and core, never the person's.
 # A terminal's own HC_* variables would point hc at the core it runs in, so they are dropped.
-# HOME is the sandbox's own: Claudex's default accounts (~/.claude, ~/.codex) and Antigravity's folder
+# HOME is the sandbox's own: Director's default accounts (~/.claude, ~/.codex) and Antigravity's folder
 # (~/.gemini/antigravity-cli) are the fake ones made below, and fakebin comes first on PATH, so the stand-in
 # claude, codex and agy run instead of the real ones. Nothing is read from the person's accounts or keyring.
 sxenv=(-u HC_TERMINAL_SOCKET -u HC_TERMINAL_ID -u HC_SCOPE -u HC_SOCKET -u CLAUDE_CONFIG_DIR -u CODEX_HOME
-  -u DIRECTOR_CLAUDE -u DIRECTOR_CODEX -u DIRECTOR_AGY -u DIRECTOR_USER_STATUSLINE -u CLAUDEX_USER_STATUSLINE
-  -u CLAUDEX_CLAUDE -u CLAUDEX_CODEX -u CLAUDEX_AGY -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME
+  -u DIRECTOR_CLAUDE -u DIRECTOR_CODEX -u DIRECTOR_AGY -u DIRECTOR_USER_STATUSLINE
+  -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME
   HOME="$userhome" PATH="$sb/fakebin:$PATH"
-  HERDR_APP_HOME="$home" HC_SESSION="$session" CLAUDEX_BIN="$sb/bin" DIRECTOR_BIN="$sb/bin" CLAUDE_SKILLS="$sb/skills"
+  HERDR_APP_HOME="$home" HC_SESSION="$session" DIRECTOR_BIN="$sb/bin" CLAUDE_SKILLS="$sb/skills"
   XDG_RUNTIME_DIR="$runtime" XDG_CACHE_HOME="$sb/cache" HERDR_APP_NO_UPDATE=1 HERDR_APP_NO_SOUND=1)
 # On Linux, resolve a relative Wayland display before replacing XDG_RUNTIME_DIR.
 display=${WAYLAND_DISPLAY:-wayland-0}
@@ -115,9 +111,9 @@ make_project() {
   mkdir -p "$project/src/auth" "$project/src/search" "$project/docs"
   cd "$project"
   "${g[@]}" init -q .
-  printf '.claudex/\nnode_modules/\n' > .gitignore
+  printf '.director/\nnode_modules/\n' > .gitignore
   printf '{\n  "name": "acme-shop",\n  "private": true,\n  "scripts": {"test": "vitest"}\n}\n' > package.json
-  printf '# Acme shop\n\nA small web shop used to try Claudex.\n' > README.md
+  printf '# Acme shop\n\nA small web shop used to try Director.\n' > README.md
   printf 'export function start() {\n  return "acme";\n}\n' > src/app.ts
   printf 'export function readSession(cookie: string) {\n  return cookie.split("=")[1];\n}\n' > src/auth/session.ts
   printf 'export const products = [];\n' > src/search/products.ts
@@ -125,19 +121,19 @@ make_project() {
   "${g[@]}" add -A && "${g[@]}" commit -qm "Initial shop"
   local slug
   for slug in auth-refactor search-index docs-sweep billing-export; do
-    "${g[@]}" worktree add -q -b "claudex/$slug" ".claudex/worktrees/$slug"
+    "${g[@]}" worktree add -q -b "director/$slug" ".director/worktrees/$slug"
   done
-  cd "$project/.claudex/worktrees/auth-refactor"
+  cd "$project/.director/worktrees/auth-refactor"
   printf 'export class AuthService {\n  rotate(token: string) {\n    return token + "!";\n  }\n}\n' > src/auth/service.ts
   printf 'import { AuthService } from "./service";\nexport const auth = new AuthService();\n' >> src/auth/session.ts
   "${g[@]}" add -A && "${g[@]}" commit -qm "Add AuthService"
   printf '// TODO: revocation list\n' >> src/auth/service.ts
-  cd "$project/.claudex/worktrees/search-index"
+  cd "$project/.director/worktrees/search-index"
   printf 'export function buildIndex(items: string[]) {\n  return new Map(items.map((i) => [i, i]));\n}\n' > src/search/indexer.ts
   "${g[@]}" add -A && "${g[@]}" commit -qm "Index products"
-  cd "$project/.claudex/worktrees/docs-sweep"
+  cd "$project/.director/worktrees/docs-sweep"
   printf '# API\n\nGET /v2/products?page=1 returns a page of products.\n' > docs/api.md
-  cd "$project/.claudex/worktrees/billing-export"
+  cd "$project/.director/worktrees/billing-export"
   mkdir -p src/billing
   printf 'export function toCsv(rows: string[][]) {\n  return rows.map((r) => r.join(",")).join("\\n");\n}\n' > src/billing/export.ts
   "${g[@]}" add -A && "${g[@]}" commit -qm "Export invoices as CSV"
@@ -153,9 +149,11 @@ make_update_source() { # $1: yes to publish a newer release
   local version next
   version="$(cat "$here/VERSION")"
   next="${version%.*}.$(( ${version##*.} + 1 ))"
-  "${g[@]}" init -q --bare "$sb/origin.git"
-  git -C "$here" push -q "$sb/origin.git" "HEAD:refs/heads/main" "refs/tags/v$version:refs/tags/v$version" 2>/dev/null \
-    || git -C "$here" push -q "$sb/origin.git" "HEAD:refs/heads/main"
+  "${g[@]}" init -q -b main --bare "$sb/origin.git"
+  git -C "$sb/origin.git" fetch -q --no-tags "$here" HEAD:refs/heads/main
+  if git -C "$here" show-ref --verify --quiet "refs/tags/v$version"; then
+    git -C "$sb/origin.git" fetch -q --no-tags "$here" "refs/tags/v$version:refs/tags/v$version"
+  fi
   if [[ $newer == yes ]]; then
   "${g[@]}" clone -q "$sb/origin.git" "$sb/release-work"
   cd "$sb/release-work"
@@ -169,12 +167,13 @@ entry = (f"## [{v}] - {datetime.date.today()}\n\n- Show waiting tickets in the B
          "- Fix the Files column losing its scroll position after a refresh (def5678)\n\n")
 open("CHANGELOG.md", "w").write(head + "\n" + entry + "## " + rest if sep else text + "\n" + entry)
 PY
-  "${g[@]}" commit -qam "release: v$next" && "${g[@]}" tag "v$next" && "${g[@]}" push -q origin HEAD:main "v$next"
+  "${g[@]}" commit -qam "release: v$next" && "${g[@]}" tag "v$next"
+  git -C "$sb/origin.git" fetch -q "$sb/release-work" HEAD:refs/heads/main "refs/tags/v$next:refs/tags/v$next"
   cd "$sb"
   rm -rf "$sb/release-work"
   fi
-  "${g[@]}" clone -q "$sb/origin.git" "$sb/claudex-clone"
-  python3 - "$home/data/claudex/install.json" "$sb/claudex-clone" <<'PY'
+  "${g[@]}" clone -q "$sb/origin.git" "$sb/director-clone"
+  python3 - "$home/data/director/install.json" "$sb/director-clone" <<'PY'
 import json, sys
 path, source = sys.argv[1:3]
 data = json.load(open(path))
@@ -191,7 +190,7 @@ make_fakes() {
     case "$engine" in claude) var=CLAUDE_CONFIG_DIR ;; codex) var=CODEX_HOME ;; *) var= ;; esac
     { printf '#!%s\n' "$node"
       printf '// Stand-in for %s in the UI sandbox: runs scripts/ui-sandbox-lib/fake-agent.\n' "$engine"
-      printf 'const env = { ...process.env, CX_SANDBOX: %s };\n' "$(json_str "$sb")"
+      printf 'const env = { ...process.env, DIRECTOR_SANDBOX_ROOT: %s };\n' "$(json_str "$sb")"
       [[ -n $var ]] && printf 'env.%s ??= %s;\nprocess.env.%s = env.%s;\n' "$var" "$(json_str "$userhome/.$engine")" "$var" "$var"
       printf 'const r = require("child_process").spawnSync("/bin/bash", [%s, "--engine", "%s", ...process.argv.slice(2)],\n' \
         "$(json_str "$lib/fake-agent")" "$engine"
@@ -206,7 +205,7 @@ b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("
 token = f'{b({"alg": "none"})}.{b({"email": "devs@acme.test"})}.sandbox'
 open(sys.argv[1], "w").write(json.dumps({"tokens": {"id_token": token}}) + "\n")
 PY
-  # Antigravity keeps its sign-in in the OS keyring. Claudex reads the signed-in account and the default model
+  # Antigravity keeps its sign-in in the OS keyring. Director reads the signed-in account and the default model
   # from the CLI's folder (settings.json, log/cli-*.log), here under the sandbox HOME.
   local agy="$userhome/.gemini/antigravity-cli" stamp
   stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -215,8 +214,8 @@ PY
   { printf '%s INFO applyAuthResult: email=devs@acme.test, authMethod=consumer\n' "$stamp"
     printf '%s INFO Propagating selected model override to backend: label="Gemini Helium (High)"\n' "$stamp"
   } > "$agy/log/cli-sandbox.log"
-  mkdir -p "$home/data/claudex"
-  python3 - "$home/data/claudex/config.json" "$sb" <<'PY'
+  mkdir -p "$home/data/director"
+  python3 - "$home/data/director/config.json" "$sb" <<'PY'
 import json, sys
 path, sb = sys.argv[1:3]
 config = {"claude": f"{sb}/fakebin/claude", "codex": f"{sb}/fakebin/codex", "agy": f"{sb}/fakebin/agy",
@@ -225,7 +224,7 @@ open(path, "w").write(json.dumps(config, indent=2) + "\n")
 PY
   # The project's saved roles use the default accounts: the sandbox HOME's ~/.claude (lead@acme.test),
   # ~/.codex (devs@acme.test) and Antigravity's one account (devs@acme.test, from its log).
-  python3 - "$home/data/claudex/state.json" "$sb" "$project" <<'PY'
+  python3 - "$home/data/director/state.json" "$sb" "$project" <<'PY'
 import json, sys
 path, sb, project = sys.argv[1:4]
 lead = {"engine": "claude", "model": "", "effort": "", "mode": "yolo", "account": ""}
@@ -258,7 +257,7 @@ set_size() { # narrow | wide | demo
   if [[ $want == demo || $was == demo ]]; then
     # window.maximize only toggles: another frame means reopening the window with a new window.json.
     quit_app; window_json "$want"; launch_app
-    sidebar "$([[ $want == demo ]] && echo hide || echo show)" # demo: room for the three Claudex columns
+    sidebar "$([[ $want == demo ]] && echo hide || echo show)" # demo: room for the three Director columns
   elif [[ $want == wide && $was != wide ]] || [[ $want == narrow && $was == wide ]]; then
     sx herdr-app do window.maximize >/dev/null
   fi
@@ -278,10 +277,10 @@ PY
 dev() { # number slug engine state task [say [engine flags...]]
   local number=$1 slug=$2 engine=$3 state=$4 task=$5 say=${6:-}
   shift $(( $# < 6 ? $# : 6 ))
-  sx hc run --bg --json --no-parent --name "cx-$slug" --cwd "$project/.claudex/worktrees/$slug" \
-    --label claudex.role=dev --label "claudex.engine=$engine" --label "claudex.task=$task" \
-    --label "claudex.slug=$slug" --label "claudex.number=$number" --label "claudex.instance=sandbox-$slug-$$" \
-    --label "claudex.project=$project" \
+  sx hc run --bg --json --no-parent --name "dr-$slug" --cwd "$project/.director/worktrees/$slug" \
+    --label director.role=dev --label "director.engine=$engine" --label "director.task=$task" \
+    --label "director.slug=$slug" --label "director.number=$number" --label "director.instance=sandbox-$slug-$$" \
+    --label "director.project=$project" \
     -- env "CLAUDE_CONFIG_DIR=$userhome/.claude" "CODEX_HOME=$userhome/.codex" \
     "$sb/fakebin/$engine" --state "$state" ${say:+--say "$say"} "$@" >/dev/null
 }
@@ -299,7 +298,7 @@ devs_start() {
 
 devs_stop() {
   local t
-  for t in $(sx hc ls --json 2>/dev/null | json '" ".join(t["address"] for t in d.get("terminals", []) if t.get("name", "").startswith("cx-"))' 2>/dev/null); do
+  for t in $(sx hc ls --json 2>/dev/null | json '" ".join(t["address"] for t in d.get("terminals", []) if t.get("name", "").startswith("dr-"))' 2>/dev/null); do
     sx hc kill "$t" >/dev/null 2>&1 || true
   done
   # A restarted Codex stand-in writes a new rollout; two for one folder leave director-status unsure of both.
@@ -343,12 +342,12 @@ quit_app() {
   for _ in $(seq 1 10); do alive "$sb/app.pid" || break; sleep 0.5; done
 }
 
-install_harness() { # mods/cx-uitest: copies of this checkout's Claudex modules + scripts/ui-sandbox-lib/uitest/main.js
+install_harness() { # mods/director-uitest: copies of this checkout's Director modules + scripts/ui-sandbox-lib/uitest/main.js
   # Herdr refuses imports that resolve outside a mod's folder, so the modules are copied, not linked.
-  local h="$home/mods/cx-uitest" f
-  mkdir -p "$h" "$home/data/cx-uitest"
+  local h="$home/mods/director-uitest" f
+  mkdir -p "$h" "$home/data/director-uitest"
   for f in "$here"/mods/director/*.js; do
-    if [[ $(basename "$f") == main.js ]]; then cp "$f" "$h/claudex-main.js"; else cp "$f" "$h/$(basename "$f")"; fi
+    if [[ $(basename "$f") == main.js ]]; then cp "$f" "$h/director-main.js"; else cp "$f" "$h/$(basename "$f")"; fi
   done
   cp "$lib/uitest/main.js" "$h/main.js"
   printf '{"place": "none", "overlay": {"width": 40, "height": 40}}\n' > "$h/mod.json"
@@ -357,7 +356,7 @@ install_harness() { # mods/cx-uitest: copies of this checkout's Claudex modules 
 open_harness() { # settings [--agent KEY] [--changelog] | form T-n|new | tickets|board [--board|--list] [--done] [--set JSON]
   # [--width PX] [--height FRACTION]; --set passes a tickets view patch, e.g. '{"onlyNow": true}'.
   [[ -f $sb/space.id ]] || die "not started"
-  python3 - "$home/data/cx-uitest/next.json" "$(cat "$sb/space.id")" "$project" "$@" <<'PY'
+  python3 - "$home/data/director-uitest/next.json" "$(cat "$sb/space.id")" "$project" "$@" <<'PY'
 import json, sys
 path, space, folder, what, *rest = sys.argv[1:]
 if what not in ("settings", "form", "tickets", "board", "gallery"):
@@ -375,17 +374,18 @@ while rest:
     elif flag == "--board": spec["board"] = True
     elif flag == "--list": spec["board"] = False
     elif flag == "--done": spec["showDone"] = True
+    elif flag == "--decision": spec["decision"] = rest.pop(0)
     elif flag == "--form": spec["form"] = rest.pop(0)  # board: a ticket open in the editor
     elif flag == "--set": spec.setdefault("set", {}).update(json.loads(rest.pop(0)))
     else: sys.exit(f"open: unknown option {flag}")
 open(path, "w").write(json.dumps(spec) + "\n")
 PY
   sx herdr-app do overlay.close >/dev/null 2>&1 || true
-  # A short-lived pane in the sandbox's Claudex tab opens the dialog; the dialog outlives it.
+  # A short-lived pane in the sandbox's Director tab opens the dialog; the dialog outlives it.
   local bar opener
-  bar=$(sx herdr-app ls | json 'next(t["terminals"][0]["pane"] for s in d["spaces"] for t in s["tabs"] if t["name"] in ("Director", "Claudex"))') \
+  bar=$(sx herdr-app ls | json 'next(t["terminals"][0]["pane"] for s in d["spaces"] for t in s["tabs"] if t["name"] == "Director")') \
     || die "no Director tab in the sandbox"
-  opener=$(sx herdr-app do pane.split --direction down --pane "$bar" --mod cx-uitest --props '{"opener": true}' | json 'd["pane"]') \
+  opener=$(sx herdr-app do pane.split --direction down --pane "$bar" --mod director-uitest --props '{"opener": true}' | json 'd["pane"]') \
     || die "could not open the harness"
   sleep 2
   sx herdr-app do pane.close --pane "$opener" >/dev/null || true
@@ -394,16 +394,16 @@ PY
 set_view() { # files|list|board [--done] [--columns a,b] [--owners a,b] [--only-now] [--hide-paused] [--hide-waiting]
   [[ -f $sb/space.id ]] || die "not started"
   quit_app
-  python3 - "$home/data/claudex" "$(cat "$sb/space.id")" "$project" "$@" <<'PY'
+  python3 - "$home/data/director" "$(cat "$sb/space.id")" "$project" "$@" <<'PY'
 import glob, json, os, sys
 folder, space, root, mode, *rest = sys.argv[1:]
 if mode not in ("files", "list", "board"):
     sys.exit("view: files, list or board")
 stores = glob.glob(os.path.join(folder, "store-*.json"))
 if len(stores) != 1:
-    sys.exit("view: expected one Claudex store in data/claudex")
+    sys.exit("view: expected one Director store in data/director")
 data = json.load(open(stores[0]))
-data[f"claudex.files.tab.{space}"] = "files" if mode == "files" else "tickets"
+data[f"director.files.tab.{space}"] = "files" if mode == "files" else "tickets"
 view = {"board": mode == "board", "showDone": False, "columnsVersion": 2,
         "columns": ["backlog", "todo", "doing", "blocked", "review"], "owners": ["lead", "dev", "user"],
         "onlyNow": False, "hidePaused": False, "hideWaiting": False}
@@ -416,12 +416,12 @@ while rest:
     elif flag == "--only-now": view["onlyNow"] = True
     elif flag == "--hide-paused": view["hidePaused"] = True
     elif flag == "--hide-waiting": view["hideWaiting"] = True
-    elif flag == "--worktree": files["sel"] = f"{root}/.claudex/worktrees/{rest.pop(0)}"
+    elif flag == "--worktree": files["sel"] = f"{root}/.director/worktrees/{rest.pop(0)}"
     elif flag == "--uncommitted": files["base"] = "head"
     elif flag == "--all-files": files["filter"] = "all"
     else: sys.exit(f"view: unknown option {flag}")
-data[f"claudex.tickets.view.{root}"] = json.dumps(view)
-data["claudex.files.view"] = json.dumps({root: files})
+data[f"director.tickets.view.{root}"] = json.dumps(view)
+data["director.files.view"] = json.dumps({root: files})
 open(stores[0], "w").write(json.dumps(data))
 PY
   launch_app
@@ -435,7 +435,7 @@ start() {
   done
   alive "$sb/app.pid" && die "already running (scripts/ui-sandbox stop first)"
   [[ -e $sb ]] && die "$sb already exists; choose an unused DIRECTOR_UI_SANDBOX"
-  [[ -e "$(git -C "$here" rev-parse --absolute-git-dir)/claudex-install" ]] \
+  [[ -e "$(git -C "$here" rev-parse --absolute-git-dir)/director-install" ]] \
     && die "auto-update hooks are on for this checkout; the sandbox install would rewrite their state. Run it from another worktree."
   mkdir -m 700 "$sb"
   # os.symlink fails atomically if the name is taken, even by a directory.
@@ -446,13 +446,13 @@ start() {
   set_zoom "$(zoom_of "$size")"
   window_json "$size"
   echo "$size" > "$sb/size"
-  echo "Installing Claudex (link mode) into the sandbox home…"
-  (cd "$here" && sx ./install.sh --link --no-bin) > "$sb/install.log" 2>&1 || { cat "$sb/install.log" >&2; die "install failed"; }
+  echo "Installing Director (link mode) into the sandbox home…"
+  (cd "$here" && sx env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null ./install.sh --link --no-bin) > "$sb/install.log" 2>&1 || { cat "$sb/install.log" >&2; die "install failed"; }
   [[ ! -e $sb/bin ]] || die "install wrote $sb/bin despite --no-bin"
   echo "Making the update source, the project and its tickets…"
   make_update_source "$newer" > "$sb/update-source.log" 2>&1 || { cat "$sb/update-source.log" >&2; die "update source failed"; }
   (make_project) > "$sb/project.log" 2>&1 || { cat "$sb/project.log" >&2; die "project setup failed"; }
-  sx python3 "$lib/seed-tickets" "$home/mods/director/bin/director-ticket" "$project" "$home/data/claudex/ticket-queue.json" \
+  sx python3 "$lib/seed-tickets" "$home/mods/director/bin/director-ticket" "$project" "$home/data/director/ticket-queue.json" \
     > "$sb/tickets.log" || die "ticket seeding failed (see $sb/tickets.log)"
   # Antigravity's model labels, cached as Settings would ask for them (from the stand-in agy).
   sx env XDG_CACHE_HOME="$sb/cache" python3 "$home/mods/director/bin/director-status" models --engine agy --json \
@@ -470,7 +470,7 @@ start() {
   local space
   space=$(sx herdr-app do space.new --name acme-shop --folder "$project" | json 'd["space"]') || die "space.new failed"
   echo "$space" > "$sb/space.id"
-  sx herdr-app do tab.new --space "$space" --mod claudex --name Director >/dev/null || die "tab.new failed"
+  sx herdr-app do tab.new --space "$space" --mod director --name Director >/dev/null || die "tab.new failed"
   [[ $size == demo ]] && sidebar hide
   [[ $devs == yes ]] && { sleep 8; devs_start; }
   echo "Ready. Screenshot with: scripts/ui-sandbox shot /path/to/file.png"

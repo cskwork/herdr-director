@@ -446,45 +446,56 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
 
 ### Upgrading from Claudex
 
-Existing clones of `herdr-claudex` still work through GitHub’s redirect. Keep the clone and
-its history. Use the same `HERDR_APP_HOME`, cache and account directories throughout.
+Keep the existing clone of `herdr-claudex`. GitHub redirects it to the new repository.
+Save drafts and the lead handoff, finish dev work and exit agents, feeds and waiters.
+Quit every Herdr window sharing this home or core. Leave the local core running and stop
+other cache writers. Keep your home, cache and account paths. Move any `CLAUDEX_*`
+overrides to `DIRECTOR_*`, including an empty statusline override.
 
-1. Save drafts and the lead handoff. Finish dev work, exit agents, feeds and waiters, then quit
-   all windows using this home or local core. Leave the core running. Stop other cache writers.
-   A hidden or idle agent can still
-   hold old paths. Nothing will automatically interrupt or acknowledge it. Replace `CLAUDEX_*`
-   overrides with their `DIRECTOR_*` equivalents, including any empty statusline override.
-2. Before pulling, fetch and review the upstream revision. Run these commands in the clean
-   installation clone, with `HC_SESSION` set to the exact local session used by the closed window.
-   Inspect the plan before continuing. Stop if any command fails.
+From **an external Bash or Zsh shell** in the clean installation clone, run this one line
+**before pulling**. It runs the guide from the configured upstream, so use a trusted remote.
 
-   ```bash
-   git fetch
-   target=$(git rev-parse '@{upstream}')
-   helper=$(mktemp -d)
-   git archive "$target" migration mods/director/bin/director-update | tar -xf - -C "$helper"
-   python3 -B "$helper/migration/upgrade.py" --plan --target "$target" --session "${HC_SESSION:?}"
-   python3 -B "$helper/migration/upgrade.py" --resume --target "$target" --session "$HC_SESSION"
-   ./install.sh --migrate --session "$HC_SESSION"
-   ```
+```bash
+git fetch && python3 -I <(git show '@{u}:migration/guide.py')
+```
 
-3. If an earlier updater already pulled, let it exit. Linked commands can be temporarily unavailable.
-   Run `./install.sh` from the updated clone for a recovery command. Use the printed helper with
-   `--plan`, then `--resume`, then run the last command above. Keep the private recovery folder
-   under `data/.director-migration/`. A missing ownership manifest requires the verified previous
-   installer before migration.
-4. Reopen Herdr. Each project moves on first use. If a project is busy, finish its old sessions and
-   reopen it. Other projects can proceed. Review retained sessions before restarting a lead.
-   Read the current playbook, run `director-dev lead-sync --ack`, then `director-dev context`.
-   Use current command names even when a historical brief shows an older spelling.
+If an updater already pulled, let it exit and run `./install.sh --upgrade` instead.
+Until preparation finishes, linked commands may be unavailable. Avoid staging project metadata
+if the pull exposed it. Specify the exact local
+`HC_SESSION` of the closed window when prompted. Check the revision, home, session and plan.
+Enter **y** to proceed. Enter alone cancels. A busy agent must finish and exit first.
+Nothing interrupts a running lead or dev or acknowledges work on their behalf.
 
-Repeat the interrupted step to resume. To undo preparation before the clone has advanced, use
+Reopen Herdr. Each project moves on first use. If a project is busy, finish its old sessions
+and reopen it. Other projects can proceed. Review retained sessions before restarting a lead.
+Have it read the current playbook, run `director-dev lead-sync --ack`, then `director-dev context`.
+Use current command names even when a historical brief shows an older spelling.
+
+<details>
+<summary>Manual upgrade and recovery</summary>
+
+With `HC_SESSION` set, review the fetched revision and inspect the plan before continuing.
+Stop on any error. A missing ownership manifest requires the verified previous installer.
+
+```bash
+git fetch
+target=$(git rev-parse '@{upstream}')
+helper=$(mktemp -d)
+git archive "$target" migration mods/director/bin/director-update | tar -xf - -C "$helper"
+python3 -B "$helper/migration/upgrade.py" --plan --target "$target" --session "${HC_SESSION:?}"
+python3 -B "$helper/migration/upgrade.py" --resume --target "$target" --session "$HC_SESSION"
+./install.sh --migrate --session "$HC_SESSION"
+```
+
+Keep `data/.director-migration/`. Repeat the interrupted step or use the recovery commands
+printed by the guide. Before the checkout advances, undo preparation with
 `python3 -B "$helper/migration/upgrade.py" --rollback --session "$HC_SESSION"`.
-After the clone advances, close Herdr and stop writers again, make every migrated project
-available and run `./install.sh --rollback` before another release update. A conflicting file
-or document stops recovery. Keep the journal and resolve the reported
-conflict before retrying. The checkout stays at its current revision and previous links stay pinned.
+After it advances, close Herdr, stop writers and make every migrated project available.
+Run `./install.sh --rollback` before another release update. Resolve reported conflicts
+before retrying. The checkout stays at its current revision and previous links stay pinned.
 Unsaved overlays and live agent memory cannot be restored.
+
+</details>
 
 ### Getting updates
 
@@ -591,7 +602,7 @@ The bar, `director-dev lead-sync` and update checks follow the checkout's `VERSI
 If Director can't read a valid version there, it uses the one recorded at install time.
 
 `--link` also installs a Git `commit-msg` hook for all worktrees unless you set `core.hooksPath`. When you
-change `mods/director/`, `install.sh` or `skill/`, stage `README.md` too or explain why it needs no update in a
+change `mods/director/`, `install.sh`, `hooks/`, `migration/` or `skill/`, stage `README.md` too or explain the omission in a
 commit trailer such as `Docs: internal refactor, no visible change`. Merges and `release: v…` commits are exempt.
 Use `git commit --no-verify` only as a last resort.
 
@@ -638,16 +649,17 @@ The window must be on screen, so keep your desktop unlocked. Run `scripts/ui-san
 To refresh the images in `docs/screenshots/`, set `export DIRECTOR_UI_SANDBOX=/tmp/acme` before
 starting the sandbox with `scripts/ui-sandbox start --demo --up-to-date`. Capture Overview, then
 `scripts/ui-sandbox open board --board` and `scripts/ui-sandbox open board --list --form T-11`.
-Add a sample question to a sandbox ticket, run `scripts/ui-sandbox open board --set '{"boardView":"decisions"}'`
-and click **Make decision**. Switch the sandbox appearance to light for
+Use `scripts/ui-sandbox open board --decision T-11` for the seeded invoice question.
+Set `"appearance": "light"` in the sandbox's `home/settings.json` before
 `scripts/ui-sandbox open settings --agent codex`. Use `scripts/ui-sandbox shot` with a PNG path for each view.
 Crop to the relevant panel and scale large captures to 1600 px wide (`sips -Z 1600`).
 Check every picture for account details, paths and names before you commit it.
 
 ## Versioning
 
-Push as usual. On each push to `main`, including a merged pull request, the
-[Release workflow](.github/workflows/release.yml) bumps the patch version in `VERSION`, adds the commit
+Run `scripts/check-release` locally to check the tracked commands, migration files, brand assets,
+previews and remaining historical names. On each push to `main`, including a merged pull request, the
+[Release workflow](.github/workflows/release.yml) checks the distribution, bumps the patch version in `VERSION`, adds the commit
 subjects to [`CHANGELOG.md`](CHANGELOG.md) and tags the release commit `vX.Y.Z`.
 When the workflow finishes, run `git pull` on `main` to get the release commit.
 

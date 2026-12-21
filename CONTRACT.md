@@ -11,7 +11,7 @@ authority. See [the runtime contract](docs/MIGRATION.md#runtime-contract) for la
 and launch identity. The installer publishes schema 3 and the project gate under
 `data/director/migration`. The gate runs before project use, including headless requests.
 The home transition requires a verified preparation, an explicitly selected local core and
-a closed window. See [the upgrade instructions](README.md#upgrading-from-claudex).
+a closed window. See [the upgrade instructions](README.md#update).
 Only the migration package interprets previous names.
 
 Use `DIRECTOR_` with `CLAUDE`, `CODEX`, `AGY`, `BIN`, `DEBUG`, `USER_STATUSLINE`,
@@ -354,6 +354,12 @@ install. Otherwise the hook lists the changed files and repeats the install. `DI
 put back the original hooks (a wrapper that is not a version of `hooks/auto-update` is left in place).
 
 ### Maintenance and first use
+
+From the installation clone, `./install.sh --upgrade` fetches the configured upstream and
+runs the guide against that revision. The same guide can run directly from Git before the
+first pull. It binds the plan to the clone, home, explicit local session and upstream commit.
+Only a positive answer starts preparation. Once a transaction exists, retry and rollback use
+the saved private helper.
 
 The preparation helper verifies the manifest revision and records an independent recovery
 generation before advancing a linked checkout. The installer refuses mixed layouts. The

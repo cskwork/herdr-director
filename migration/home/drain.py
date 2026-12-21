@@ -30,7 +30,7 @@ def gate(home: Path, *, project: Optional[Path], probe) -> None:
     _require(isinstance(evidence, dict) and evidence.get("complete") is True
              and not evidence.get("stale"), "incomplete observation")
     _require(type(evidence.get("window_closed")) is bool and (project is not None or evidence["window_closed"]),
-             "window still open or unknown")
+             "window still open or unknown. Quit Herdr and leave its local core running.")
     terms, leads, blockers = (evidence.get(key) for key in ("terminals", "leads", "blockers"))
     _require(isinstance(terms, list) and isinstance(leads, dict) and isinstance(blockers, list),
              "missing session or writer evidence")
@@ -39,7 +39,8 @@ def gate(home: Path, *, project: Optional[Path], probe) -> None:
         _require(isinstance(item, dict) and "project" in item and isinstance(item.get("reason"), str)
                  and item["reason"].strip(), "invalid writer evidence")
         owner = None if item["project"] is None else _path(item["project"])
-        _require(project is not None and owner is not None and owner != project, "outstanding writer or send")
+        _require(project is not None and owner is not None and owner != project,
+                 "outstanding writer or send. Wait for the active claim to finish.")
 
     active = {}
     for address, entry in leads.items():
@@ -74,6 +75,11 @@ def gate(home: Path, *, project: Optional[Path], probe) -> None:
                 owners.add(_path(labels[ns + ".project"]))
             if ns + ".role" in labels:
                 _require(labels[ns + ".role"] in ("lead", "feed", "dev"), reason)
+                role = labels[ns + ".role"]
+                state = (status or {}).get("state")
+                if state not in ("working", "idle", "blocked", "starting"):
+                    state = "live"
+                reason = f"{reason} ({role}, {state}). Finish the session and exit the agent first."
                 marked = True
             if ns + ".marker" in labels:
                 _require(labels[ns + ".marker"].startswith((ns + "-lead-", ns + "-feed-")), reason)

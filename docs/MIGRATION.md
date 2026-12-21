@@ -1,8 +1,9 @@
 # Director migration interfaces · T-109
 
-Commit 1 freezes the inputs and this contract. The following Python 3.9+ standard-library APIs are for the
-next two commits. Neither commit wires the installer, updater, UI or a live CLI. Keep the two packages
-independently testable. A later coordinator supplies locks, gate evidence and the action dispatcher.
+See [Update](../README.md#update) for user instructions. The guide runs from a fetched
+revision or the installer. It stages the helper outside the installation clone. The helper
+coordinates preparation, the home transaction and first use through the following Python
+3.9+ standard-library APIs.
 
 ## File ownership
 
@@ -46,7 +47,7 @@ for action in ops:
     assert handler.inspect(action) == "after"
 ```
 
-The example is for isolated tests. Production will pass the bound methods to the runner below.
+The example is for isolated tests. Production passes the bound methods to the runner below.
 
 The home package exports the transaction runner.
 
@@ -56,30 +57,12 @@ run(directory: Path, *, scope: str, root: Path, actions: list, inspect, apply,
 ```
 
 `directory` is the locked private journal directory, outside either renamed tree. For home use
-`H/data/.director-migration`, for a Git project use `<absolute-common-git-dir>/director-migration`.
+`H/data/.director-migration`, for a Git project use `<absolute-common-git-dir>/.director-migration`.
 Bind to the canonical app home H or main worktree P respectively. Reject symlinks, foreign ownership,
 wrong scope, changed root identity and unknown versions. Keep one current `journal.json` per scope.
-This example shows a move in progress. The two nulls record required absence.
-
-```json
-{
-  "version": 1,
-  "id": "41e5a81744344935863becefafc76bda",
-  "scope": "project",
-  "root": "/demo",
-  "identity": {"dev": 1, "ino": 320},
-  "phase": "applying",
-  "steps": [{
-    "state": "intent",
-    "action": {
-      "kind": "project.rename",
-      "before": {"/demo/.claudex": {"dev": 1, "ino": 418}, "/demo/.director": null},
-      "after": {"/demo/.claudex": null, "/demo/.director": {"dev": 1, "ino": 418}},
-      "args": {"src": "/demo/.claudex", "dst": "/demo/.director"}
-    }
-  }]
-}
-```
+Each rename records the exact source and destination and their before and after identities.
+A null identity requires the path to be absent. The [project tests](../tests/migration/test_project.py)
+exercise the journal on either side of the move.
 
 * Each new plan gets a random transaction ID. Step identity is its zero-based index. Action keys are exactly
   `kind`, `args`, `before`, `after`. The latter three are objects specific to the handler. Store both

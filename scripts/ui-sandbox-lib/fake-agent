@@ -3,8 +3,8 @@
 # It never calls a model: it reports an OSC 7501 state to herdr-core, prints a few plausible lines and
 # writes the files director-status reads (a Claude statusline snapshot, a Codex rollout) under the sandbox.
 #
-#   CX_SANDBOX=DIR fake-agent --engine claude|codex|agy|<basic> [--state working|idle|blocked] [--say TEXT] [ignored...]
-#   CX_SANDBOX=DIR fake-agent --engine agy models | usage [--json] | --version
+#   DIRECTOR_SANDBOX_ROOT=DIR fake-agent --engine claude|codex|agy|<basic> [--state working|idle|blocked] [--say TEXT] [ignored...]
+#   DIRECTOR_SANDBOX_ROOT=DIR fake-agent --engine agy models | usage [--json] | --version
 #
 # Without --state it acts as the lead: it shows a short demo conversation, then answers each line that arrives
 # (idle, then working for a few seconds). For agy, `models` and `usage` print fixed rows in the CLI's formats,
@@ -13,17 +13,17 @@
 # `node …/claude`), and Node's environment stays readable by `ps eww`, unlike /bin/bash's on macOS.
 set -uo pipefail
 
-engine=claude sandbox=${CX_SANDBOX:-} state= say= sub=
+engine=claude sandbox=${DIRECTOR_SANDBOX_ROOT:-} state= say= sub=
 while (($#)); do
   case "$1" in
     --engine) engine=$2; shift 2 ;;
     --state) state=$2; shift 2 ;;
     --say) say=$2; shift 2 ;;
     models|usage|--version) [[ -z $sub ]] && sub=$1; shift ;;
-    *) shift ;; # Claudex's own engine flags (--append-system-prompt, -c ..., --model ...)
+    *) shift ;; # Director's own engine flags (--append-system-prompt, -c ..., --model ...)
   esac
 done
-[[ -n $sandbox && -d $sandbox ]] || { echo "fake-agent: CX_SANDBOX must name the sandbox folder" >&2; exit 2; }
+[[ -n $sandbox && -d $sandbox ]] || { echo "fake-agent: DIRECTOR_SANDBOX_ROOT must name the sandbox folder" >&2; exit 2; }
 
 now() { date +%s; }
 iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
@@ -52,9 +52,9 @@ esac
 report() { printf '\033]7501;state=%s:app=%s\007' "$1" "$app"; }
 
 write_claude_snapshot() { # what director-statusline would save for this terminal
-  local dir="$sandbox/cache/claudex/claude" t
+  local dir="$sandbox/cache/director/claude" t
   [[ -n ${HC_TERMINAL_ID:-} ]] || return 0
-  mkdir -p "$dir" && chmod 700 "$sandbox/cache/claudex" "$dir"
+  mkdir -p "$dir" && chmod 700 "$sandbox/cache/director" "$dir"
   t=$(now)
   local ctx=34 five=41 week=38 cost=3.42 model=claude-opus-5-5 label="Opus 5.5" effort=high
   if [[ -n $state ]]; then ctx=12 five=41 week=38 cost=0.87 model=claude-sonnet-5-5 label="Sonnet 5.5" effort=medium; fi
@@ -110,15 +110,15 @@ lead_demo() { # a lead dispatching tickets to devs, in Claude Code's layout (lin
   printf '  Nothing is merged. Say %smerge billing%s to merge T-11.\n\n' "$B" "$R"
 }
 
-if [[ -z $state ]]; then # the lead: a demo conversation, then answer each line Claudex or the user types
-  stty -echo 2>/dev/null # Claudex types ticket actions here: show each once, as a message
+if [[ -z $state ]]; then # the lead: a demo conversation, then answer each line Director or the user types
+  stty -echo 2>/dev/null # Director types ticket actions here: show each once, as a message
   lead_demo
   report idle
   added_re='added (T-[0-9]+): "([^"]*)"'
   while IFS= read -r line; do
     report working
     sleep 3
-    if [[ $line =~ $added_re ]]; then # Claudex delivering a ticket the user added
+    if [[ $line =~ $added_re ]]; then # Director delivering a ticket the user added
       printf '● %s %s%s%s: queued for the next free dev.\n\n' "${BASH_REMATCH[1]}" "$B" "${BASH_REMATCH[2]}" "$R"
     else
       printf '%s> %s%s\n\n● Noted. %s(sandbox lead: no model is called)%s\n\n' "$U" "$line" "$R" "$D" "$R"
@@ -136,7 +136,7 @@ case "$state" in
   working)
     printf '● Reading the brief\n● Editing src/%s\n  ⎿  +42 −7\n● Running the tests…\n' "${say:-app.ts}" ;;
   idle)
-    printf '● Done. Report written to .claudex/runs/report.json\n\n> ' ;;
+    printf '● Done. Report written to .director/runs/report.json\n\n> ' ;;
   blocked)
     printf '● %s\n\n  Allow this command?\n  ❯ 1. Yes\n    2. No, tell the lead what to do instead\n' "${say:-Needs approval to run: npm install sharp}" ;;
 esac

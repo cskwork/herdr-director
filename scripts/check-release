@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Check the tracked Director distribution before preparing a release."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+
+def require(condition, message):
+    if not condition:
+        sys.exit(f"scripts/check-release: {message}")
+
+
+def main():
+    index = {}
+    raw = subprocess.check_output(["git", "ls-files", "-sz"])
+    for item in raw.decode().strip("\0").split("\0"):
+        meta, name = item.split("\t", 1)
+        index[name] = meta.split()[0]
+
+    baseline = json.loads(Path("tests/migration/baseline/install.json").read_bytes())
+    previous = next(label.split("/")[1] for label in baseline["labels"] if label.startswith("mods/"))
+    commands = {"mods/director/bin/director-" + name for name in baseline["commands"]}
+    require({p for p in index if p.startswith("mods/director/bin/")} == commands, "unexpected tool inventory")
+    for path in commands | {"install.sh", "scripts/ui-sandbox", "scripts/release", "scripts/check-release"}:
+        require(index.get(path) == "100755", f"missing regular executable {path}")
+    for path in ("skill/director/SKILL.md", "mods/director/lead/LEAD.md", "migration/guide.py",
+                 "migration/upgrade.py", "migration/runtime.py", "migration/switch.py"):
+        require(index.get(path) in ("100644", "100755"), f"missing regular file {path}")
+    manifest = json.loads(Path("mods/director/mod.json").read_bytes())
+    require(manifest["id"] == "director" and manifest["title"] == "Director" and
+            [entry["args"]["mod"] for entry in manifest["palette"]] == ["director"], "unexpected launcher")
+    require(Path("mods/director/brand/Director-icon.svg").read_bytes() ==
+            Path("assets/brand/Director-icon.svg").read_bytes(), "launcher artwork differs from brand artwork")
+    for name in ("preview", "docs/board", "docs/list", "docs/settings", "docs/screenshots/board",
+                 "docs/screenshots/overview", "docs/screenshots/list", "docs/screenshots/decision",
+                 "docs/screenshots/settings"):
+        path = name + ".png"
+        require(index.get(path) == "100644" and Path(path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),
+                f"missing preview {path}")
+
+    # The source release's mod ID may appear in readers, compatibility tests,
+    # historical notes and the one migration section, never in the runtime.
+    for path in index:
+        require(previous not in path.lower(), f"previous mod ID in path {path}")
+    readme = Path("README.md").read_text().splitlines()
+    heading = "### Upgrading from " + previous.title()
+    require(readme.count(heading) == 1, "expected one upgrade section")
+    first = readme.index(heading) + 1
+    end = next((i for i, line in enumerate(readme, 1) if i > first and line.startswith("#")), len(readme) + 1)
+    hits = subprocess.check_output(["git", "grep", "-niIF", "-e", previous, "--"], text=True)
+    for hit in hits.splitlines():
+        path, number, _ = hit.split(":", 2)
+        require(path == "CHANGELOG.md" or path.startswith(("migration/", "tests/migration/"))
+                or (path == "README.md" and first <= int(number) < end),
+                f"previous mod ID in {path} line {number}")
+    print("Director release tree verified.")
+
+
+if __name__ == "__main__":
+    main()

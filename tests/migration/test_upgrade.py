@@ -12,7 +12,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 HELPER = REPO / "migration/upgrade.py"
-PREPARATION = "6c9a767ccbcec92f8176eec4b5fb87210d5ace80"
+PREPARATION = "ace38212ec579e0ec1d62d5d27f07994dbffdf94"
 
 
 def failed(lab, *args, **kwargs):

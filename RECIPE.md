@@ -138,7 +138,7 @@ position on a move. The design curve is cubic-bezier(0.2, 0.8, 0.2, 1). GPUI sup
 easings on opacity, width, height, left and top. Use ease-out for transitions and ease-in-out
 for loops. Native spring is available for those same properties.
 
-Set `"reduced_motion": true` in Herdr's `data/claudex/config.json` and reload Director for
+Set `"reduced_motion": true` in Herdr's `data/director/config.json` and reload Director for
 immediate end states and static signals. This GPUI version exposes no motion preference.
 Always keep labels and contrast. Test both appearances with `scripts/ui-sandbox open gallery`
 after starting the sandbox, then toggle **Motion on** to preview reduced motion.
@@ -146,7 +146,7 @@ Run `node --test tests/director.test.mjs` to check contrast, symbols, typography
 
 ## What you see
 
-The tab has four regions; every pane is a copy of the `claudex` mod except the two terminals.
+The tab has four regions; every pane is a copy of the `director` mod except the two terminals.
 
 1. **Bar** (full width, top, Herdr's minimum height + 110px). The first row shows the Director mark,
    installed version and project. The mark's tooltip includes the version, commit, date and install mode.
@@ -230,20 +230,19 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      Hover over the identity for the account. Basic agents show their reported or configured mode.
      Select a branch in Files to highlight its card. Click a live card to watch its terminal unless it
      already has its own pane. **+ Note** opens the inbox without switching terminals.
-     Below the live cards, a review keeps its branch link while a worktree has `claudex/<slug>` checked out.
+     Below the live cards, a review keeps its branch link while a worktree has `director/<slug>` checked out.
      The saved number appears as **Last Dev 01**, for example. Click to open Files on that branch.
      Queued requests, starting devs and stopped assignments stay separate from the live count.
      An empty list invites the user to enter a first goal in the lead terminal.
    - **one dev** — The card has a **← Devs** button. The bottom pane shows the dev's live terminal under
      `Director · Dev #N · <task>` or `Director · <task>` when unnumbered. With the list shown, that pane
      shrinks to its minimum, 12px above the window's bottom edge, and holds a blank, silent shell.
-4. **Side panel** (optional, far right, full height under the bar, minimum + 320px, pane `Inspector`,
-   formerly `Director files` or `Claudex files`). Herdr supplies the pane title. The Inspector fills the
+4. **Side panel** (optional, far right, full height under the bar, minimum + 320px, pane `Inspector`). Herdr supplies the pane title. The Inspector fills the
    pane and shares the 52px header height with Tech lead and Dev team. The header shows the selected
    checkout or dev, branch and actions. **Files** and **Tickets** follow, with an open ticket count.
    **Plan usage** stays at the bottom while the list above it scrolls.
    - **Files** shows one chip per worktree (main branch first, then each linked branch without its
-     `claudex/` prefix). Each dev has an engine mark and a 6px state dot, mint while working. Hover over
+     `director/` prefix). Each dev has an engine mark and a 6px state dot, mint while working. Hover over
      the chip for the checkout path, branch and each dev's number, slug, task and open tickets. Hover over
      a dot for one dev's details. Below the chips are `Since <branch>` / `Uncommitted` for a dev worktree,
      `Changed` / `All` and **+** (New file), a total line
@@ -445,12 +444,9 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 
 ## Built from
 
-### Upgrading from Claudex
-
-Use the `director-*` scripts and the `director` skill. The mod calls the scripts from
-`mods/director/bin`. Use `DIRECTOR_*` for environment options.
-The lead accepts both `Claudex:` and `Director:`. Restored tabs accept the legacy `Claudex` names
-for the feed, Files, header and Board. Migrate only the default titles and preserve custom tab names.
+For the guided upgrade and manual recovery steps, see [Update](README.md#update).
+Director checks project availability before building the layout, opening Files or delivering events.
+Only `Director: ` messages are sent. Preserved historical instructions can contain outdated commands.
 
 ### Mod and tools
 
@@ -469,7 +465,7 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
   `{…, part: "files"}` the side panel (`files.js`, `tickets.js`, Git parsers in `gitstat.js`);
   `{…, part: "board"}` the Board tab (`tickets.js`);
   `{…, part: "editor", file, root}` the editor window (`editor.js`). `terms.js` holds each engine's words and the plan usage wording.
-- **`mod.json`**: `place: "none"`, one palette entry → `tab.new {mod: "claudex", name: "Director"}`.
+- **`mod.json`**: `place: "none"`, one palette entry → `tab.new {mod: "director", name: "Director"}`.
 - **herdr functions**: `exec`, `hc`, `run`, `panes`, `spaces`, `terminals`, `focused`, `props`, `theme`,
   `readTextFile`, `writeTextFile` (expected-text guarded), `watchFolder`, `shared` / `setShared`,
   `openOverlay` / `closeOverlay`, `nextCommand`, `localStorage`.
@@ -479,29 +475,29 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
   Account lists, `director-statusline` as Claude Code's status line, `director-ticket` for the Tickets view),
   `git` (read-only), `sh`, `grep`, `test`, `mkdir`, `mktemp`, `bash`, `hc send` / `hc keys` / `hc interrupt` /
   `hc get`, and `claude` or `codex` in the lead pane. The lead itself runs `director-dev` (starts devs as
-  herdr-core terminals without a pane, labelled `claudex.role=dev`, `claudex.task`, `claudex.engine`,
-  `claudex.lead`, `claudex.project`), `director-ticket` and `director-restart-lead`.
-- **Files it reads and writes**: `<appHome>/data/claudex/` (`config.json`, `state.json`, `install.json`,
-  `leads.json`, `restart.json`, `ticket-queue.json`), the project's `.claudex/` (`tickets.json`, `learned.md`, `runs/`,
+  herdr-core terminals without a pane, labelled `director.role=dev`, `director.task`, `director.engine`,
+  `director.lead`, `director.project`), `director-ticket` and `director-restart-lead`.
+- **Files it reads and writes**: `<appHome>/data/director/` (`config.json`, `state.json`, `install.json`,
+  `leads.json`, `restart.json`, `ticket-queue.json`), the project's `.director/` (`tickets.json`, `learned.md`, `runs/`,
   `worktrees/`), project files through the editor, and `~/.claude*` / `~/.codex*` (session status, usage,
   account email; tokens are never read out), `~/.gemini/antigravity-cli/` (read only: `settings.json`'s model and
-  its logs' sign-in line), and caches `agy models` / `agy usage` in `~/.cache/claudex/`.
+  its logs' sign-in line), and caches `agy models` / `agy usage` in `~/.cache/director/`.
 - **Art**: `brand/Director.svg` (bar, loader, Settings), `brand/Director-icon.svg` (New tab), `gear.svg` (the spinning skill gear).
-- **Keys**: the section `"mod:claudex": {"ctrl-s": "claudex.save", "ctrl-f": "claudex.find", "ctrl-g":
-  "claudex.goto", "f3": "claudex.find-next", "shift-f3": "claudex.find-prev"}`.
+- **Keys**: the section `"mod:director": {"ctrl-s": "director.save", "ctrl-f": "director.find", "ctrl-g":
+  "director.goto", "f3": "director.find-next", "shift-f3": "director.find-prev"}`.
 
 ## Watch out
 
 - **Tell the person before adding it**: it runs programs (`exec`, `hc`: Python tools, Git, the agents, typing
   into terminals), reads and writes files outside its folder (the project, `~/.claude*`, `~/.codex*`,
-  `data/claudex/`; it only reads `~/.gemini/antigravity-cli/`), and starts agents with no approvals and no sandbox
+  `data/director/`; it only reads `~/.gemini/antigravity-cli/`), and starts agents with no approvals and no sandbox
   by default (Settings can switch each role to the engine's default approvals). It makes no network request of its
   own (the agents do; for Antigravity it runs `agy models` and `agy usage`, which ask Google's servers).
 - **Copying `mods/director/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
   clone of the repository: it installs the Claude Code skill (`~/.claude/skills/director/`), the **New tab >
-  Director** entry in `programs.json`, the `mod:claudex` keys in `keys.json`, and optional copies of the tools in
+  Director** entry in `programs.json`, the `mod:director` keys in `keys.json`, and optional copies of the tools in
   `~/.local/bin` (`--no-bin` skips them). Auto-update Git hooks are opt-in (`--hooks`). Everything it writes is
-  listed in `data/claudex/install.json` and removed by `./install.sh --uninstall` if unchanged. A Claude lead
+  listed in `data/director/install.json` and removed by `./install.sh --uninstall` if unchanged. A Claude lead
   receives the playbook even without the skill.
 - **Requirements**: `git`, `python3` ≥ 3.9, Claude Code and/or the Codex CLI (both roles may use the same engine),
   and `hc` (installed with Herdr). `install.sh` checks Herdr, `hc`, `git` and Python before it changes anything;
@@ -519,11 +515,11 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
   also waits for a complete, unzoomed layout and any build to finish. It checks GPUI's window viewport against
   its size when sizing began (the first measurement on a restored tab). A change of at least 120 px on either
   axis or a change to the host zoom triggers another pass after 600 ms without a change.
-  The layout stamp in `localStorage` is `claudex-8`.
+  The layout stamp in `localStorage` is `director-8`.
   Changing the stamp in the mod reapplies the layout.
 - **After a core restart** (reboot, `hc server stop`, crash), Herdr relaunches the lead and feed terminals as
   plain shells and their argv loses Director's split marker. Director finds them again through the
-  `claudex.marker` core label it writes on its own terminals, and starts the lead once in the restarted lead
+  `director.marker` core label it writes on its own terminals, and starts the lead once in the restarted lead
   shell. Panes made by a version without the label still show "Panes not verified" after a restart. Close them
   or use **⋯ → Layout** to create new ones.
 - **Codex needs `--no-daemon` and the inline TUI** (`-c tui.alternate_screen="never"`) inside Herdr: Director adds
@@ -533,7 +529,7 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
 
 ## Done when
 
-- `herdr-app check mods/director` passes and `./install.sh` finishes with `data/claudex/install.json` written.
+- `herdr-app check mods/director` passes and `./install.sh` finishes with `data/director/install.json` written.
 - In a temporary clone with default Git hooks, `./install.sh --link` adds a `commit-msg` check across worktrees.
   Changes under `mods/director/` or `skill/`, or to `install.sh`, require a staged `README.md` change or a
   `Docs: <reason>` trailer. Check that `--uninstall` restores any previous hook and a copy install adds none.
@@ -546,5 +542,5 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
 - **Decisions** saves individual choices and both presets for this project and updates the bar without restarting the lead.
 - **⋯ → ⇄ Swap** clicked twice within 4 s swaps the roles in the headers and restarts the lead.
 - Files lists a changed file with `+`/`−` counts; clicking it opens the editor; Ctrl+S saves it.
-- **+ New** in Tickets delivers `Claudex: the user added T-n: "…"` to the idle lead.
+- **+ New** in Tickets delivers `Director: the user added T-n: "…"` to the idle lead.
 - `python3 -m pytest -q -n auto tests` and `node --test tests/*.mjs` pass in the repository (run them concurrently).

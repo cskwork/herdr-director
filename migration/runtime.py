@@ -80,6 +80,21 @@ def window_closed(app):
     return False
 
 
+def preflight(app, session):
+    obsolete = sorted(k for k in os.environ if k.startswith("CLAUDEX_"))
+    if obsolete:
+        raise ValueError("Resolve old environment overrides: " + ", ".join(obsolete))
+    drain(app, session)
+    core_id(session)
+    doc = home.read_document(rpc_for(session))
+    view = read(app / "view.json", {})
+    if view.get("active") and view["active"] not in {space["id"] for space in doc["value"]["spaces"]}:
+        raise ValueError("Selected core does not match the saved active space")
+    if any(space.get("machine") for space in doc["value"]["spaces"]):
+        raise ValueError("Remote core documents require a separate migration")
+    return doc
+
+
 def drain(app, session, root=None):
     def probe():
         closed = root is None and window_closed(app)

@@ -111,6 +111,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     parser.add_argument("--session", help="explicit local HC_SESSION for this Herdr home")
+    parser.add_argument("--source", help="require this installation clone")
     parser.add_argument("--target", help="full reviewed upstream Git commit, before pulling")
     for mode in ("plan", "resume", "rollback", "activate"):
         modes.add_argument("--" + mode, action="store_true")
@@ -128,6 +129,10 @@ def main():
         if STAGED or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", args.target):
             raise ValueError("Expected the full reviewed upstream commit in the source helper")
         request["target"] = args.target
+    if args.source:
+        if STAGED:
+            raise ValueError("Recovery source is already pinned")
+        request["source"] = args.source
     if args.session:
         os.environ["HC_SESSION"] = args.session
     os.environ["HERDR_APP_HOME"] = str(home)
@@ -169,6 +174,8 @@ def main():
         def idle(data, *, no_sessions):
             runtime.drain(home, args.session)
         api["require_idle"] = idle
+        if args.plan:
+            runtime.preflight(home, args.session)
     recovery.prepare(home, api, request, retry, plan=args.plan, rollback=args.rollback)
 
 

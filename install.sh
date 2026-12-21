@@ -5,6 +5,7 @@
 usage() {
   cat <<'EOF'
 Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
+       ./install.sh --upgrade [--session NAME]
        ./install.sh --migrate --session NAME
        ./install.sh --check | --rollback | --uninstall | --help
 
@@ -16,6 +17,7 @@ Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
   --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
   --backup      move existing paths Director did not install to data/director/backup/ instead of refusing
   --check       check the mod with herdr-app and verify the Director commands
+  --upgrade     check the previous installation, show the plan and ask before migrating
   --rollback    restore the previous verified copy or undo the namespace migration
   --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
 
@@ -30,6 +32,11 @@ bin="${DIRECTOR_BIN-}"
 bin="${bin:-$HOME/.local/bin}"
 skills="${CLAUDE_SKILLS:-$HOME/.claude/skills}"
 action=install mode=copy hooks=keep tools=yes backup=no
+if [[ ${1:-} = --upgrade ]]; then
+  shift
+  cd "$here"
+  exec python3 -I migration/guide.py --fetch "$@"
+fi
 for arg in "$@"; do
   case "$arg" in
     --migrate) shift; exec python3 -B "$here/migration/upgrade.py" --activate "$@" ;;

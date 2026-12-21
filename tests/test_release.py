@@ -164,3 +164,20 @@ def test_dirty_tree_refused(repo, staged):
         git(repo, "add", "VERSION")
     assert "uncommitted" in release(repo, exit_code=1)
     assert (repo / "VERSION").read_text() == "0.2.0\n"
+
+
+def test_director_distribution_and_residue(repo):
+    import json
+    root = RELEASE.parents[1]
+    # Exercise the exact tracked snapshot, including executable bits and PNGs.
+    git(root, "checkout-index", "-a", "-f", "--prefix=" + str(repo) + "/")
+    git(repo, "add", ".")
+    assert "Director release tree verified" in run(repo, "scripts/check-release")
+    baseline = json.loads((repo / "tests/migration/baseline/install.json").read_bytes())
+    previous = baseline["labels"][0].split("/")[1]
+    with (repo / "README.md").open("a") as out:
+        out.write("\n" + previous.upper() + "\n")
+    assert "README.md" in run(repo, "scripts/check-release", exit_code=1)
+    git(repo, "restore", "README.md")
+    git(repo, "update-index", "--chmod=-x", "mods/director/bin/director-ticket")
+    assert "director-ticket" in run(repo, "scripts/check-release", exit_code=1)

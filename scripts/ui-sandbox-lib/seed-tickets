@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fill the UI sandbox project's .claudex/tickets.json through director-ticket (scripts/ui-sandbox).
+"""Fill the UI sandbox project's .director/tickets.json through director-ticket (scripts/ui-sandbox).
 
     seed-tickets TOOL ROOT QUEUE
 
@@ -132,4 +132,8 @@ add(3 * DAY, "Investigate a memory leak in the image resizer worker under sustai
 add(2 * DAY, "Accessibility audit", "--status", "backlog", "--estimate", "60")
 add(DAY, "Try Bun for the test runner", "--status", "backlog", "--by", "user")
 
+run(2 * MIN, "decide", "add", bill, "What should an empty invoice export contain?",
+    "--option", "Column headers only", "The download contains no invoice rows.",
+    "--option", "No file", "Show a message instead of a download.",
+    "--recommend", "Column headers only", "--why", "Keeps spreadsheet imports working.")
 print(run(0, "list", "--all"))
