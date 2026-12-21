@@ -177,7 +177,7 @@ In the editor you can also steer the work:
 | Status `done` or `canceled` | Stops the work. The lead asks what to do with unmerged work or keeps it if you delegated that decision. |
 
 Claudex types your ticket actions into the lead terminal once the lead is idle, so keep the tab open.
-**dispatching** means a ticket is waiting for the lead or a dev to pick it up.
+**queued** means the lead has not picked up your action yet. **dev starting** means a dev is being launched for the ticket.
 
 With a dev limit set, the bar and Board show how many slots are in use, for example **3/4 devs**.
 Click the count in the bar to open Settings. When all slots are taken, ready Dev tickets stay in

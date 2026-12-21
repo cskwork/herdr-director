@@ -903,9 +903,10 @@ a decision. Its revision starts at 1 and increases on every change.
   retried after 10 s).
 - The New ticket form defaults to **Dev** and `backlog`. The CLI's `add` defaults remain `lead` and `todo`.
   The Board and List shortcut runs the same user status change as saving `todo` in the editor.
-- For an unpaused `doing` ticket assigned to a named dev with no live terminal, the view shows
-  **dispatching** for two minutes after `updated_at`, then a static **dev stopped** pill.
-  Queued `new`, `now` and `reopen` notifications still show **dispatching** until the lead picks them up.
+- A queued request the lead has not picked up yet shows **queued**. For an unpaused `doing` ticket
+  assigned to a named dev with no live terminal, the view shows **dev starting** for two minutes after
+  the slug was assigned (comments leave this unchanged), then a static **dev stopped** pill. A previously
+  seen terminal that disappears shows **dev stopped** at once, even while a request is queued.
 - When a turn ends without the `--expect` file and an open, paused ticket names that dev,
   `claudex-dev ask`, `run`, `reply` and `wait` exit 5 and print the ticket ID on stderr. Even `run` keeps the
   dev open without `--keep`.
