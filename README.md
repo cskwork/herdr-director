@@ -496,6 +496,8 @@ Choose **⋯ → Layout** in the bar to recreate missing panes and reset their s
 ## Develop and test
 
 Run `./install.sh --link` to run Claudex straight from your checkout. Repeat it after edits to reload the tab.
+The bar, `claudex-dev lead-sync` and update checks follow the checkout's `VERSION` without a reinstall.
+If Claudex can't read a valid version there, it uses the one recorded at install time.
 
 `--link` also installs a Git `commit-msg` hook for all worktrees unless you set `core.hooksPath`. When you
 change `mods/claudex/`, `install.sh` or `skill/`, stage `README.md` too or explain why it needs no update in a

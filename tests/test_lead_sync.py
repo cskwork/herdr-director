@@ -93,6 +93,22 @@ def test_one_warning_without_changing_normal_output(app, tool, args, code):
     assert run("t1").stderr == shell.stderr
 
 
+def test_link_version_changes_even_with_cached_warning(app, tmp_path):
+    cli, mod, path, data = app
+    (data / "install.json").write_text(json.dumps({"mode": "link", "source": str(tmp_path), "version": "0.1.20"}))
+    version = tmp_path / "VERSION"
+    version.write_text("0.1.28\n")
+    mod("start")
+    path.write_text("new playbook")
+    mod("observe", "t1", "1")
+    assert "v0.1.28, changed since" in cli("integration").stderr
+    version.write_text("0.1.35\n")
+    assert "v0.1.28 → v0.1.35" in cli("integration").stderr
+    assert "v0.1.28 → v0.1.35" in cli("list", tool="ticket").stderr
+    version.write_bytes(b"\xff")
+    assert "v0.1.28 → v0.1.20" in cli("integration").stderr
+
+
 def test_same_version_warning_identifies_a_changed_copy(app):
     cli, mod, path, data = app
     (data / "install.json").write_text('{"version":"0.1.28"}')

@@ -1720,12 +1720,23 @@ def installed_playbook(data: Path, cache: dict | None = None) -> dict:
             return None
         return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
 
-    # Only the warning hook reuses this snapshot. Compare both files even for --link installs.
+    # Only the warning hook reuses this snapshot. Older caches don't say whether VERSION can change.
     key = [str(path), identity(path), identity(manifest)]
-    if isinstance(cache, dict) and cache.get("key") == key:
+    unchanged = isinstance(cache, dict) and cache.get("key") == key
+    if unchanged and cache.get("linked") is False:
         return cache
-    version = _read_json(manifest).get("version")
-    return {"key": key, "path": str(path), "version": version if isinstance(version, str) else None,
+    info = _read_json(manifest)
+    linked = info.get("mode") == "link"
+    if linked:
+        update = runpy.run_path(str(Path(__file__).resolve().with_name("claudex-update")))
+        version = update["installed_version"](data, info)
+    else:
+        version = info.get("version")
+        if not isinstance(version, str):
+            version = None
+    if unchanged:
+        return {**cache, "linked": linked, "version": version}
+    return {"key": key, "path": str(path), "linked": linked, "version": version,
             "playbook": hashlib.sha256(path.read_bytes()).hexdigest() if key[1] else None}
 
 

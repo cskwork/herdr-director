@@ -79,6 +79,38 @@ def manifest(c):
     return json.loads((c.data / "install.json").read_text())
 
 
+@pytest.mark.parametrize("mode", ["copy", "link", "legacy-link"])
+def test_lead_version_after_checkout_changes(clone, mode):
+    c = clone
+    linked = mode != "copy"
+    c.install("--backup", *(["--link"] if linked else []))
+    if mode == "legacy-link":
+        info = manifest(c)
+        del info["source"]
+        (c.data / "install.json").write_text(json.dumps(info))
+    original = manifest(c)["version"]
+    version = c.repo / "VERSION"
+    version.write_text("9.1.2\n")
+    expected = "9.1.2" if linked else original
+
+    def dev(*args):
+        return c.run(c.tools / "claudex-dev", *args, HERDR_APP_HOME=str(c.app), HC_TERMINAL_ID="t1").stdout
+
+    def entry():
+        return json.loads((c.data / "leads.json").read_text())["t1"]
+
+    dev("_lead", "start", c.data, c.repo, "codex")
+    assert entry()["version"] == entry()["installed"]["version"] == expected
+    version.write_text("9.1.3\n")
+    current = "9.1.3" if linked else original
+    assert f"current (lead v{expected}, installed v{current})" in dev("lead-sync")
+    dev("lead-sync", "--ack")
+    assert entry()["version"] == entry()["installed"]["version"] == current
+    version.unlink()
+    assert json.loads(dev("lead-sync", "--json"))["current_version"] == original
+    assert manifest(c)["version"] == original
+
+
 @pytest.mark.parametrize("flags", [[], ["--link"]])
 def test_extra_claude_skills_on_install_and_lead_launch(clone, flags):
     c = clone

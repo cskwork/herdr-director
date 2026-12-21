@@ -290,6 +290,10 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 }
 ```
 
+For a copy, the installed version is the manifest's `version`. For a link, read `VERSION` in the
+source checkout and fall back to the manifest if no valid `X.Y.Z` can be read. The manifest
+remains a snapshot of the last install.
+
 **README check**. Only `--link` installs `hooks/commit-msg-docs` as `commit-msg` for the clone and all its
 worktrees. It skips installation when `core.hooksPath` is set. An existing hook moves to
 `commit-msg.pre-claudex` and runs first with its arguments and stdin. A failure stops the commit.
@@ -425,7 +429,7 @@ the data directory and replace the file atomically with mode 0600. A typical ent
 ```
 
 - Times are epoch milliseconds. Start and restart stamp the SHA-256 of the installed `LEAD.md` bytes
-  (mod first, legacy copy second). The version in `install.json` is for display only. An owned running
+  (mod first, legacy copy second). The installed version is for display only. An owned running
   lead discovered without a record starts with null playbook and version. A resumed conversation keeps
   its previous playbook, version and acknowledgement in `resumed_from`, unknown if absent,
   until acknowledgement. A failed resume falls back to a fresh launch. On exit the launcher sets
@@ -437,7 +441,7 @@ the data directory and replace the file atomically with mode 0600. A typical ent
 - Both CLIs warn an outdated lead once per invocation on stderr. When the text changes under
   the same version, the warning and bar show the version once with “changed since”.
   The optional `installed` cache in each entry lets them check file identities and reuse the hash
-  and display version with one registry read.
+  and, for copies, the display version with one registry read. Links recheck the checkout's version.
   A changed file triggers a fresh lookup. Unregistered terminals receive no warning.
 - **Lead outdated** means the effective hash is unknown or differs from the installed playbook.
   A matching launch stamp alone does not confirm reading. With no acknowledgement, the bar shows

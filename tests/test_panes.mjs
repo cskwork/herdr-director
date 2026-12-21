@@ -1446,6 +1446,38 @@ async function updateHost() {
   return h;
 }
 
+test("bar and Settings follow linked VERSION even after an update check", async () => {
+  const h = await updateHost();
+  const manifest = "/app/data/claudex/install.json", path = "/my clone/VERSION";
+  const info = { mode: "link", source: "/my clone", version: "0.1.1", commit: "abcdef0" };
+  h.files[manifest] = JSON.stringify(info);
+  h.files[path] = "0.1.3\n";
+  await h.view.loadSettings();
+  assert.equal(h.render()[1], "v0.1.3");
+  assert.doesNotMatch(h.tips["claudex-title"], /abcdef0/);
+  await h.poll(4000);
+  assert.ok(h.render().includes("Update to v0.1.5"));
+  const popup = await h.settings();
+  h.render(popup);
+  h.click("s-changelog");
+  assert.ok(h.render(popup).includes("new"));
+  h.files[path] = "0.1.5\n";
+  h.check = { current: "0.1.5", latest: "0.1.5", available: false };
+  await h.poll(4000);
+  assert.deepEqual(h.render().slice(1, 3), ["v0.1.5", "Check for updates"]);
+  assert.ok(h.render(popup).includes("v0.1.5"));
+  await h.poll(4000);
+  assert.ok(h.render(popup).includes("installed"));
+  assert.ok(!h.labels.includes("new"));
+  h.read = name => { if (name === path) throw Error("unreadable"); };
+  await h.view.loadSettings();
+  assert.equal(h.render()[1], "v0.1.1");
+  h.read = null;
+  h.files[manifest] = JSON.stringify({ ...info, mode: "copy" });
+  await h.view.loadSettings();
+  assert.equal(h.render()[1], "v0.1.1");
+});
+
 test("only an available release shows Update, with new notes shared across hourly checks", async () => {
   const h = await updateHost();
   const hidden = () => assert.ok(!h.render().some(label => label.startsWith("Update to")));
@@ -3350,6 +3382,23 @@ test("playbook reminders skip devs and shells, recheck core status and retry fai
   await tick(8);
   assert.equal(h.keys.length, 2);
   assert.equal(stamp.notified, stamp.current_playbook);
+});
+
+test("a linked VERSION change refreshes the outdated badge without a second reminder", async () => {
+  const { h, stamp, sync, tick, render } = await playbookHost();
+  h.files["/app/data/claudex/install.json"] = JSON.stringify({ mode: "link", source: "/src", version: "0.1.18" });
+  h.files["/app/data/claudex/leads.json"] = "registered";
+  h.files["/src/VERSION"] = stamp.current_version = stamp.version;
+  await tick(20);
+  assert.ok(render().includes("Lead outdated"));
+  assert.match(h.tips["claudex-outdated"], /v0.1.20, changed since/);
+  const count = sync.length;
+  h.files["/src/VERSION"] = stamp.current_version = "0.1.35";
+  await tick(20);
+  assert.equal(sync.length, count + 1);
+  assert.ok(render().includes("v0.1.35"));
+  assert.match(h.tips["claudex-outdated"], /v0.1.20 → installed v0.1.35/);
+  assert.equal(h.keys.length, 1);
 });
 
 test("unchanged playbooks avoid new processes and edits in place still trigger a check", async () => {

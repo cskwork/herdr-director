@@ -172,6 +172,32 @@ async function hcSend(terminal, text) {
 // but never persist an install request. Only the revision used to redraw the views goes to disk.
 const updates = globalThis[Symbol.for("claudex.updates")] ??= {};
 let nextUpdateCheck = 0;
+let installation;
+
+async function refreshInstall() {
+  let manifest, info;
+  try {
+    manifest = await readTextFile(`${settingsDir()}/install.json`);
+    info = JSON.parse(manifest ?? "null");
+  } catch { info = null; }
+  if (info?.mode === "link") {
+    const source = typeof info.source === "string" && info.source.startsWith("/") ? info.source : `${modDir()}/../..`;
+    const version = (await readTextFile(`${source}/VERSION`).catch(() => null))?.trim();
+    // The recorded commit and date describe the old checkout when VERSION has moved on.
+    if (/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version) && version !== info.version)
+      info = { mode: "link", version };
+  }
+  const changed = installation?.version !== info?.version;
+  if (changed && info?.version && !updates.busy && updates.check?.current !== info.version) {
+    // Drop an offer for the previous version. An open Changelog needs fresh notes on the next check.
+    if (updates.releases || updates.loading) updates.releases = [];
+    updates.check = updates.latest = updates.result = updates.loading = null;
+    nextUpdateCheck = 0;
+  }
+  installation = info;
+  if (changed) redraw();
+  return manifest;
+}
 
 const APPLY_MS = 180000;
 // Each load of this module gets its own token. An apply started by an earlier copy cannot report back.
@@ -264,6 +290,7 @@ function applyUpdate(cx, space, version) {
     try {
       const { to } = await updateTool("apply");
       if (!to) throw new Error("Missing version from claudex-update apply");
+      if (installation?.mode === "link") installation = { mode: "link", version: to };
       updates.check = { current: to };
       updates.latest = null;
       updates.failed = false;
@@ -782,6 +809,8 @@ export default class Claudex extends View {
         cx.spawn(checkUpdates, { owner: null });
       }
       if (this.ready && this.onScreen()) {
+        // With a lead, syncPlaybook already refreshes the linked version on its own poll.
+        if (installation?.mode === "link" && !this.syncedLead) cx.spawn(refreshInstall);
         if (Date.now() >= nextAgentCheck) cx.spawn(() => this.refreshAgents(), { owner: null });
         this.poll(cx);
       }
@@ -953,9 +982,7 @@ export default class Claudex extends View {
     const request = this.loadingSettings = {};
     try {
       const snapshot = await this.readSettings();
-      if (this.part === "main" || this.part === "settings") {
-        try { snapshot.install = JSON.parse(await readTextFile(`${settingsDir()}/install.json`) ?? "null"); } catch { snapshot.install = null; }
-      }
+      if (this.part === "main" || this.part === "settings") await refreshInstall();
       if (this.part === "main") await this.prepareLead(snapshot);
       if (request !== this.loadingSettings) return false;
       Object.assign(this, snapshot);
@@ -2072,11 +2099,13 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       try {
         // Avoid spawning Python on unchanged polls. Compare the installed content too (including --link).
         const [registry, manifest, text] = await Promise.all([readTextFile(`${settingsDir()}/leads.json`),
-          readTextFile(`${settingsDir()}/install.json`), readTextFile(`${modDir()}/lead/LEAD.md`)]);
+          refreshInstall(), readTextFile(`${modDir()}/lead/LEAD.md`)]);
+        const installedVersion = installation?.version;
         const book = text ?? await readTextFile(`${settingsDir()}/lead/LEAD.md`);
         const last = this.syncedLead;
         if (registry && last?.target === target && last.root === root && last.engine === engine && last.due === due
-            && last.registry === registry && last.manifest === manifest && last.book === book && !this.remindLead
+            && last.registry === registry && last.manifest === manifest && last.installedVersion === installedVersion
+            && last.book === book && !this.remindLead
             && (!this.outdated || !idle || this.outdated.notified === this.outdated.current_playbook)) return;
         let state = await call("observe");
         if (target !== this.owned.lead || this.project !== root || !state.known
@@ -2096,7 +2125,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
           }
         }
         if (target !== this.owned.lead || this.project !== root) return;
-        this.syncedLead = { target, root, engine, registry, manifest, book, due };
+        this.syncedLead = { target, root, engine, registry, manifest, installedVersion, book, due };
         this.outdated = state.known && needsReminder(state) && state.current_playbook ? { ...state, target } : null;
         if (!this.outdated) {
           this.remindLead = null;
@@ -3348,7 +3377,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   versionInfo() {
     const current = updates.check?.current;
-    const install = current && current !== this.install?.version ? { version: current } : this.install;
+    const install = installation?.mode !== "link" && current && current !== installation?.version
+      ? { version: current } : installation;
     if (!install?.version) return null;
     const { version, commit, dirty, mode } = install;
     const date = commitDate(install.commit_date);

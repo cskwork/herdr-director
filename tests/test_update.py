@@ -106,6 +106,25 @@ def test_check_semver_and_cache(clone):
     assert update("check", "--max-age", "0")["latest"] == "2.0.0"
 
 
+@pytest.mark.parametrize("mode", ["link", "copy"])
+def test_version_after_pull_without_reinstall(clone, mode):
+    c = clone
+    manifest = json.loads(c.manifest.read_text())
+    c.manifest.write_text(json.dumps({**manifest, "mode": mode}))
+    release(c)
+    assert update("check")["available"]
+    git(c.repo, "pull", "--ff-only")
+    expected = "1.0.10" if mode == "link" else "1.0.9"
+    check = update("check")
+    assert check["current"] == expected and check["available"] == (mode == "copy")
+    notes = update("changelog")
+    assert notes["current"] == expected
+    assert [r["version"] for r in notes["releases"] if r["installed"]] == [expected]
+    assert update("apply")["from"] == expected
+    (c.repo / "VERSION").unlink()
+    assert update("check")["current"] == "1.0.9"
+
+
 def test_reinstall_invalidates_cache(clone):
     c = clone
     release(c)
