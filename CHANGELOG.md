@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.51] - 2026-12-21
+
+- fix(director): fill the Inspector pane and identify devs by engine (30bd34f)
+
 ## [0.1.50] - 2026-12-21
 
 - fix(update): swap verified copies and defer busy linked pulls (807dd0c)
