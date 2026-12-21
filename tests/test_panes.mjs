@@ -1245,7 +1245,7 @@ test("Board renders the linked checkout's live devs, polls only while visible an
   const { tab } = publishBoard(h);
   const dev = { address: "t1", state: "live", status: { state: "working" }, name: "cx-fix",
     labels: { "claudex.role": "dev", "claudex.engine": "codex", "claudex.project": "/project",
-      "claudex.slug": "fix", "claudex.task": "Fix the issue", "claudex.instance": "launch-1" } };
+      "claudex.slug": "fix", "claudex.task": "Fix the issue", "claudex.instance": "launch-1", "claudex.number": "7" } };
   h.terms.push(dev, { ...dev, address: "t2", state: "exited" }, { ...dev, address: "remote/t3" },
     { ...dev, address: "t4", labels: { ...dev.labels, "claudex.project": "/next" } });
   const board = h.init({ ...linked, part: "board" });
@@ -1258,7 +1258,7 @@ test("Board renders the linked checkout's live devs, polls only while visible an
   board.render();
   assert.ok(h.labels.includes("Filters · 0"));
   assert.ok(h.labels.includes("Test card"));
-  assert.equal(h.controls["cxt-card-T-1"].bg, "#89B5FF14");
+  assert.ok(h.labels.includes("Dev 07"));
   await tick();
   let notifications = 0;
   h.cx.notify = () => notifications++;

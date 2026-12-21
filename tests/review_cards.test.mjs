@@ -67,7 +67,7 @@ function host() {
     ...directorHost(element),
     openOverlay: overlay => { h.overlay = overlay; },
     readTextFile: async path => h.files?.[path] ?? null,
-    Textarea: { new: element },
+    Textarea: { new: element }, Popup: { new: element }, ScrollHandle: { new: element },
     ...terms, openEditor: (path, ctx) => { h.editor = { path, ctx }; },
     View: class {}, image: element, svg: element, div: element, h_flex: element, v_flex: element,
     props: () => h.dialogProps || ({ space: "s", folder: "/repo/sub", part: "head", slot: "feed" }),
@@ -93,6 +93,7 @@ function host() {
     { ...imports, ...tickets, READ: git.READ, parseWorktrees: git.parseWorktrees, FilesPart });
   const newView = () => Object.assign(new Claudex(), { spaceId: "s", project: "/repo", settingsError: true });
   h.ticketMessage = ticketMessage;
+  h.cx = cx;
   h.dialog = (input) => {
     const view = newView();
     view.noteInput = input;
@@ -509,7 +510,8 @@ test("Board, List and Files share the verified live number and task and reject a
   files.showTickets = true;
   const board = h.main.board = h.main.createBoard("/repo");
   h.main.boardNeedsProject = () => false;
-  Object.assign(board, { items: h.tickets, open: h.tickets, decisions: [] });
+  board.poll(h.cx);
+  await h.drain();
   const render = () => {
     h.labels.length = h.tips.length = 0;
     for (const boardView of ["board", "list"]) {
@@ -519,14 +521,14 @@ test("Board, List and Files share the verified live number and task and reject a
     files.render();
   };
   render();
-  assert.equal(h.labels.filter(s => s === "Dev #7").length, 3);
+  assert.equal(h.labels.filter(s => s === "Dev 07").length, 3);
   assert.equal(h.tips.filter(tip => tip.includes("Dev #7 · readme-overview · working\nFix login")).length, 3);
   const sig = files.devSig();
   dev.labels["claudex.instance"] = "replacement";
   assert.notEqual(files.devSig(), sig);
   render();
   assert.equal(h.labels.filter(s => s === "Last Dev #2").length, 3);
-  assert.ok(!h.labels.includes("Dev #7") && !h.tips.some(t => t.includes("Fix login")));
+  assert.ok(!h.labels.includes("Dev 07") && !h.tips.some(t => t.includes("Fix login")));
   await h.tick(2000);
   assert.ok(h.render().includes("In review"));
 });

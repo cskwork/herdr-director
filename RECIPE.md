@@ -248,16 +248,16 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
      is remembered per project. The card steps aside while a ticket is edited in the panel.
 
 The separate **Director Board** tab shows **Director Board**, the open count, a **Board | List | To decide** switch,
-**Filters · N**, **+ New** and **Show done**. Each project remembers its last view.
-The **Default | Auto** switch at the right end, captioned **Board layout**, starts on **Auto**.
+**Filters · N**, **Show done** and **+ New ticket**. Each project remembers its last view.
+The **Default | Auto** switch, captioned **Board layout**, starts on **Auto**.
 **Auto** shares the space left by the drawer evenly between the visible columns, with no minimum
-and no horizontal scroll (card titles stay on one line, the rest wraps, each column keeps its own
+and no horizontal scroll (card titles use up to two lines, the rest wraps, each column keeps its own
 vertical scroll), and lets the list use the full width. **Default** uses the fixed sizes below.
 The narrow stacked layout does not change.
 
 - **Board** (default) places 300 px status columns side by side from the left. Scroll horizontally
   when the columns do not fit. Below 700 px of available space, cards stack under collapsible status
-  headings. Each card starts with the ID and title. Its footer shows the owner dot, estimate, nonzero
+  headings. Each card starts with the ID and title. Its footer shows the owner, estimate, nonzero
   time spent, comment count and progress when available. Whole hours read `1h`, `2h`, and so on.
 - **List** groups compact rows under collapsible status headings with counts, in the same order as
   the columns. The list starts at the left and uses up to 1060 px. Rows show the ID, title, owner,
@@ -265,7 +265,9 @@ The narrow stacked layout does not change.
   wrap under the title.
 - **To decide** counts open questions and unreviewed lead choices separately, including on closed
   tickets. The bar uses the same counts and opens this view. Text wraps inside each card, including
-  linked tickets, costs and long paths. Answer buttons grow vertically to fit their labels.
+  linked tickets, costs and long paths. **Make decision** opens the options with their trade-offs.
+  **Send decision** confirms the selection and optional note, or a **Text only** answer.
+  **Open ticket** opens the first linked ticket in the drawer.
   Under **Decided by lead**, each card
   shows the question, linked tickets, chosen option, reason and read-only options with costs.
   **OK** acknowledges in one click. **Revert** offers **Confirm revert** and **Cancel**.
@@ -284,7 +286,7 @@ Both ticket views use attention for `blocked`, review for `review` and doing for
 The assignee remains the owner. Board, List, side rows and the editor's **Assign to** row show
 who is working alongside the owner. Hover for the owner, current activity, last dev, slug and task.
 
-- A working **Dev #N** has a pulsing dot. Director checks the local terminal's project and full slug,
+- A working dev has a numbered tile and a pulsing dot. Director checks the local terminal's project and full slug,
   plus the launch instance when known. The live number takes precedence over the saved number.
   Until a live terminal reports its state, the dot is dim, the card has no engine tint and the
   state reads **unknown**. A closed ticket or a ticket without a matching live dev shows its saved
@@ -402,7 +404,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   dependencies, a status menu and **Lead / Dev / You** assignment. Each known dependency shows its title
   and status below the field. **+ New** defaults to **Dev** and `backlog` (no lead notification); **▶** on a backlog card moves it to `todo`. Creating a `blocked` or `canceled`
   ticket uses the required detail as its reason. Existing tickets show a counted, scrollable comment
-  thread with a **First comment** link when it overflows. **Comment** posts just the comment. **Save**
+  thread with a **First comment** link when it overflows. **History** loads earlier changes on demand. **Comment** posts just the comment. **Save**
   includes it with the other edits. Moving to `blocked` or `canceled` requires a fresh comment.
   - Select `done` or `canceled` to close, or an open status to reopen. Closing a ticket with a live dev
     requires **Confirm** after **Save** or Enter in the title. **Cancel** at the prompt restores the status.

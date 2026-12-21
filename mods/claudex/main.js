@@ -848,8 +848,7 @@ export default class Claudex extends View {
       redraw();
     }
     if (this.launcherPane) launchers.delete(this.launcherPane);
-    this.board?.closeForm();
-    this.board?.closeDecision();
+    this.board?.close();
     for (const field of Object.values(this.awayFields || {})) field.release();
     this.devLimitInput?.release();
     for (const input of this.commandInputs?.values() || []) input.release();
@@ -3221,6 +3220,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       if (this.loadingBoard || (this.boardError && Date.now() < this.retryBoardAt)) return;
       const folder = this.panelFolder();
       this.loadingBoard = true;
+      this.board?.close();
       this.board = this.boardError = null;
       cx.notify();
       cx.spawn(async cx => {

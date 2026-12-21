@@ -146,13 +146,14 @@ and `claudex-dev inbox --mine --done N` after handling each one.
 
 ### Tickets and the Board
 
-The lead opens a ticket for each change. You can add your own with **+ New** in the side panel's **Tickets** tab or on the Board.
-**+ New** defaults to **Dev** and `backlog`. Creating a backlog ticket sends no notification to the lead.
+The lead opens a ticket for each change. Add your own with **+ New** in the side panel's **Tickets** tab
+or **+ New ticket** on the Board. Both default to **Dev** and `backlog`. The **+** in **To do** starts a
+ticket in `todo`. Creating a backlog ticket sends no notification to the lead.
 You can choose a different status or assign the ticket to the **Lead** or to **You** before saving.
 
-**Board** opens **Claudex Board** in its own Herdr tab. Switch between **Board** (Kanban, one column per status)
+**Board** opens **Director Board** in its own Herdr tab. Switch between **Board** (Kanban, one column per status)
 and **List** (compact rows under collapsible status headings). Each project remembers your choice, and both views
-share the filters, **Show done** and the editor. The **Default | Auto** switch at the right of the header
+share the filters, **Show done** and the editor. The **Default | Auto** switch in the header
 starts on **Auto**, which fits the columns and the list to the window. Choose **Default** for 300 px columns.
 
 ![Claudex Board in Board view: one column per status (backlog, todo, doing, blocked, review) with ticket cards showing the estimate, time spent, progress bar, a NOW tag, a PAUSED tag, dependency chips and comment counts](docs/board.png)
@@ -172,6 +173,7 @@ The statuses are:
 
 In **Board** or **List**, click **▶** on a backlog ticket to move it to `todo` and notify the lead without opening the editor.
 Click a ticket to edit its title, detail, estimate, dependencies, owner and status, or to post a comment.
+Expand **History** to read earlier changes. Press **Esc** to close the editor without saving.
 Cards show the estimate, the time spent in `doing`, the progress the dev reports and the comment count.
 **Filters** narrows the Board by status or owner, or to `NOW`, paused or waiting tickets.
 
@@ -246,11 +248,11 @@ Choose **Resume normal dispatch** to lift the hold or **New mandate** to select 
 
 #### To decide
 
-Click **To decide** in the Claudex bar or on the Board. The first count shows open questions across the project,
+Click **To decide** in the Director bar or on the Board. The first count shows open questions across the project,
 including those on closed tickets. **By lead** counts unreviewed choices separately.
-Each question lists the affected tickets, the cost of each option and
-the lead's recommendation. **Click an option to answer immediately.** Use **Add text** first to include a
-note, or **Send text only** for a different answer. Claudex saves your answer and tells the lead when idle.
+Choose **Make decision** to review the options and their costs. You can change the recommended
+selection, add a note or choose **Text only** for your own answer. **Send decision** saves your answer
+and tells the lead when idle. Merge and push approvals stay separate.
 
 **Later** hides a question until the date you enter (YYYY-MM-DD, local time). **Show all** includes
 deferred questions and past answers. **Drop** removes the question without granting approval.

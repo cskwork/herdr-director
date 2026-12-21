@@ -117,18 +117,22 @@ test("filtered columns skip empty groups and keep status and ticket order", () =
 function host() {
   const storage = new Map(), clicks = new Map(), labels = [], colors = [], scroll = [], commands = [], tasks = [];
   const pulses = [], tips = [], styles = [], widths = [], sizes = new Map(), fields = new Map(), jumps = [];
-  const keys = new Map(), elements = new Map(), nodes = new WeakMap();
+  const timers = [], keys = new Map(), elements = new Map(), nodes = new WeakMap();
   function element(state, direction) {
     let id, color;
     const node = { direction, children: [] };
     const el = new Proxy({}, { get: (_, method) => (...args) => {
+      if (method === "transition") (node.transitions ??= {})[args[0]] = args[1].duration;
+      if (method === "left" || method === "top" || method === "checked") node[method] = args[0];
+      if (method === "on_change") clicks.set(id, args[0]);
       if (method === "id") {
         id = args[0];
         elements.set(id, node);
       }
+      if (method === "children") node.children.push(...args[0].map(child => nodes.get(child)).filter(Boolean));
       if (method === "child" && nodes.has(args[0])) node.children.push(nodes.get(args[0]));
       if (method === "when" && args[0]) args[1](el);
-      if (method === "text_color") color = args[0];
+      if (method === "text_color") { color = args[0]; if (node.text) styles.push([node.text, color]); }
       if (method === "tooltip") tips.push(args[0]);
       if (method === "on_size_change") sizes.set(id, args[0]);
       if (method === "max_w") node.maxWidth = args[0];
@@ -157,7 +161,7 @@ function host() {
     nodes.set(el, node);
     return el;
   }
-  const cx = { notify() {}, stop_propagation() {}, spawn(fn) { tasks.push(fn(cx)); }, focus_handle: () => ({ release() {}, focus() {} }) };
+  const cx = { timer: { after(ms, fn) { timers.push({ ms, fn }); } }, notify() {}, stop_propagation() {}, spawn(fn) { tasks.push(fn(cx)); }, focus_handle: () => ({ release() {}, focus() {} }) };
   const input = { new: ({ value, placeholder }) => {
     const handlers = {};
     return {
@@ -172,8 +176,8 @@ function host() {
     InputState: input, TextareaState: input,
     props: () => ({ space: "s" }), openEditor: (path, ctx) => { h.editor = { path, ctx }; },
     Input: { new: element }, NumberInput: { new: element }, Textarea: { new: element }, appHome: () => "/app",
-    Popup: { new: element }, Select: { new: element },
-    ScrollHandle: { new: () => ({ scroll_to_item: i => jumps.push(i), release() {} }) },
+    Radio: { new: id => element().id(id) }, Popup: { new: element }, Select: { new: element },
+    ScrollHandle: { new: () => ({ offset: () => ({ x: 0, y: 0 }), scroll_to_item: i => jumps.push(i), release() {} }) },
     settings: () => ({ zoom: h.zoom }), terminals: () => h.terminals,
     Date: class extends Date { static now() { return h.now; } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
@@ -207,7 +211,7 @@ function host() {
   const live = new Map([["fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
     labels, colors, scroll, tips, styles, widths, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
-    elements, live, cx, pulses, reads: [], revision: "opaque-1", now: Date.parse(today) + 300000,
+    elements, live, cx, pulses, keys, timers, reads: [], revision: "opaque-1", now: Date.parse(today) + 300000,
     async open(layout, root = "/repo") {
       h.part = new TicketsPart(root, layout && { layout });
       h.part.poll(cx);
@@ -221,7 +225,7 @@ function host() {
       pulses.length = labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
       sizes.clear(); fields.clear(); keys.clear();
       clicks.clear(); elements.clear();
-      h.part.render({ doing: "blue", attention: "warning", review: "purple", ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
+      h.part.render({ ...imports.directorTheme(null, h.reducedMotion), muted: "dim", danger: "red", working: "green", doing: "blue", attention: "warning", review: "purple", ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
     },
     async resize(size, id = "viewport") {
       sizes.get("cxt-" + id)(size, cx);
@@ -273,17 +277,17 @@ test("List, Board and editor prefer the live dev number and keep the ticket numb
     const terminal = h.live.get("fix");
     Object.assign(terminal, { number: "7", task: "Fix login" });
     await h.open(layout);
-    assert.ok(h.labels.includes("Dev #7"));
-    assert.ok(!h.labels.includes("Dev #2") && !h.labels.includes("fix") && !h.labels.includes("Fix login"));
+    assert.ok(h.labels.includes("Dev 07"));
+    assert.ok(!h.labels.includes("Dev 02") && !h.labels.includes("fix") && !h.labels.includes("Fix login"));
     assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev #7 · fix · idle\nFix login"));
     assert.ok(h.tips.includes("Reported by Dev #7 5 min ago"));
     await h.click(layout === "panel" ? "T-1-edit" : "card-T-1");
     const copies = layout === "board" ? 2 : 1;
-    assert.equal(h.labels.filter(s => s === "Dev #7").length, copies);
+    assert.equal(h.labels.filter(s => s === "Dev 07").length, copies);
     assert.equal(h.tips.filter(s => s === "Owner: Dev\nNow: unknown\nLast dev: Dev #7 · fix · idle\nFix login").length, copies);
     terminal.number = "0";
     await h.render();
-    assert.equal(h.labels.filter(s => s === "Dev #2").length, copies);
+    assert.equal(h.labels.filter(s => s === "Dev 02").length, copies);
     h.live.clear();
     await h.render();
     assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nlast: Dev #2 · fix · stopped"));
@@ -316,7 +320,7 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
   const h = host();
   await h.open("board");
   await h.click("width-default");
-  assert.deepEqual(h.labels.slice(0, 8), ["Director Board", "6 open", "Board", "List", "To decide · 0", "Filters · 0", "+ New", "Show done"]);
+  assert.deepEqual(h.labels.slice(0, 5), ["Director Board", "6 open", "Board", "List", "To decide · 0"]);
   assert.equal(h.elements.get("cxt-header").direction, "row");
   assert.ok(!h.labels.includes("T-4"));
   assert.ok(!h.clicks.has("cxt-T-1-edit"));
@@ -339,9 +343,9 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
   for (const label of ["Task 3", "NOW", "PAUSED"]) assert.ok(h.labels.includes(label), label);
   assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · fix · idle"));
   assert.equal(h.tips.filter(label => label === "Owner: You\nNow: unknown").length, 2);
-  assert.ok(!h.labels.includes("You"));
-  assert.ok(h.colors.includes("#4E8DEB14"));
-  assert.equal(h.labels[h.labels.lastIndexOf("todo") + 1], "4");
+  assert.ok(h.labels.includes("You"));
+  assert.ok(!h.colors.includes("#4E8DEB14"));
+  assert.equal(h.labels[h.labels.lastIndexOf("To do") + 1], "4");
   await h.click("filters");
   await h.click("now");
   await h.click("filters");
@@ -351,8 +355,8 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
   assert.ok(h.labels.includes("Filters · 1"));
   await h.resize({ width: 352 });
   assert.deepEqual(h.cards(), ["T-3", "T-12"]);
-  assert.ok(!h.labels.includes("backlog"));
-  assert.equal(h.labels[h.labels.lastIndexOf("todo") + 1], "1");
+  assert.ok(!h.labels.includes("Backlog"));
+  assert.equal(h.labels[h.labels.lastIndexOf("To do") + 1], "1");
   assert.equal(h.commands.length, 1, "filtering reuses the polling snapshot");
 });
 
@@ -370,7 +374,7 @@ test("Board List keeps the same groups, counts and filters and restores the mode
   assert.deepEqual(h.cards(), []);
   assert.deepEqual([...h.elements.keys()].filter(k => k.startsWith("cxt-section-")),
     ["backlog", "todo", "doing", "blocked", "review"].map(s => "cxt-section-" + s));
-  assert.equal(h.labels[h.labels.indexOf("todo") + 1], "4");
+  assert.equal(h.labels[h.labels.indexOf("To do") + 1], "4");
   assert.ok(h.labels.includes("Filters · 0"));
   await h.click("section-todo");
   assert.deepEqual(h.rows(), ["T-1", "T-12"]);
@@ -403,11 +407,11 @@ test("Board width Auto fits columns and the list to the space left by the drawer
   const h = host();
   await h.open("board");
   const header = h.labels.slice(0, 11);
-  assert.deepEqual(header.slice(-4), ["Show done", "Board layout", "Default", "Auto"]);
+  assert.deepEqual(header.slice(-6), ["Board layout", "Default", "Auto", "Filters · 0", "Show done", "+ New ticket"]);
   assert.ok(h.styles.some(([s, color]) => s === "Board layout" && color === "dim"));
   assert.ok(h.tips.includes("Fixed-width columns") && h.tips.includes("Fit columns to the window"));
-  assert.equal(h.elements.get("cxt-header").children.at(-1), h.elements.get("cxt-width"));
-  assert.equal(h.elements.get("cxt-width").flex, "flex_1");
+  assert.equal(h.elements.get("cxt-header").children.at(-1), h.elements.get("cxt-new"));
+  assert.ok(h.elements.get("cxt-header").children.includes(h.elements.get("cxt-width")));
   await h.resize({ width: 2400 });
   const columns = () => h.elements.get("cxt-board").children.map(g => [g.width, g.flex, g.minWidth]);
   assert.deepEqual(columns(), Array(5).fill([undefined, "flex_1", 0]));
@@ -488,8 +492,9 @@ test("Board width Auto fits 3, 5 and 7 columns in the window at 1280 and 900 px,
           const titles = h.part.items.filter(item => h.cards().includes(item.id));
           assert.equal(titles.length, count, where);
           for (const item of titles) {
-            const title = h.elements.get(`cxt-card-${item.id}`).children[0].children[1];
-            assert.ok(title.truncate && title.minWidth === 0, where);
+            const title = h.elements.get(`cxt-card-${item.id}`).children[1];
+            assert.ok(title.children.length > 0 && title.children.length <= 2, where);
+            assert.ok(title.children.every(line => line.truncate && line.minWidth === 0), where);
           }
         }
         if (editing) await h.click("cancel");
@@ -519,7 +524,7 @@ test("Board List shows timing alongside progress, comments, owners and dependenc
   for (const width of [1200, 350]) {
     await h.resize({ width });
     assert.equal(h.elements.get("cxt-T-1-edit").direction, width >= 700 ? "row" : "column");
-    for (const label of ["Task 1", "Dev #7", "Lead", "You", "est 20m", "0%", "💬 2", "waits T-1", "NOW", "Ⅱ"])
+    for (const label of ["Task 1", "Dev 07", "Lead", "You", "Est. 20m", "0%", "💬 2", "waits T-1", "NOW", "Ⅱ"])
       assert.ok(h.labels.includes(label), label);
     assert.ok(h.styles.some(([s, color]) => s === "in doing 1h 05m" && color === "warning"));
     assert.ok(h.styles.some(([s, color]) => s === "T-5 canceled" && color === "red"));
@@ -731,7 +736,7 @@ test("an empty filter selection offers a way back after reload", async () => {
   for (const owner of ["lead", "dev", "user"]) await h.click("owners-" + owner);
   await h.open("board");
   assert.ok(h.labels.includes("Select an assignee to show tickets."));
-  assert.ok(!h.labels.includes("todo"));
+  assert.ok(!h.labels.includes("To do"));
   await h.click("filters");
   for (const status of ["todo", "backlog", "doing", "blocked", "review"]) await h.click("columns-" + status);
   await h.open("board");
@@ -774,12 +779,12 @@ test("List keeps progress inline and timing on hover, Board shows a compact foot
     assert.ok(h.tips.includes("Reported by the dev 5 min ago"));
     assert.ok(h.tips.includes("Reported by Lead"));
     for (const [label, expected] of [["blocked", "warning"], ["review", "purple"]])
-      assert.ok(h.styles.some(([s, color]) => s === label && color === expected), label);
+      assert.ok(board ? h.colors.includes(expected) : h.styles.some(([s, color]) => s === label && color === expected), label);
     if (board) {
       assert.ok(h.tips.includes("Time in doing (excluding pauses)"));
-      for (const label of ["est 20m", "·", "💬 2", "💬 1", "Missing key"])
+      for (const label of ["Est. 20m", "💬 2", "💬 1", "Missing key"])
         assert.ok(h.labels.includes(label), label);
-      for (const [label, expected] of [["14m", "dim"], ["1h 05m", "warning"], ["Missing key", "dim"]])
+      for (const [label, expected] of [["14m", "dim"], ["1h 05m", "warning"], ["Missing key", "warning"]])
         assert.ok(h.styles.some(([s, color]) => s === label && color === expected), label);
     } else {
       assert.ok(h.tips.some(t => t.includes("est 20m · Time in doing 1h 05m (excluding pauses) · 2 comments")));
@@ -966,9 +971,9 @@ test("List only offers row clicks, Show done and New, and only flags undelivered
   for (const board of [false, true]) {
     if (board) await h.open("board");
     assert.equal(h.labels.filter(s => s === "not sent").length, 2);
-    assert.ok(h.labels.includes("est 1h") && !h.labels.includes("0m"));
+    assert.ok(h.labels.includes(board ? "Est. 1h" : "est 1h") && !h.labels.includes("0m"));
     assert.ok(h.tips.includes("Owner: You\nNow: unknown"));
-    assert.ok(!h.labels.includes("You"));
+    assert.equal(h.labels.includes("You"), board);
   }
 });
 
@@ -1185,17 +1190,22 @@ test("To decide bounds long text and grows answer buttons without changing the s
   const descendants = node => [node, ...node.children.flatMap(descendants)];
   for (const id of ["D-1", "D-2"]) {
     const texts = descendants(h.elements.get("cxt-decision-" + id)).filter(n => n.text?.includes(label) || n.text === cost);
-    assert.equal(texts.length, 5); // Linked ticket, question, recommendation/choice, option, cost.
+    assert.equal(texts.length, id === "D-1" ? 3 : 5); // Linked ticket, question, recommendation/choice, option, cost.
     for (const node of texts) {
       assert.equal(node.minWidth, 0);
       assert.equal(node.maxWidth, "100%");
       assert.ok(node.wrap && !node.truncate);
     }
   }
+  await h.click("D-1-make");
   const button = h.elements.get("cxt-D-1-option-0");
+  assert.ok(descendants(button).some(node => node.text === label && node.wrap));
+  assert.ok(descendants(button).some(node => node.text === cost && node.wrap));
   assert.equal(button.maxWidth, "100%");
   assert.ok(button.autoHeight);
   await h.click("D-1-option-0");
+  assert.equal(h.commands.filter(c => c[2] === "decide").length, 0);
+  await h.click("answer-send");
   assert.ok(h.commands.find(c => c[2] === "decide").includes("--option=" + label));
 });
 
@@ -1205,12 +1215,15 @@ test("To decide bypasses filters and sends a single revision-bound answer with e
   await h.open("board");
   assert.ok(h.labels.includes("To decide · 1"));
   await h.click("view-decisions");
-  assert.ok(h.labels.includes("Which format?") && h.labels.includes("Two days"));
+  assert.ok(h.labels.includes("Which format?") && h.labels.includes("Make decision"));
   assert.ok(h.labels.includes("Recommended · CSV — Already supported"));
   await h.click("D-1-text");
+  assert.ok(h.labels.includes("Two days"));
   h.part.decisionDraft.text.set_value("   extra  detail ");
   h.saveError = "D-1 changed";
   await h.click("D-1-option-0");
+  assert.equal(h.commands.filter(c => c[2] === "decide").length, 0);
+  await h.click("answer-send");
   assert.ok(h.labels.includes("D-1 changed"));
   assert.deepEqual(h.commands[1].slice(2), ["decide", "answer", "--root", "/repo", "--json", "D-1",
     "--revision", "3", "--queue", "/app/data/claudex/ticket-queue.json", "--text=   extra  detail ", "--option=CSV"]);
@@ -1219,7 +1232,9 @@ test("To decide bypasses filters and sends a single revision-bound answer with e
   h.saveError = null;
   await h.click("decision-cancel");
   await h.open("board");
+  await h.click("D-1-make");
   await h.click("D-1-option-1");
+  await h.click("answer-send");
   assert.ok(h.commands.at(-2).includes("4"));
   assert.ok(h.commands.at(-2).includes("--option=XLSX"));
 });
@@ -1463,7 +1478,7 @@ test("the lead chip expires at 30 minutes even without a ticket write, including
     h.items = [ticket(1, "review", { assignee: "dev", dev: "gone", dev_number: 3, activity })];
     await h.open(layout);
     assert.ok(h.styles.some(([s, color]) => s === "Lead · reviewing" && color === "purple"));
-    assert.ok(h.colors.includes("dim") && !h.pulses.length);
+    assert.ok(h.styles.some(([s, color]) => s === "Last Dev #3" && color === "dim") && !h.pulses.length);
     assert.ok(h.tips.includes("Owner: Dev\nNow: Lead · reviewing\nlast: Dev #3 · gone · stopped"));
     await h.click(layout === "panel" ? "T-1-edit" : "card-T-1");
     assert.ok(h.labels.includes("Lead · reviewing"));
@@ -1497,7 +1512,7 @@ test("working overrides lead activity without hiding the owner, and warns about 
     assert.ok(h.tips.some(s => s.includes("interrupt may have failed")));
     assert.ok(!h.labels.includes("Lead · fixing"));
     await h.click(layout === "board" ? "card-T-1" : "T-1-edit");
-    assert.ok(h.labels.includes("Dev #7") && h.labels.includes("still working"));
+    assert.ok(h.labels.includes("Dev 07") && h.labels.includes("still working"));
     h.live.get("fix").state = "idle";
     h.draw();
     assert.ok(!h.labels.includes("still working") && !h.labels.some(s => s.startsWith("Dev working")));
@@ -1777,11 +1792,11 @@ test("unknown live status is dim on the Board and closed numbers stay historical
     await h.click("view-" + view);
     assert.equal(h.styles.filter(([label, color]) => label === "Last Dev #3" && color === "dim").length, 2);
     assert.equal(h.tips.filter(tip => tip.includes("last: Dev #3 · fix")).length, 2);
-    assert.ok(!h.labels.includes("Dev #7") && !h.tips.some(tip => tip.includes("Replacement")));
+    assert.ok(!h.labels.includes("Dev 07") && !h.tips.some(tip => tip.includes("Replacement")));
     assert.ok(!h.colors.includes("#4E8DEB14") && !h.pulses.length);
   }
   await h.click("T-1-edit");
-  assert.ok(!h.labels.includes("Dev #3") && !h.labels.includes("Dev #7"));
+  assert.ok(!h.labels.includes("Dev #3") && !h.labels.includes("Dev 07"));
 });
 
 test("CI distinguishes a target from a checked SHA and explains review only while in review", async () => {
@@ -1802,4 +1817,133 @@ test("CI distinguishes a target from a checked SHA and explains review only whil
   await h.open("panel");
   await h.click("done");
   assert.ok(h.tips.some(t => t.includes("Checked 1234567 · 1 d ago") && !t.includes("In review")));
+});
+
+test("column add selects its status, Esc returns and history is loaded only on demand", async () => {
+  const h = host();
+  h.items = [ticket(1, "backlog", { history: [{ by: "lead", at: today, field: "status", from: "todo", to: "backlog" }] })];
+  await h.open("board");
+  for (const status of ["todo", "backlog"]) {
+    await h.click("add-" + status);
+    assert.equal(h.part.form.status, status);
+    const drawer = h.elements.get("cxt-drawer");
+    assert.equal(drawer.transitions.left, 220);
+    assert.equal(drawer.left, 420);
+    h.timers.shift().fn(h.cx);
+    h.draw();
+    assert.equal(h.elements.get("cxt-drawer").left, 0);
+    h.keys.get("cxt-form")({ key: "escape" }, h.cx);
+    h.draw();
+    assert.ok(!h.part.form && h.elements.has("cxt-card-T-1"));
+  }
+  await h.click("T-1-more");
+  await h.click("menu-comment");
+  h.part.form.comment.set_value("My unsaved comment");
+  assert.equal(h.reads.length, 0);
+  await h.click("history");
+  assert.equal(h.reads.length, 1);
+  assert.ok(h.labels.includes("todo → backlog"));
+  await h.click("history");
+  assert.ok(!h.labels.includes("todo → backlog"));
+  assert.equal(h.part.form.comment.value(), "My unsaved comment");
+});
+
+test("only a saved move animates between scrolled columns, unless motion is reduced", async () => {
+  for (const reduced of [false, true]) {
+    const h = host();
+    h.reducedMotion = reduced;
+    h.items = [ticket(1, "backlog"), ticket(2, "todo")];
+    await h.open("board");
+    await h.resize({ width: 1200 });
+    const handles = new Map(h.part.scroll);
+    handles.get("todo").offset = () => ({ x: 0, y: 40 });
+    await h.resize({ height: 190 }, "card-T-2");
+    await h.click("card-T-1");
+    assert.equal(Boolean(h.elements.get("cxt-drawer").transitions), !reduced);
+    await h.status("todo");
+    h.part.form.title.set_value("Edited");
+    h.saveError = "Disk full";
+    await h.click("save");
+    assert.equal(h.part.form.title.value(), "Edited");
+    assert.ok(h.labels.includes("Retry"));
+    assert.ok(!h.part.move && h.part.byId.get("T-1").status === "backlog");
+    h.saveError = null;
+    h.beforeSet = () => { h.items[0] = ticket(1, "todo", { title: "Edited" }); };
+    await h.click("save");
+    assert.equal(h.part.byId.get("T-1").status, "todo");
+    for (const [key, handle] of handles) assert.equal(h.part.scroll.get(key), handle);
+    const key = "cxt-move-T-1";
+    if (reduced) {
+      assert.ok(!h.elements.has(key) && !h.part.move);
+      continue;
+    }
+    const start = h.elements.get(key);
+    assert.equal(start.top, 52);
+    assert.equal(start.transitions.left, 260);
+    h.timers.at(-1).fn(h.cx);
+    h.draw();
+    assert.ok(h.elements.get(key).left > start.left);
+    assert.equal(h.elements.get(key).top, 52 + 190 + 8 - 40);
+    assert.equal(h.timers.at(-1).ms, 260);
+    h.timers.at(-1).fn(h.cx);
+    h.draw();
+    assert.ok(!h.elements.has(key) && h.elements.has("cxt-card-T-1"));
+  }
+});
+
+test("decision cards link other tickets, preserve a pending answer across a stale revision and cancel via Esc", async () => {
+  const h = host();
+  h.items = [ticket(4, "review", { decisions: [{ ...decision, linked_tickets: ["T-4", "T-5"] }] }), ticket(5, "doing")];
+  await h.open("board");
+  assert.equal(h.labels.filter(label => label === "Decision").length, 2);
+  await h.click("T-5-more");
+  await h.click("menu-decision");
+  await h.click("D-1-open");
+  assert.equal(h.part.form.ticket.id, "T-4");
+  await h.click("cancel");
+  await h.click("D-1-make");
+  assert.ok(h.elements.get("cxt-D-1-option-0").checked);
+  assert.ok(h.labels.includes("This answers the product question only. No merge or push."));
+  await h.click("D-1-option-1");
+  assert.ok(!h.elements.get("cxt-D-1-option-0").checked && h.elements.get("cxt-D-1-option-1").checked);
+  h.part.decisionDraft.text.set_value("Still editing");
+  h.items[0].decisions = [{ ...decision, revision: 4 }];
+  h.part.refresh(h.cx);
+  await h.render();
+  assert.ok(!h.clicks.has("cxt-answer-send"));
+  assert.equal(h.part.decisionDraft.text.value(), "Still editing");
+  h.keys.get("cxt-answer")({ key: "escape" }, h.cx);
+  assert.equal(h.part.decisionDraft, null);
+  assert.ok(!h.commands.some(c => c[2] === "decide"));
+});
+
+test("text-only answers omit the recommendation and confirm after success", async () => {
+  const h = host();
+  h.items = [ticket(4, "review", { decisions: [decision] })];
+  await h.open("board");
+  await h.click("view-decisions");
+  await h.click("D-1-make");
+  await h.click("answer-custom");
+  assert.ok(!h.clicks.has("cxt-answer-send"));
+  h.part.decisionDraft.text.set_value("Neither");
+  h.draw();
+  h.items[0].decisions = [{ ...decision, status: "answered", answer: "Neither", revision: 4 }];
+  await h.click("answer-send");
+  const [cmd] = h.commands.filter(c => c[2] === "decide");
+  assert.ok(cmd.includes("--text=Neither") && !cmd.some(s => s.startsWith("--option=")));
+  assert.equal(h.elements.get("cxt-sent").transitions.opacity, 320);
+  assert.ok(h.labels.includes("To decide · 0") && h.labels.includes("Decision sent"));
+});
+
+test("the Board uses the comment from the latest block, even after a later note", async () => {
+  const h = host();
+  const blocked = ticket(1, "blocked", { comments: [
+    { at: earlier, text: "Waiting for a quote", by: "lead" },
+    { at: today, text: "Reminder", by: "lead" },
+  ], history: [{ field: "status", from: "doing", to: "blocked", at: earlier }] });
+  h.items = [blocked];
+  await h.open("board");
+  for (let i = 0; i < 2; i++) { h.part.poll(h.cx); await h.render(); }
+  assert.equal(h.reads.length, 1);
+  assert.ok(h.styles.some(([label, color]) => label === "Waiting for a quote" && color === "warning"));
 });

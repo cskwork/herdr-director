@@ -317,7 +317,7 @@ test("dev startup expires two minutes from binding even with edits and no furthe
   part.lastAt = now;
   const render = () => {
     labels.length = tooltips.length = loops.length = 0;
-    part.render({}, imports.div, live);
+    part.render(imports.directorTheme(), imports.div, live);
     return labels.filter(label => ["dev starting", "dev stopped"].includes(label));
   };
   assert.deepEqual(render(), ["dev starting"]);
@@ -350,7 +350,7 @@ test("queued requests and waits do not mask missing devs", () => {
   part.byId = new Map();
   const badges = changes => {
     labels.length = 0;
-    part.row({}, { ...ticket, ...changes }, new Map());
+    part.row(imports.directorTheme(), { ...ticket, ...changes }, new Map());
     return labels.filter(label => ["queued", "dev starting", "dev stopped"].includes(label)).sort();
   };
   for (const notify_lead of ["new", "now", "reopen", "implement"]) {

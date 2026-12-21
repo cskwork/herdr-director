@@ -101,11 +101,11 @@ export function toggle(t, id, text, checked, change, disabled = false) {
       .child(div().min_w(0).whitespace_normal().child(text)));
 }
 
-export function activitySignal(t, state) {
+export function activitySignal(t, state, color = t.working) {
   const active = state === "working";
   const signal = h_flex().items_center().flex_none().gap(2).h(14);
   for (const height of [5, 10, 6, 14, 9, 4]) {
-    const bar = div().w(2).h(height).rounded(1).bg(active ? t.working : t.muted);
+    const bar = div().w(2).h(height).rounded(1).bg(active ? color : t.muted);
     if (active && !t.reducedMotion && bar.loop)
       bar.loop("height", { from: height / 2, to: height, period: motionMs.activityCycle, easing: "ease-in-out" });
     signal.child(bar);
