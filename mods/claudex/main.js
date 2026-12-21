@@ -23,7 +23,7 @@
 //   {space, folder}                      main: the bar (also shows layout progress), the layout, the status poller
 //   {space, folder, part: "head", slot}  header of the lead ("lead") or of the feed ("feed")
 //   {space, folder, part: "settings"}    settings popup
-//   {space, folder, part: "files"}       the side panel (pane "Director files", right): changed files and +/− lines of
+//   {space, folder, part: "files"}       the side panel (pane "Inspector", right): changed files and +/− lines of
 //                                        the main checkout or a dev's worktree, tickets, and a Plan usage card
 //                                        (files.js, git parsers in gitstat.js)
 //   {space, folder, part: "board"}       full-tab ticket board (tickets.js)
@@ -38,8 +38,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
-import { agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
-import { buttonSize, paneHeader, radius } from "./director.js";
+import { agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, engineIcon, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
+import { buttonSize, devEngine, paneHeader, radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { renderBrief } from "./brief.js";
 import { FilesPart } from "./files.js";
@@ -77,8 +77,8 @@ function clearLegacy(cx) {
   });
 }
 const isHead = (p) => p?.mod === MOD && Object.values(HEAD).includes(p?.name);
-const FILES_NAME = "Director files";         // the Files column pane (recognised by its name, like the headers)
-const isFiles = (p) => p?.mod === MOD && [FILES_NAME, "Claudex files"].includes(p.name);
+const FILES_NAME = "Inspector";              // the Files column pane (recognised by its name, like the headers)
+const isFiles = (p) => p?.mod === MOD && [FILES_NAME, "Director files", "Claudex files"].includes(p.name);
 const BOARD_TITLE = "Director Board";
 const decisionCount = tickets => tickets?.error ? 0
   : TicketsPart.decisionCount((tickets?.items || []).flatMap(t => t.decisions || []));
@@ -3454,7 +3454,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const devs = this.devs(terminals());
     this.board.limit = awayLimit(this.board.projectLimit, live.get(this.spaceId)?.away);
     this.board.used = devs.length;
-    const liveDevs = TicketsPart.liveDevs(this.board.root, devs, engine => this.engineTint(t, engine));
+    const liveDevs = TicketsPart.liveDevs(this.board.root, devs, d => this.statusOf(d.address));
     const content = this.board.render(t, FilesPart.prototype.seg.bind(this.board), liveDevs);
     return v_flex().size_full().min_h(0).on_size_change((size, cx) => this.measureBar(size, cx))
       .child(this.navigation(t)).child(div().flex_1().min_h(0).child(content));
@@ -4126,7 +4126,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .bg(t.panel).text_color(t.text).text_size(12).child(team);
     const addr = this.shownDev();
     const cards = this.reviewState()?.cards;
-    const running = cards?.root && TicketsPart.liveDevs(cards.root, devs);
+    const running = cards?.root && TicketsPart.liveDevs(cards.root, devs, d => status?.[d.address]);
     const draw = (dev, opened, taken) => this.devBanner(t, dev, status?.[dev.address], roles, opened,
       this.devWork(dev, cards, running), cx, taken);
     if (addr) {
@@ -4143,7 +4143,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const m = live.get(this.spaceId)?.away;
     const showReturn = m && !awayActive(m) && !m.returned_at;
     const filter = this.teamFilter;
-    const visible = filter ? devs.filter(dev => (status?.[dev.address]?.engine || dev.labels?.[ENGINE] || roles?.dev.engine) === filter) : devs;
+    const visible = filter ? devs.filter(dev => devEngine(dev, status?.[dev.address]) === filter) : devs;
     const attached = new Set(panes().map(p => p.terminal));
     const list = v_flex().id("claudex-dev-list").flex_1().min_h(0).overflow_y_scrollbar()
       .p(this.denseTeam ? 8 : 12).gap(8)
@@ -4164,7 +4164,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       for (const task of pending) {
         const lost = disconnected.find(d => d.labels["claudex.slug"] === task.dev
           && (!task.dev_instance || task.dev_instance === d.labels["claudex.instance"]));
-        list.child(this.ticketCard(t, task, null, lost ? { ...task, pending: "disconnected" } : task));
+        list.child(this.ticketCard(t, task, null, lost ? { ...task, pending: "disconnected", engine: devEngine(lost) } : task));
       }
     }
     return root.child(list);
@@ -4181,8 +4181,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const root = card(t, selected).id(key).flex_none().gap(4).px(12).py(8);
     if (branch) hover(t, root.cursor_pointer(), this, key, t.hover, 12)
       .tooltip([`${id} · ${title}`, last, `Show ${branch} in Files`].filter(Boolean).join("\n")).on_click(() => this.pickReview(branch));
-    const caption = terminal?.engine ? this.paneEngine(terminal.engine) : branch || dev || "Dev";
-    root.child(bannerLine().child(agentTile(t, number, 32, { caption, history }).when(last, el => el.tooltip(last)))
+    const engine = terminal?.engine || task?.engine;
+    const caption = engine ? this.paneEngine(engine) : branch || dev || "Dev";
+    root.child(bannerLine().child(agentTile(t, number, 32, { engine, caption, history }).when(last, el => el.tooltip(last)))
       .child(div().flex_1()).child(statusPill(t, state).bg(t.panel).when(task?.waiting || task?.queueTip, el => el.tooltip(task.waiting || task.queueTip))))
       .child(this.taskLine(t, id, title, this.project, dev, id, (history ? "Last " : "") + numberedTitle(number, id)));
     const progress = ["doing", "blocked", "review"].includes(task?.status) && ticketProgress(task);
@@ -4219,7 +4220,8 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       .sort((a, b) => rank(a) - rank(b));
     const counts = new Map(), members = new Map();
     for (const d of devs) {
-      const key = status?.[d.address]?.engine || d.labels?.[ENGINE] || dev.engine;
+      const key = devEngine(d, status?.[d.address]);
+      if (!key) continue;
       counts.set(key, (counts.get(key) || 0) + 1);
       members.set(key, [...(members.get(key) || []), d]);
     }
@@ -4265,6 +4267,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const id = "claudex-filter-" + a.key;
     return chip(t, this.engineName(a.key), active).id(id).h(20).py(0).px(6).flex().items_center()
       .text_size(11).max_w(160).cursor_pointer().hover(s => s.bg(t.hover))
+      .child(engineIcon(t, a.key, 14))
       .when(!active && a.default, el => el.border_color(t.muted))
       .when(!a.installed, el => el.opacity(0.45))
       .when(a.count > 0, el => el.child(data(t, a.count, 11).pl(4)))
@@ -4299,7 +4302,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     if (!agents.some(a => a.key === this.teamFilter)) this.teamFilter = null;
     const width = this.headW ?? Infinity, stacked = this.stacked !== false, gap = 6;
     const chars = (text) => Math.ceil(String(text).length * 6.5);
-    const badgeW = (a) => Math.min(160, 14 + chars(this.engineName(a.key)) + (a.count ? 4 + chars(a.count) : 0));
+    const badgeW = (a) => Math.min(160, 28 + chars(this.engineName(a.key)) + (a.count ? 4 + chars(a.count) : 0));
     const accountW = (a) => a.account ? Math.min(210, Math.max(52, 14 + chars(a.account.label))) + gap : 0;
     // Padding, then on one line also Devs, the counts, the MULTI badge and pill, and the Settings control.
     const used = stacked ? 16 : 16 + 108 + chars(counts.label) + 24 + 3 * gap + (multi ? 140 : 0);
@@ -4341,7 +4344,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
 
   devBanner(t, dev, st, roles, opened, { ticket, progress } = {}, cx, taken = false) {
     const width = Math.min((this.headW ?? Infinity) - (opened ? 40 : 48), CARD_W);
-    const engine = st?.engine || dev.labels?.[ENGINE] || roles?.dev.engine;
+    const engine = devEngine(dev, st);
     const cards = this.reviewState()?.cards, number = devNumber(dev, cards);
     const title = devLabel(dev, cards), slug = devSlug(dev);
     const state = paneStatus(stateOf(dev) || st?.state, st, ticket, dev.state);
@@ -4361,7 +4364,7 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       caption += " · " + (st?.mode || saved?.agents?.[engine]?.mode || saved?.mode || "yolo");
       engineTip += "\n" + (st?.mode ? "Reported mode" : "Configured mode. A launch override may differ.");
     }
-    const identity = agentTile(t, number, dense ? 32 : 36, { caption }).when(engineTip, el => el.tooltip(engineTip));
+    const identity = agentTile(t, number, dense ? 32 : 36, { engine, caption }).when(engineTip, el => el.tooltip(engineTip));
     root.child(bannerLine().child(identity).child(div().flex_1())
       .child(statusPill(t, state).bg(t.panel).when(ticket?.waiting, el => el.tooltip(ticket.waiting))));
     root.child(this.taskLine(t, ticket?.id, ticket?.title || dev.labels?.[TASK] || dev.name || dev.address,
@@ -4424,7 +4427,10 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
     const running = cards?.root && TicketsPart.liveDevs(cards.root, teamDevs);
     const teamStates = teamDevs.map(dev => {
       const { ticket } = this.devWork(dev, cards, running), status = pub.status?.[dev.address];
-      return { label: devShort(dev, cards), state: paneStatus(stateOf(dev) || status?.state, status, ticket, dev.state) };
+      const number = devNumber(dev, cards), engine = devEngine(dev, status);
+      const label = number ? `Dev ${String(number).padStart(2, "0")}` : devShort(dev, cards);
+      return { label, engine, name: engine && this.paneEngine(engine, status?.engine_name),
+        state: paneStatus(stateOf(dev) || status?.state, status, ticket, dev.state) };
     });
     return v_flex().size_full().bg(t.panel).text_color(t.text).font_family(t.type.ui)
       .child(header)

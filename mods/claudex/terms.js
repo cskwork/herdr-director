@@ -1,11 +1,8 @@
 // Director: the words each engine uses for its own settings, and small formatters for the headers.
-// Pure module (no imports): testable with node.
+import { agentIdentity } from "./director.js";
 
 export function engineTint(key, t) {
-  if (key === "claude") return t.action;
-  if (key === "codex") return t.doing;
-  if (key === "agy") return t.review;
-  return t.secondary;
+  return agentIdentity(t, key).color;
 }
 
 export function engineReview(engine) {

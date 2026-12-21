@@ -1,15 +1,15 @@
-// The side panel of a Director tab (copy {space, folder, part: "files"}, pane "Director files"): its Files tab shows the
+// The side panel of a Director tab (copy {space, folder, part: "files"}, pane "Inspector"): its Files tab shows the
 // changed files and their +/− lines of the main checkout or of a dev's worktree, its Tickets tab the project's tickets,
 // and a Plan usage card at the bottom each polled account's 5h and weekly usage (view.planUsage(): no poll of its own).
-// Dots on each worktree chip show which dev works where (a dev's terminal cwd under a `git worktree list` path).
+// Marks and status dots on each worktree chip show which dev works where (a dev's terminal cwd under a `git worktree list` path).
 // Click a file to edit it in Director's editor.
 // Stats: the main checkout is measured against HEAD (the empty tree before the first commit); a dev worktree from
 // merge-base(HEAD, <main checkout branch>) by default (its commits plus its uncommitted work), or against HEAD.
 // Untracked files count all their lines as added. Every git call is read-only (READ, see gitstat.js).
 // Refresh: watch the shown worktree, poll Git every 10 s and the project ticket count every 2 s on either tab.
 // Must not import main.js: the view it gets is the main class's instance (devs(), folder(), space(), onScreen()).
-import { agentTile, badge, button, smallButton, data, hover, iconButton, initControls, navTab, panelHeader, progressBar, releaseControls, transition } from "./components.js";
-import { buttonSize, radius } from "./director.js";
+import { agentTile, badge, button, smallButton, data, engineIcon, hover, iconButton, initControls, navTab, paneBanner, progressBar, releaseControls, transition } from "./components.js";
+import { buttonSize, devEngine, paneHeader, radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input, InputState } from "gpui-base";
@@ -580,7 +580,7 @@ export class FilesPart {
   }
 
   devTag(t, d, live = TicketsPart.liveDevs(this.tickets?.root || this.mainPath, [d])) {
-    const st = termState(d), eng = d.labels?.["claudex.engine"];
+    const st = termState(d), eng = devEngine(d, this.view.statusOf?.(d.address));
     const slug = d.labels?.["claudex.slug"];
     const tickets = this.tickets?.error ? [] : (this.tickets?.open || []).filter(ticket =>
       TicketsPart.matchDev(ticket, live)?.address === d.address);
@@ -589,14 +589,14 @@ export class FilesPart {
       ?? tickets.map((ticket) => TicketsPart.devNumber(ticket.dev_number)).find(Boolean);
     const name = number ? `Dev #${number}` : d.name || slug || d.address;
     const identity = slug && name !== `cx-${slug}` && name !== slug ? `${name} · ${slug}` : name;
-    const lines = [`${identity} · ${eng ? this.view.engineName(eng) : "dev"} · ${st || "unknown"}`];
+    const lines = [`${identity} · ${eng ? this.view.engineName(eng) : "Unknown engine"} · ${st || "unknown"}`];
     if (task && task !== slug && !tickets.some((ticket) => ticket.title === task)) lines.push(task);
     for (const ticket of tickets) lines.push(`${ticket.id} · ${ticket.title}`);
     const tip = lines.join("\n");
     const dot = div().id(`cxf-dev-${d.address}`).size(6).flex_none().rounded_full().tooltip(tip)
       .bg(st === "working" ? t.working : st === "blocked" ? t.ansi3 : t.dim)
       .when(st === "working" && !t.reducedMotion, (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }));
-    return { dot, tip, name, number, tickets, address: d.address,
+    return { dot, engine: eng, tip, name, number, tickets, address: d.address,
       slug: slug && live.get(slug)?.address === d.address ? slug : null };
   }
 
@@ -630,7 +630,7 @@ export class FilesPart {
     const name = this.worktreeName(w);
     const tip = [isMain ? "Main checkout" : "", w.path, w.branch ? `Branch ${w.branch}` : w.detached ? "Detached HEAD" : "",
       ...tags.map((tag) => tag.tip)].filter(Boolean).join("\n");
-    const label = h_flex().gap(4).min_w(0).items_center().children(tags.map(tag => tag.dot))
+    const label = h_flex().gap(4).min_w(0).items_center().children(tags.flatMap(tag => [tag.dot, engineIcon(t, tag.engine)]))
       .child(div().min_w(0).truncate().child(name));
     return smallButton(t, this, `cxf-wt-${w.path}`, label, (_, cx) => this.select(w.path, cx))
       .max_w_full().border_color(on ? t.action : t.stroke)
@@ -721,32 +721,7 @@ export class FilesPart {
       .child(Scrollbar.vertical(id).absolute().inset_0());
   }
 
-  place(t, w, agent) {
-    const block = v_flex().flex_none().px(16).pt(12).pb(4).gap(8);
-    if (this.local) return block.tooltip(this.sel).child(data(t, this.sel).truncate().text_ellipsis_middle())
-      .child(div().text_color(t.secondary).child("Local folder outside Git"));
-    const branch = w.branch || `detached ${w.head?.slice(0, 7) || "HEAD"}`;
-    const title = h_flex().items_center().gap(8).min_w(0).h(28);
-    if (agent) {
-      title.child(agentTile(t, agent.number, 28))
-        .when(!agent.number, el => el.child(div().min_w(0).truncate().child(agent.tag?.name || agent.slug)))
-        .when(!agent.tag, el => el.child(badge(t, "Review", t.review)))
-        .child(div().flex_1())
-        .when(Boolean(agent.ticket), el => el.child(data(t, agent.ticket.id).text_color(t.secondary).tooltip(agent.ticket.title)));
-      if (agent.tag) title.tooltip(agent.tag.tip);
-    } else {
-      title.child(div().flex_1().min_w(0).truncate().font_semibold().text_size(t.type.control).child(base(this.mainPath)))
-        .child(badge(t, w.path === this.mainPath ? "Main checkout" : "Worktree"));
-    }
-    return block.child(title)
-      .child(h_flex().gap(8).items_center().text_color(t.secondary)
-        .tooltip(`Git · ${base(this.mainPath)}\n${w.path}\n${branch}\nTickets: ${this.tickets?.path}`)
-        .child(svg("mods/claudex/brand/branch.svg").size(16).flex_none())
-        .child(data(t, w.branch ? this.worktreeName(w) : branch)
-          .min_w(0).truncate().text_ellipsis_middle()));
-  }
-
-  header(t, w) {
+  header(t, w, agent, editing) {
     const actions = [iconButton(t, this, "cxf-refresh", this.loading ? "…" : "⟳", "Refresh now", (_, cx) => {
       if (this.ready) { this.tickets?.refresh(cx); this.refresh(cx); }
       cx.notify();
@@ -762,7 +737,33 @@ export class FilesPart {
     if (!props()?.overlay && !this.tickets?.form && !this.tickets?.saving && !this.newFile)
       actions.push(iconButton(t, this, "cxf-collapse", "×", "Hide Inspector · reopen from the top bar", () => this.collapse())
         .accessibility_label("Hide Inspector").text_size(buttonSize.icon).font_normal());
-    return panelHeader(t, "Inspector", { actions }).py(8).gap(4);
+    // Herdr already labels the pane. Only a standalone overlay needs its own heading.
+    const block = paneBanner(t, "cxf-header", false);
+    const title = h_flex().flex_none().items_center().gap(4).h(buttonSize.height).min_w(0);
+    if (props()?.overlay) title.child(div().font_semibold().child("Inspector"));
+    if (!this.ready || editing || (!this.local && !w))
+      return block.child(title.child(div().flex_1()).children(actions));
+    if (this.local) return block.tooltip(this.sel)
+      .child(title.child(data(t, this.sel).flex_1().min_w(0).truncate().text_ellipsis_middle()).children(actions))
+      .child(div().text_color(t.secondary).child("Local folder outside Git"));
+    const branch = w.branch || `detached ${w.head?.slice(0, 7) || "HEAD"}`;
+    const detail = h_flex().gap(8).items_center().h(paneHeader.metrics).min_w(0).text_color(t.secondary)
+      .tooltip(`Git · ${base(this.mainPath)}\n${w.path}\n${branch}\nTickets: ${this.tickets?.path}`)
+      .child(svg("mods/claudex/brand/branch.svg").size(16).flex_none())
+      .child(data(t, w.branch ? this.worktreeName(w) : branch).flex_1().min_w(0).truncate().text_ellipsis_middle());
+    if (agent) {
+      const dev = h_flex().items_center().flex_1().min_w(0).gap(8)
+        .child(agentTile(t, agent.number, paneHeader.title, { engine: agent.tag?.engine }))
+        .when(!agent.number, el => el.child(div().min_w(0).truncate().child(agent.tag?.name || agent.slug)));
+      if (agent.tag) dev.tooltip(agent.tag.tip);
+      title.child(dev);
+      if (!agent.tag) detail.child(badge(t, "Review", t.review).py(1));
+      if (agent.ticket) detail.child(data(t, agent.ticket.id).tooltip(agent.ticket.title));
+    } else {
+      title.child(div().flex_1().min_w(0).truncate().font_semibold().text_size(t.type.control).child(base(this.mainPath)));
+      detail.child(badge(t, w.path === this.mainPath ? "Main checkout" : "Worktree").py(1));
+    }
+    return block.child(title.children(actions)).child(detail);
   }
 
   tabs(t, agent) {
@@ -790,16 +791,15 @@ export class FilesPart {
     const agent = w && this.inspectorAgent(w, tags.get(w.path) || []);
     const editing = this.showTickets && (this.tickets?.form || this.tickets?.saving);
     const root = v_flex().id("cxf").size_full().min_h(0).overflow_hidden().bg(t.panel).text_color(t.text)
-      .font_family(t.type.ui).text_size(12.5).border_1().border_color(t.stroke).rounded(radius.panel)
-      .child(this.header(t, w));
-    if (!this.ready) return root;
+      .font_family(t.type.ui).text_size(12.5);
+    const header = this.header(t, w, agent, editing);
+    if (!this.ready) return root.child(header);
     const pending = w && !this.showTickets && !this.stats && this.loading;
     const body = v_flex().id("cxf-inspection").flex_1().min_h(0).overflow_hidden()
       .opacity(pending && !t.reducedMotion ? 0.65 : 1);
-    if (!editing && (this.local || w)) body.child(this.place(t, w, agent));
-    body.child(this.tabs(t, agent));
+    body.child(header).child(this.tabs(t, agent));
     if (this.showTickets && this.tickets) {
-      const live = TicketsPart.liveDevs(this.tickets.root, this.devs(), engine => this.view.engineTint(t, engine));
+      const live = TicketsPart.liveDevs(this.tickets.root, this.devs(), d => this.view.statusOf?.(d.address));
       body.child(this.tickets.render(t, this.seg.bind(this), live));
     } else {
       this.renderFiles(body, t, w, tags);
@@ -831,6 +831,7 @@ export class FilesPart {
     const id = `cxf-usage-${row.engine}-${index}`;
     return v_flex().id(id).gap(4).py(4).tooltip(tip)
       .child(h_flex().gap(8).items_center()
+        .child(engineIcon(t, row.engine, 18))
         .child(div().flex_none().text_size(13).font_semibold().child(row.name))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(cut(row.account?.label ?? "default", 28)))
         .child(div().flex_none().text_color(usageColor(t, status?.level, t.secondary)).child(status?.label ?? "")))

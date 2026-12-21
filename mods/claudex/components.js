@@ -143,22 +143,27 @@ export function statusPill(t, state, text) {
       : icon ? label(t, icon) : activitySignal(t, state)).child(label(t, text || title, 13).font_semibold());
 }
 
-export function agentTile(t, number, size = 36, { caption, history } = {}) {
-  const agent = agentIdentity(t, number);
-  const tile = row().flex_none().size(size).justify_center().rounded(Math.round(size * 0.3));
-  if (agent) tile.bg(agent.color + "22").child(svg("mods/claudex/brand/" + agent.symbol + ".svg").size(size).text_color(agent.color));
-  else tile.bg(t.selected).text_color(t.muted).child(data(t, "?"));
-  if (!agent && !caption) return tile;
-  const name = (history ? "Last " : "") + "Dev " + String(agent?.number).padStart(2, "0");
+export function engineIcon(t, engine, size = 16) {
+  const { symbol, color } = agentIdentity(t, engine);
+  return directorIcon(t, symbol, color, size);
+}
+
+export function agentTile(t, number, size = 36, { engine, caption, history } = {}) {
+  const { symbol, color } = agentIdentity(t, engine);
+  const tile = row().flex_none().size(size).justify_center().rounded(Math.round(size * 0.3))
+    .bg(color + "22").child(directorIcon(t, symbol, color, size));
+  const numbered = /^[1-9]\d*$/.test(String(number)) && Number.isSafeInteger(Number(number));
+  if (!numbered && !caption) return tile;
+  const name = (history ? "Last " : "") + "Dev " + String(number).padStart(2, "0");
   if (!caption) return row().flex_none().child(tile).child(data(t, name).text_color(t.text));
   return row().child(tile).child(v_flex().min_w(0)
-    .when(agent, el => el.child(label(t, name).truncate().font_semibold().text_color(history ? t.muted : t.text)))
+    .when(numbered, el => el.child(label(t, name).truncate().font_semibold().text_color(history ? t.muted : t.text)))
     .child(label(t, caption, 12).truncate().text_color(t.secondary)));
 }
 
 export const card = (t, selected = false) => v_flex().min_w(0).gap(12).p(16).rounded(radius.card)
   .border_1().border_color(selected ? t.action : t.stroke).bg(t.tile).text_color(t.text).font_family(t.type.ui);
-// Both native panes reserve the same title and metrics rows, even while status is loading.
+// All three panes reserve the same header height, even while status is loading.
 export function paneBanner(t, id, stacked) {
   return v_flex().id(id).w_full().h(paneHeader.height).max_h("100%").flex_none().overflow_hidden()
     .px(paneHeader.inset).pt(stacked ? paneHeader.gap : 0).gap(paneHeader.gap)

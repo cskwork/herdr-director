@@ -1,7 +1,7 @@
 // The lead header grows into this view. Only the composer can request a terminal send.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { button, smallButton, card, emptyState, sectionLabel, statusPill } from "./components.js";
+import { button, smallButton, card, emptyState, engineIcon, sectionLabel, statusPill } from "./components.js";
 import { TicketsPart } from "./tickets.js";
 import { buttonSize, radius, type } from "./director.js";
 
@@ -81,7 +81,8 @@ export function renderBrief(t, view, brief, team, message, navigate, date) {
     body.child(TicketsPart.prototype.decisionCard.call(board, t, decision).p(narrow ? 12 : 16));
   results.forEach(showUpdate);
   if (team.length) body.child(v_flex().flex_none().gap(8).child(source("Herdr · Dev team"))
-    .child(h_flex().flex_wrap().gap(8).children(team.map(({ label, state }) => h_flex().items_center().gap(4)
+    .child(h_flex().flex_wrap().gap(8).children(team.map(({ label, state, engine, name }) => h_flex().items_center().gap(4)
+      .tooltip(`${label} · ${name || "Unknown engine"}`).child(engineIcon(t, engine, 20))
       .child(div().text_size(type.control).child(label)).child(statusPill(t, state))))));
   waits.forEach(showUpdate);
   if (handoff?.text) body.child(card(t).flex_none().child(source("Handoff · lead-state.md", handoff.at))

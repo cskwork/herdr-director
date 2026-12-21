@@ -16,8 +16,8 @@ const lead = { engine: "claude", limits: [five, week], model: "Opus", effort: "h
   cost_usd: 2, skill: "claudex", context: { percent: 42 }, account: { label: "long-account@example.org" } };
 const dev = { ...lead, engine: "codex", limits: [week], model: "GPT", tokens: { total: 1234 } };
 
-function element() {
-  const node = { kids: [], attrs: {} };
+function element(path) {
+  const node = { path, kids: [], attrs: {} };
   const el = new Proxy(node, { get(target, key) {
     if (key in target) return target[key];
     return (...args) => {
@@ -55,6 +55,20 @@ function render(slot, width, stacked, { zoom = 1, opened = false, status = lead,
 }
 
 const labels = nodes => nodes.flatMap(el => el.kids.filter(child => typeof child === "string"));
+
+test("the session or terminal engine identifies devs independently of their number and default role", () => {
+  for (const [number, engine, label, symbol, color] of [
+    [1, "codex", "claude", "slashes", theme.doing], [2, "claude", "codex", "asterisk", theme.action],
+    [4, null, "codex", "slashes", theme.doing], [5, "agy", null, "sparkle", theme.attention],
+    [6, "custom", null, "grid", theme.review], [7, null, null, "grid", theme.review],
+  ]) {
+    const nodes = render("feed", 440, true, { session: engine && { ...dev, engine },
+      devLabels: { "claudex.number": String(number), "claudex.engine": label } })("claudex-dev-t2");
+    assert.ok(labels(nodes).includes(`Dev 0${number}`));
+    const icon = nodes.find(node => node.path === `mods/claudex/brand/${symbol}.svg`);
+    assert.equal(icon?.attrs.text_color, color);
+  }
+});
 
 for (const stacked of [true, false]) for (const width of [300, 380, 440]) {
   test(`usage at ${width}px, ${stacked ? "two lines" : "one line"}`, () => {
@@ -434,10 +448,10 @@ test("zoomed headers use logical pixels for account, effort, skill and usage", (
 test("selected detail keeps the dev symbol, notes and Back with an accent border", () => {
   const devLabels = { "claudex.number": "5", "claudex.slug": "task", "claudex.project": "/repo" };
   for (const opened of [true, false]) {
-    const panel = render("feed", 430, true, { devLabels, opened })("claudex-dev-t2");
+    const panel = render("feed", 430, true, { devLabels, opened, session: dev })("claudex-dev-t2");
     assert.equal(panel[0].attrs.border_color, opened ? theme.action : theme.stroke);
     assert.ok(labels(panel).includes("Dev 05") && labels(panel).includes("+ Note"));
     assert.ok(labels(panel).includes(opened ? "← Devs" : "Dev 05 terminal ↗"));
-    assert.ok(panel.some(el => el.attrs.bg === theme.action + "22"));
+    assert.ok(panel.some(el => el.attrs.bg === theme.doing + "22"));
   }
 });

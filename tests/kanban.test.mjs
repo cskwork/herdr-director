@@ -1,5 +1,6 @@
 // Exercise Tickets with the Files panel's real segment buttons and a fake Herdr host.
 import test from "node:test";
+import { devEngine } from "../mods/claudex/director.js";
 import { directorHost } from "./director-host.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -116,9 +117,10 @@ test("filtered columns skip empty groups and keep status and ticket order", () =
 
 function host() {
   const storage = new Map(), clicks = new Map(), labels = [], colors = [], scroll = [], commands = [], tasks = [];
-  const pulses = [], tips = [], styles = [], widths = [], sizes = new Map(), fields = new Map(), jumps = [];
+  const icons = [], pulses = [], tips = [], styles = [], widths = [], sizes = new Map(), fields = new Map(), jumps = [];
   const timers = [], keys = new Map(), elements = new Map(), nodes = new WeakMap();
   function element(state, direction) {
+    if (typeof state === "string" && state.endsWith(".svg")) icons.push(state);
     let id, color;
     const node = { direction, children: [] };
     const el = new Proxy({}, { get: (_, method) => (...args) => {
@@ -212,7 +214,7 @@ function host() {
   const seg = load("files", "FilesPart.prototype.seg", imports);
   const live = new Map([["fix", { engine: "codex", state: "idle", tint: "#4E8DEB" }]]);
   const h = {
-    labels, colors, scroll, tips, styles, widths, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
+    icons, labels, colors, scroll, tips, styles, widths, fields, jumps, terminals: [], zoom: 1, commands, clicks, storage, items: tickets,
     elements, live, cx, pulses, keys, timers, reads: [], revision: "opaque-1", now: Date.parse(today) + 300000,
     async open(layout, root = "/repo") {
       h.part = new TicketsPart(root, layout && { layout });
@@ -224,7 +226,7 @@ function host() {
       h.draw();
     },
     draw() {
-      pulses.length = labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
+      icons.length = pulses.length = labels.length = colors.length = scroll.length = tips.length = styles.length = widths.length = 0;
       sizes.clear(); fields.clear(); keys.clear();
       clicks.clear(); elements.clear();
       h.part.render({ ...imports.directorTheme(null, h.reducedMotion), muted: "dim", danger: "red", working: "green", doing: "blue", attention: "warning", review: "purple", ansi1: "red", ansi3: "warning", ansi5: "purple", foreground: "fg", dim: "dim", accent: "accent" }, seg, live);
@@ -281,18 +283,21 @@ test("List, Board and editor prefer the live dev number and keep the ticket numb
     await h.open(layout);
     assert.ok(h.labels.includes("Dev 07"));
     assert.ok(!h.labels.includes("Dev 02") && !h.labels.includes("fix") && !h.labels.includes("Fix login"));
-    assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev #7 · fix · idle\nFix login"));
+    assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev #7 · fix · idle\nFix login\nEngine: Codex"));
     assert.ok(h.tips.includes("Reported by Dev #7 5 min ago"));
     await h.click(layout === "panel" ? "T-1-edit" : "card-T-1");
     const copies = layout === "board" ? 2 : 1;
     assert.equal(h.labels.filter(s => s === "Dev 07").length, copies);
-    assert.equal(h.tips.filter(s => s === "Owner: Dev\nNow: unknown\nLast dev: Dev #7 · fix · idle\nFix login").length, copies);
+    assert.equal(h.icons.filter(path => path.endsWith("/slashes.svg")).length, copies);
+    assert.equal(h.tips.filter(s => s === "Owner: Dev\nNow: unknown\nLast dev: Dev #7 · fix · idle\nFix login\nEngine: Codex").length, copies);
     terminal.number = "0";
     await h.render();
     assert.equal(h.labels.filter(s => s === "Dev 02").length, copies);
+    assert.equal(h.icons.filter(path => path.endsWith("/slashes.svg")).length, copies);
     h.live.clear();
     await h.render();
     assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nlast: Dev #2 · fix · stopped"));
+    assert.equal(h.icons.filter(path => path.endsWith("/grid.svg")).length, copies);
     await h.click("cancel");
     assert.ok(h.labels.includes("Last Dev #2"));
     assert.ok(h.tips.includes("Reported by Dev #2 5 min ago"));
@@ -307,7 +312,7 @@ test("Dev numbers preserve other owners and legacy tickets fall back to their sl
     ticket(3, "done", { assignee: "dev", dev: "archive", dev_number: 9 }),
   ];
   await h.open();
-  assert.ok(h.tips.includes("Owner: You\nNow: unknown\nLast dev: Dev #4 · fix · idle"));
+  assert.ok(h.tips.includes("Owner: You\nNow: unknown\nLast dev: Dev #4 · fix · idle\nEngine: Codex"));
   assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · old · stopped"));
   assert.ok(!h.labels.some(s => s.startsWith("Dev #")));
   await h.click("done");
@@ -343,7 +348,7 @@ test("Board stacks collapsible groups and switches to fixed columns at 700 logic
     ...["backlog", "todo", "doing", "blocked", "review"].map(s => ["cxt-column-" + s, "overflow_y_scrollbar"])]);
   assert.deepEqual(h.cards(), ["T-1", "T-3", "T-10", "T-2", "T-11", "T-12"]);
   for (const label of ["Task 3", "NOW", "PAUSED"]) assert.ok(h.labels.includes(label), label);
-  assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · fix · idle"));
+  assert.ok(h.tips.includes("Owner: Dev\nNow: unknown\nLast dev: Dev · fix · idle\nEngine: Codex"));
   assert.equal(h.tips.filter(label => label === "Owner: You\nNow: unknown").length, 2);
   assert.ok(h.labels.includes("You"));
   assert.ok(!h.colors.includes("#4E8DEB14"));
@@ -1457,7 +1462,7 @@ test("a refreshed decision cannot silently retarget an open Revert confirmation"
 });
 
 test("Pause snapshots a verified full slug and launch, then rechecks both at the same address", async () => {
-  const { devTerminal, interruptPaused, TicketsPart } = load("tickets", "({ devTerminal, interruptPaused, TicketsPart })");
+  const { devTerminal, interruptPaused, TicketsPart } = load("tickets", "({ devTerminal, interruptPaused, TicketsPart })", { devEngine });
   const expected = devTerminal("fix", "/repo", [worker], "first");
   const calls = [];
   const pause = async (term, dev = "fix") => interruptPaused(expected, dev, ["/repo"], {

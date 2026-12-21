@@ -10,8 +10,8 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, NumberInput, Popup, Radio, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { exec, appHome, props, settings, terminals } from "herdr";
-import { buttonSize, motionMs, radius, type } from "./director.js";
-import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, smallButton, statusPillColor, toast, transition } from "./components.js";
+import { agentIdentity, buttonSize, devEngine, motionMs, radius, type } from "./director.js";
+import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, emptyState, engineIcon, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, smallButton, statusPillColor, toast, transition } from "./components.js";
 import { openEditor } from "./editor.js";
 
 const OWNERS = [["lead", "Lead"], ["dev", "Dev"], ["user", "You"]];
@@ -237,7 +237,7 @@ function commentPreview(t, ticket, el, view) {
     .tooltip(text).child("◇").child(div().min_w(0).truncate().text_size(13).text_color(color).child(line)));
 }
 
-function ticketDev(ticket, live, view) {
+function ticketDev(t, ticket, live, view) {
   const slug = ticket?.dev;
   const terminal = TicketsPart.matchDev(ticket, live);
   const number = TicketsPart.devNumber(terminal?.number) ?? TicketsPart.devNumber(ticket?.dev_number);
@@ -263,7 +263,8 @@ function ticketDev(ticket, live, view) {
   const owner = OWNERS.find(([key]) => key === ticket?.assignee)?.[1];
   const now = working ? label || "Dev" : lead && !stale ? lead : "unknown";
   const tip = [`Owner: ${owner}`, `Now: ${now}`, stale && `${lead} · set ${minutes} min ago`,
-    last && (terminal || !label ? `Last dev: ${last}` : `last: ${last}`)].filter(Boolean).join("\n");
+    last && (terminal || !label ? `Last dev: ${last}` : `last: ${last}`),
+    terminal && `Engine: ${agentIdentity(t, terminal.engine).name}`].filter(Boolean).join("\n");
   const mismatch = working && ticket.assignee !== "dev";
   const held = working && Boolean(ticket.paused_at || ticket.waiting_on?.length || ticket.status === "blocked");
   return { terminal, number, label, displayLabel, tip, owner, working, lead, stale, mismatch, held,
@@ -338,22 +339,27 @@ function ticketFooter(t, ticket, el, dev) {
   return el.child(line);
 }
 
+function ticketIdentity(t, dev) {
+  const engine = dev.terminal?.engine;
+  if (dev.number && dev.terminal && !dev.dim) return agentTile(t, dev.number, 20, { engine }).gap(4);
+  return h_flex().items_center().gap(4).child(engineIcon(t, engine))
+    .child(div().text_color(dev.dim ? t.dim : t.text).child(dev.displayLabel || "Dev"));
+}
+
 function ticketOwner(t, assignee, dev, showName = false, editor = false) {
-  const { terminal, label, tip, owner, working, lead, stale, dim } = dev;
-  const color = assignee === "user" ? t.working : assignee === "lead" ? t.review : t.muted;
-  const identity = () => dev.number && terminal && !dim ? agentTile(t, dev.number, 22).gap(4)
-    : div().text_color(dim ? t.dim : t.text).child(dev.displayLabel || "Dev");
+  const { terminal, label, tip, owner, working, lead, stale } = dev;
+  const color = assignee === "user" ? t.working : t.muted;
   const row = h_flex().min_w(0).items_center().flex_wrap().gap(4).text_size(12).text_color(t.secondary).tooltip(tip);
   if (!editor && !(working && assignee === "dev")) {
-    if (assignee === "dev" && label) row.child(identity());
+    if (assignee === "dev" && (label || terminal)) row.child(ticketIdentity(t, dev));
     else {
-      row.child(div().size(8).rounded_full().flex_none().bg(color));
+      row.child(assignee === "lead" ? directorIcon(t, "Director", t.action) : div().size(8).rounded_full().flex_none().bg(color));
       if (showName || dev.mismatch) row.child(owner);
     }
   }
   if (working) row.child(div().size(8).rounded_full().flex_none().bg(t.working)
     .when(!t.reducedMotion, el => el.loop("opacity", { from: 0.4, to: 1, period: 1200 })))
-    .child(identity());
+    .child(ticketIdentity(t, dev));
   else if (lead) row.child(pill(lead, stale ? t.dim : t.ansi5));
   return row;
 }
@@ -539,16 +545,16 @@ export class TicketsPart {
       .when(Boolean(action.error), el => el.child(div().text_color(t.ansi1).child(action.error)));
   }
 
-  static liveDevs(root, devs, tint = () => null) {
+  static liveDevs(root, devs, statusOf = () => null) {
     const live = new Map();
     for (const d of devs) {
       const slug = projectSlug(d, root);
       if (!slug) continue;
-      const engine = d.labels["claudex.engine"], state = termState(d);
+      const engine = devEngine(d, statusOf(d)), state = termState(d);
       // Don't pick an arbitrary address if more than one live terminal claims the same slug.
       live.set(slug, live.has(slug) ? null : {
         slug, address: d.address, name: d.name, created: d.created_ms, instance: d.labels["claudex.instance"],
-        state, engine, tint: state && state !== "unknown" ? tint(engine) : null, task: d.labels["claudex.task"],
+        state, engine, task: d.labels["claudex.task"],
         number: TicketsPart.devNumber(d.labels["claudex.number"]),
       });
     }
@@ -1313,7 +1319,7 @@ export class TicketsPart {
     const conflicts = activeConflicts(form);
     const comments = ticket?.comments ?? [];
     const pending = this.decisions.filter(d => ["open", "deferred"].includes(d.status) && d.linked_tickets.includes(id));
-    const dev = ticketDev(ticket, live, this);
+    const dev = ticketDev(t, ticket, live, this);
     const required = commentRequired(ticket?.status, form.status);
     const { comment, error } = formComment(form);
     const dependencies = new Set(form.dependsOn.value().split(",").map((s) => s.trim()).filter((s) => s && s !== "none"));
@@ -1422,10 +1428,10 @@ export class TicketsPart {
       .child(h_flex().flex_none().gap(4).items_center().flex_wrap()
         .child(div().text_size(11).text_color(t.dim).child("Assign to"))
         .children(OWNERS.map(([value, label]) => seg(t, `cxt-form-${value}`,
-          value === "dev" && !dev.dim && !dev.working && dev.label ? "Dev " + String(dev.number).padStart(2, "0") : label, form.assignee === value,
+          value === "dev" && !dev.working && dev.terminal && !(dev.dim && dev.label) ? ticketIdentity(t, dev) : label,
+          form.assignee === value,
           value === "dev" && id ? dev.tip : null, (cx) => { form.assignee = value; cx.notify(); })))
-        .when(Boolean(dev.dim && dev.label), row => row.child(div().text_size(11).text_color(t.dim)
-          .tooltip(dev.tip).child(dev.displayLabel)))
+        .when(Boolean(dev.dim && dev.label), row => row.child(ticketIdentity(t, dev).text_size(11).tooltip(dev.tip)))
         .when(Boolean(dev.working || dev.lead), row => row.child(ticketOwner(t, ticket.assignee, dev, false, true)))
         .children(workWarnings(t, dev)))
       .when((canPause || canForce) && form.status === ticket.status, (el) =>
@@ -1490,7 +1496,7 @@ export class TicketsPart {
 
   row(t, ticket, live) {
     const { id, status, title, detail, updated_at, paused_at } = ticket;
-    const dev = ticketDev(ticket, live, this);
+    const dev = ticketDev(t, ticket, live, this);
     const grouped = this.layout === "board";
     const narrow = (grouped && (!this.wide || (this.width < 920 && (ticket.ci || this.pendingDecision(ticket) || ticket.waiting_on?.length)))) || dev.held || dev.mismatch || (dev.lead && !grouped)
       || (expectsDev(ticket) && !dev.terminal && (ticket.waiting_on?.length || queuedRequest(ticket)));
@@ -1635,7 +1641,7 @@ export class TicketsPart {
 
   card(t, ticket, live, width) {
     const { id, title, detail, status } = ticket;
-    const dev = ticketDev(ticket, live, this);
+    const dev = ticketDev(t, ticket, live, this);
     const activity = this.activityBadge(t, ticket, live), flagged = flaggedBadge(t, ticket);
     const compact = width < 200, pad = compact ? 8 : 16, size = compact ? type.control : type.body;
     const el = card(t, this.form?.ticket?.id === id).id(`cxt-card-${id}`).relative().overflow_hidden().flex_none()

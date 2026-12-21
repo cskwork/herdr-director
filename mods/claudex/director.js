@@ -23,10 +23,9 @@ export const light = Object.freeze({
 
 function tokens(c, reducedMotion) {
   const isLight = c === light;
-  const devAccents = Object.freeze([c.action, c.doing, c.attention, c.review]);
   // The dense surfaces still use the old role names. Keep the mapping here during their migration.
   return Object.freeze({
-    ...c, devAccents, type, reducedMotion, appearance: isLight ? "light" : "dark",
+    ...c, type, reducedMotion, appearance: isLight ? "light" : "dark",
     primary: dark.action, primaryHover: "#FF997A", ink: dark.backdrop,
     hover: isLight ? "#E3E8EF" : c.divider, selected: isLight ? "#DDE4ED" : c.stroke,
     background: c.backdrop, foreground: c.text, chrome: c.panel, popover: c.panel,
@@ -51,11 +50,14 @@ export function palette(appearance, reducedMotion = false) {
   return palettes[mode === "light" ? "light" : "dark"][reducedMotion ? 1 : 0];
 }
 
-const symbols = ["asterisk", "slashes", "sparkle", "grid"];
-export function agentIdentity(t, number) {
-  if (!/^[1-9]\d*$/.test(String(number)) || !Number.isSafeInteger(Number(number))) return null;
-  const index = (number - 1) % symbols.length;
-  return { number: Number(number), symbol: symbols[index], color: t.devAccents[index] };
+// A role default describes future launches. It cannot identify a running or past dev.
+export const devEngine = (dev, status) => status?.engine || dev.labels?.["claudex.engine"];
+
+export function agentIdentity(t, engine) {
+  if (engine === "claude") return { symbol: "asterisk", color: t.action, name: "Claude Code" };
+  if (engine === "codex") return { symbol: "slashes", color: t.doing, name: "Codex" };
+  if (engine === "agy" || engine === "antigravity") return { symbol: "sparkle", color: t.attention, name: "Antigravity" };
+  return { symbol: "grid", color: t.review, name: engine || "Unknown engine" };
 }
 
 // font_family accepts one installed family. Use Herdr's configured fonts for the generic fallbacks.

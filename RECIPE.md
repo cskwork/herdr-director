@@ -115,11 +115,11 @@ return card(t).child(heading).child(data(t, ticket.id)).child(statusPill(t, "rev
   for its heading. Set `compact: true` for a single row in a terminal header.
   Use `emptyState(t, title, hint, action)` to offer a next step and
   `toast(t, message, failed)` for transient feedback. The caller owns placement and dismissal.
-- `agentTile(t, devNumber, size)` displays the number and symbol together. Pass a fourth argument
-  `{ caption, history }` for an engine or branch caption and a historical number. Resolve the live
-  number before the saved ticket number. Dev 01–04 use asterisk, slashes, sparkle and grid,
-  colored from `t.devAccents` (action, doing, attention, review). Dev 05 repeats the asterisk.
-  Use the same mapping in every view regardless of engine. An unknown number gets a neutral tile.
+- `agentTile(t, devNumber, size, { engine, caption, history })` pairs the number with the engine mark.
+  Use `engineIcon(t, engine, size)` in compact rows. Claude Code uses the coral asterisk, Codex the
+  blue slashes, Antigravity the amber sparkle and other or unknown engines the purple grid.
+  Resolve the engine from session status, then the terminal label. Never infer it from the dev
+  number or a role default. Resolve the live number before the saved ticket number.
 - `statusPill(t, state, label)` accepts working, doing, waiting, blocked (Needs lead), review,
   error, decision, idle, done, success, queued, starting, stopped, external, quota and disconnected.
   Unknown states use a neutral style. Get the matching color from `statusPillColor(t, state)`.
@@ -237,13 +237,13 @@ The tab has four regions; every pane is a copy of the `claudex` mod except the t
    - **one dev** — The card has a **← Devs** button. The bottom pane shows the dev's live terminal under
      `Director · Dev #N · <task>` or `Director · <task>` when unnumbered. With the list shown, that pane
      shrinks to its minimum, 12px above the window's bottom edge, and holds a blank, silent shell.
-4. **Side panel** (optional, far right, full height under the bar, minimum + 320px, pane `Director files`). A
-   32px header with two segments, **Files** and **Tickets** followed by a small pill showing the open ticket
-   count, and a ⟳ refresh. Under either tab, the **Plan usage** card (see below) keeps a fixed compact height
-   at the bottom; the list above takes the rest and scrolls.
-   - **Files**: a 26px line `Git <repo> · <branch>` (`Git` in the accent; a `worktree` tag off the main
-     checkout), one chip per worktree (main branch first, then each linked branch without its `claudex/`
-     prefix). Each dev has a 6px state dot before the branch name, mint while working. Hover over
+4. **Side panel** (optional, far right, full height under the bar, minimum + 320px, pane `Inspector`,
+   formerly `Director files` or `Claudex files`). Herdr supplies the pane title. The Inspector fills the
+   pane and shares the 52px header height with Tech lead and Dev team. The header shows the selected
+   checkout or dev, branch and actions. **Files** and **Tickets** follow, with an open ticket count.
+   **Plan usage** stays at the bottom while the list above it scrolls.
+   - **Files** shows one chip per worktree (main branch first, then each linked branch without its
+     `claudex/` prefix). Each dev has an engine mark and a 6px state dot, mint while working. Hover over
      the chip for the checkout path, branch and each dev's number, slug, task and open tickets. Hover over
      a dot for one dev's details. Below the chips are `Since <branch>` / `Uncommitted` for a dev worktree,
      `Changed` / `All` and **+** (New file), a total line
@@ -463,7 +463,7 @@ first on its PATH, and the lead playbook is `mods/claudex/lead/` (`LEAD.md`, `cl
 `codex-lead-prompt.md`). A full install also needs `./install.sh` from the repository (see Watch out).
 
 - **No layout file**: the mod builds its own tab with `pane.split` / `pane.swap` / `pane.resize` / `pane.rename`
-  from the bar pane, and recognises its panes by name (`🧑‍💼 Tech Lead Dev`, `🧑‍💻 Dev Team`, `Director files`)
+  from the bar pane, and recognises its panes by name (`Tech lead`, `Dev team`, `Inspector`, including legacy titles)
   or, for the two terminals, by a unique marker passed as `bash -c`'s `$0`.
 - **Mod copies**, told apart by `props`: `{}` launcher (palette / New tab, opens or selects the real tab then
   closes itself); `{space, folder}` main (the bar, the layout, the 4 s status poll, ticket delivery);

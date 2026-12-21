@@ -451,7 +451,8 @@ test("Director adopts both generations of Files and named feeds and migrates onl
     assert.equal(view.feedOf(view.inTab()), feed.pane);
     assert.equal(tab.name, detail ? "My project" : "Director");
     assert.equal(h.panes[0].name, detail ? "My controls" : "Director");
-    assert.equal(files.name, "Director files");
+    assert.equal(files.name, "Inspector");
+    assert.equal(view.filesOf(view.inTab()), files);
     assert.ok(!h.calls.some(([cmd]) => cmd === "pane.split"));
   }
 });
@@ -1193,7 +1194,7 @@ test("restoring and closing Board leaves the cockpit verified and the launcher s
     h.add("feed", shell);
     h.storage["claudex.panes"] = JSON.stringify({ lead: { marker: "lead", tab: "tab" }, feed: { marker: "feed", tab: "tab" } });
     h.storage["claudex.layout"] = "claudex-8";
-    for (const name of ["Tech lead", "Dev team", "Director files"])
+    for (const name of ["Tech lead", "Dev team", "Inspector"])
       h.panes.push({ tab: "tab", pane: name, name, mod: "claudex" });
     const main = h.init(space);
     await h.drain();
@@ -1926,8 +1927,8 @@ test("startup and Settings publish only changed local launchers, keeping argv an
     { key: "wrapper", name: "wrapper", run: ["tool", "codex"], installed: true }]);
   assert.equal(view.engineName("gemini"), "Gemini");
   assert.equal(view.engineName("constructor"), "constructor");
-  assert.equal(terms.engineTint("gemini", palette("light")), "#394351");
-  assert.equal(terms.engineTint("__proto__", palette("dark")), "#AFB5C0");
+  assert.equal(terms.engineTint("gemini", palette("light")), "#6937A4");
+  assert.equal(terms.engineTint("__proto__", palette("dark")), "#C5A3FF");
   assert.equal(h.writes.length, 1);
   h.tick(4000);
   await h.drain();
@@ -3036,7 +3037,7 @@ test("Herdr's antigravity launcher is published as the agy engine, once, with it
   const saved = JSON.parse(h.files[catalog]);
   assert.deepEqual(saved.agents, [{ key: "agy", name: "Antigravity", run: ["agy"], installed: true }, gemini]);
   assert.equal(view.engineName("agy"), "Antigravity");
-  assert.equal(terms.engineTint("agy", palette("dark")), "#C5A3FF");
+  assert.equal(terms.engineTint("agy", palette("dark")), "#F4C36D");
 });
 
 test("Antigravity model list settles on failure, empty output and timeout instead of staying on Loading", async () => {

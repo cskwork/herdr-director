@@ -16,10 +16,11 @@ function load(name, part, imports) {
 }
 
 function ui() {
-  const labels = [], clicks = new Map(), lists = [], heights = new Map();
+  const icons = [], labels = [], clicks = new Map(), lists = [], heights = new Map();
   const tooltips = [], loops = [], keys = new Map(), colors = new Map(), transitions = [], fills = [];
   let settingsCalls = 0, inRow = false;
-  function element() {
+  function element(path) {
+    if (typeof path === "string" && path.endsWith(".svg")) icons.push(path);
     let id, color;
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (method === "id") id = args[0];
@@ -53,7 +54,7 @@ function ui() {
     settings() { settingsCalls++; return { font_family: "Test", zoom: 1.5 }; },
     ...directorHost(element), shared: () => false, home: () => "/home", props: () => ({}),
   };
-  return { imports, labels, clicks, keys, lists, heights, tooltips, loops, colors, transitions, fills, settingsCalls: () => settingsCalls };
+  return { imports, icons, labels, clicks, keys, lists, heights, tooltips, loops, colors, transitions, fills, settingsCalls: () => settingsCalls };
 }
 
 function fixture(t) {
@@ -528,7 +529,7 @@ test("Files puts the open count after Tickets and keeps loading, zero and error 
 });
 
 test("worktree chips show a branch with state dots, keeping dev and ticket details on hover", () => {
-  const { part, labels, tooltips, loops, clicks, imports } = files();
+  const { part, icons, labels, tooltips, loops, clicks, imports } = files();
   const path = "/repo/.claudex/worktrees/auth", task = "Refactor session handling into an auth service";
   part.worktrees = [{ path: "/repo", branch: "main" }, { path, branch: "claudex/auth" }];
   part.view.engineName = () => "Claude Code";
@@ -540,6 +541,7 @@ test("worktree chips show a branch with state dots, keeping dev and ticket detai
   part.tickets.open = [{ id: "T-6", dev: "auth", title: "Rotate refresh tokens" }];
   part.selector(imports.directorTheme());
   assert.deepEqual(labels, ["main", "auth"]);
+  assert.deepEqual(icons, ["mods/claudex/brand/asterisk.svg", "mods/claudex/brand/grid.svg"]);
   assert.deepEqual(loops, ["opacity"]);
   assert.ok(tooltips.some(tip => tip.includes("Main checkout") && tip.includes("/repo")));
   const tip = tooltips.find(tip => tip.includes(path));
@@ -559,7 +561,6 @@ test("Files tracks live dev numbers in worktree tooltips and the Tickets map", (
   part.selector(imports.directorTheme());
   assert.equal(tooltips.filter(tip => tip.includes("Dev #5 · auth") && tip.includes("Fix login")
     && tip.includes("T-1 · Check sessions")).length, 2, "both dot and chip");
-  part.view.engineTint = () => "#4E8DEB";
   part.showTickets = true;
   let live;
   part.tickets.render = (_t, _seg, devs) => { live = devs.get("auth"); };
@@ -827,7 +828,7 @@ test("the Plan usage card shows each account's 5h and week bars, and collapses t
 });
 
 test("Inspector follows the displayed dev once, switches branch and rows together and respects reduced motion", () => {
-  const { part, imports, labels, lists, clicks, transitions } = files();
+  const { part, imports, labels, lists, clicks, transitions, heights } = files();
   const path = "/repo/auth", cx = { notify() {} };
   part.worktrees.push({ path, branch: "claudex/auth" });
   part.view.reviewState = () => ({});
@@ -838,7 +839,9 @@ test("Inspector follows the displayed dev once, switches branch and rows togethe
   assert.equal(part.followReview(cx), true);
   assert.equal(part.sel, path);
   part.render();
-  assert.ok(labels.includes("Inspector") && labels.includes("Dev 02") && labels.includes("auth"));
+  assert.equal(heights.get("cxf-header"), imports.paneHeader.height);
+  assert.ok(!labels.includes("Inspector"), "the native pane already shows the title");
+  assert.ok(labels.includes("Dev 02") && labels.includes("auth"));
   assert.equal(lists.length, 0);
   assert.ok(transitions.some(([id, prop, ms]) => id === "cxf-inspection" && prop === "opacity" && ms === 160));
   transitions.length = 0;
@@ -915,7 +918,7 @@ test("Plan bars follow engine colors until an individual window needs a warning"
   const { part, imports, fills } = files();
   for (const appearance of ["dark", "light"]) {
     const theme = imports.directorTheme({ theme: () => ({ appearance }) });
-    for (const [engine, percent, color] of [["claude", 12, theme.action], ["codex", 25, theme.doing], ["agy", 43, theme.review],
+    for (const [engine, percent, color] of [["claude", 12, theme.action], ["codex", 25, theme.doing], ["agy", 43, theme.attention], ["other", 43, theme.review],
       ["claude", 78, theme.attention], ["agy", 98, theme.danger]]) {
       fills.length = 0;
       part.usageRow(theme, { engine, name: engine, roles: ["lead"], limits: [{ label: "5h", percent }] }, 0);

@@ -60,17 +60,19 @@ test("font stacks resolve to one installed family in order", () => {
   assert.equal(resolveType([], { font_family: "Local mono" }).data, "Local mono");
 });
 
-test("dev numbers determine symbol and accent across providers, cycles and appearances", () => {
-  const names = ["asterisk", "slashes", "sparkle", "grid"];
+test("dev marks and accents follow the engine in both appearances", () => {
   for (const mode of ["dark", "light"]) {
     const t = palette(mode), c = mode === "dark" ? dark : light;
-    for (const number of [1, 2, 3, 4, 5, 6, 12, 103]) {
-      const i = (number - 1) % 4;
-      const identity = agentIdentity(t, String(number));
-      assert.deepEqual(identity, { number, symbol: names[i], color: [c.action, c.doing, c.attention, c.review][i] });
-      assert.ok(existsSync(new URL("../mods/claudex/brand/" + identity.symbol + ".svg", import.meta.url)));
+    for (const [engine, symbol, color] of [
+      ["claude", "asterisk", c.action], ["codex", "slashes", c.doing],
+      ["agy", "sparkle", c.attention], ["antigravity", "sparkle", c.attention],
+      ["gemini", "grid", c.review], ["__proto__", "grid", c.review], [undefined, "grid", c.review],
+    ]) {
+      const identity = agentIdentity(t, engine);
+      assert.equal(identity.symbol, symbol);
+      assert.equal(identity.color, color);
+      assert.ok(existsSync(new URL("../mods/claudex/brand/" + symbol + ".svg", import.meta.url)));
     }
-    for (const invalid of ["codex", 0, -1, 2.5, null, "", Infinity]) assert.equal(agentIdentity(t, invalid), null);
   }
 });
 
