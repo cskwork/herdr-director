@@ -634,6 +634,11 @@ export class TicketsPart {
   }
 
   setView(changes, cx) {
+    if (changes.boardView && changes.boardView !== "decisions" && this.decisionDraft) {
+      if (this.decisionModal || this.saving) return;
+      this.closeDecision();
+      this.saveError = null;
+    }
     this.menuId = this.move = null;
     this.collapsed.clear();
     // Files and Board can be open at once. Preserve the other view's latest preferences.
@@ -1047,12 +1052,19 @@ export class TicketsPart {
   // A draft always owns the exact revision and option labels that the user saw.
   closeDecision() {
     for (const field of this.decisionDraft?.fields || []) { field.blur(); field.release(); }
+    this.decisionDraft?.scroll?.release();
     if (this.decisionDraft?.directorFocus) releaseControls(this.decisionDraft);
     this.decisionDraft = null;
   }
 
+  get decisionModal() {
+    return ["answer", "add"].includes(this.decisionDraft?.mode);
+  }
+
   startDecision(mode, d, cx) {
-    if (this.decisionDraft || this.saving) return;
+    if (this.decisionModal || this.saving) return;
+    // Switching questions replaces an inline confirmation, never a typed answer.
+    if (this.decisionDraft) this.closeDecision();
     this.saveError = null;
     const fields = [];
     const input = (placeholder, value = "") => {
@@ -1061,14 +1073,32 @@ export class TicketsPart {
       return field;
     };
     const draft = this.decisionDraft = { mode, d, fields };
+    if (["add", "answer", "text"].includes(mode)) {
+      draft.scroll = ScrollHandle.new();
+      // In the smallest panes the header becomes the first scroll item.
+      draft.reveal = index => {
+        if (this.decisionDraft === draft) draft.scroll.scroll_to_item(index + Number(this.tinyDecision));
+      };
+      initControls(draft, cx, ["director-tickets-answer", "director-tickets-decision-cancel", "director-tickets-answer-close",
+        "director-tickets-answer-send", "director-tickets-create-decision", "director-tickets-answer-custom",
+        ...(d?.options || []).map((_, i) => `director-tickets-${d.id}-option-${i}`)]);
+    }
     if (mode === "add") {
       draft.tickets = input("Linked tickets, e.g. T-2, T-3", this.form?.ticket?.id || "");
       draft.question = input("What needs deciding?");
       draft.why = input("Why recommend this option?");
+      draft.tickets.on("focus", (_, cx) => { draft.reveal(1); cx.notify(); });
+      draft.question.on("focus", (_, cx) => { draft.reveal(2); cx.notify(); });
       draft.wait = true;
       draft.recommended = 0;
       draft.options = [];
-      draft.addOption = () => draft.options.push([input("Option"), input("Cost or trade-off")]);
+      draft.addOption = () => {
+        const index = draft.options.length + 3; // Kind, tickets, question.
+        const pair = [input("Option"), input("Cost or trade-off")];
+        for (const field of pair) field.on("focus", (_, cx) => { draft.reveal(index); cx.notify(); });
+        draft.options.push(pair);
+      };
+      draft.why.on("focus", (_, cx) => { draft.reveal(draft.options.length + 4); cx.notify(); });
       draft.addOption();
       draft.addOption();
     } else if (mode === "later") {
@@ -1081,8 +1111,7 @@ export class TicketsPart {
       draft.selected = mode === "text" ? null : d.recommended;
       draft.text = input("Optional note or your own answer");
       draft.text.on("change", (_, cx) => cx.notify());
-      initControls(draft, cx, ["director-tickets-answer", "director-tickets-decision-cancel", "director-tickets-answer-close", "director-tickets-answer-send",
-        "director-tickets-answer-custom", ...d.options.map((_, i) => `director-tickets-${d.id}-option-${i}`)]);
+      draft.text.on("focus", (_, cx) => { draft.reveal(d.options.length + 1); cx.notify(); });
       if (mode === "answer") {
         draft.directorFocus.get("director-tickets-answer").focus();
         cx.notify();
@@ -1124,10 +1153,10 @@ export class TicketsPart {
         .text_color(state.value() ? t.foreground : t.dim));
   }
 
-  newDecision(t, seg, draft, cancel) {
+  newDecision(t, seg, draft, body) {
     const field = (state) => this.decisionField(t, state);
     const row = () => h_flex().flex_none().items_center().gap(6).flex_wrap();
-    const save = (cx) => {
+    const save = (_, cx) => {
       const links = draft.tickets.value().split(",").map(s => s.trim());
       const options = draft.options.map(pair => pair.map(s => s.value().trim()));
       const args = ["--kind", draft.external ? "external_wait" : "user_choice",
@@ -1135,6 +1164,7 @@ export class TicketsPart {
       if (!links.every(id => /^T-\d+$/.test(id)) || !draft.question.value().trim() || !draft.why.value().trim()
         || options.some(([label, cost]) => !label || !cost)) {
         this.saveError = "Enter ticket IDs, a question, each option and cost, and a reason for the recommendation.";
+        draft.reveal(draft.options.length + 5);
         cx.notify(); return;
       }
       if (draft.wait) args.push("--wait");
@@ -1142,11 +1172,9 @@ export class TicketsPart {
       for (const pair of options) args.push("--option", ...pair);
       this.changeDecision(null, "add", [...args, "--", links[0], draft.question.value().trim()], cx);
     };
-    return card(t, true).flex_none().bg(t.panel)
-      .child(row().child(decisionText().font_semibold().child("New decision"))
-        .children(["User choice", "External wait"].map((label, i) =>
-          seg(t, `director-tickets-kind-${i}`, label, Boolean(draft.external) === Boolean(i), null,
-            cx => { draft.external = Boolean(i); cx.notify(); }))))
+    body.child(row().children(["User choice", "External wait"].map((label, i) =>
+      seg(t, `director-tickets-kind-${i}`, label, Boolean(draft.external) === Boolean(i), null,
+        cx => { draft.external = Boolean(i); cx.notify(); }))))
       .child(row().child(field(draft.tickets))
         .child(seg(t, "director-tickets-decision-wait", draft.wait ? "✓ Wait for answer" : "Wait for answer", draft.wait,
           "Mark each linked ticket as waiting", cx => { draft.wait = !draft.wait; cx.notify(); })))
@@ -1161,14 +1189,64 @@ export class TicketsPart {
           draft.recommended = Math.min(draft.recommended, draft.options.length - 1);
           cx.notify();
         }))))
-      .child(row().child(field(draft.why)))
-      .child(row().child(seg(t, "director-tickets-create-decision", "Add decision", true, null, save)).child(cancel()));
+      .child(row().child(field(draft.why)));
+    return save;
   }
 
-  answerDialog(t, draft) {
+  answerDialog(t, draft, body, compact) {
     const { d, selected } = draft;
     const fresh = this.decisions.some(item => item.id === d.id && item.revision === d.revision
       && ["open", "deferred"].includes(item.status));
+    const choose = (label, cx) => { draft.selected = label; cx.notify(); };
+    const send = (_, cx) => this.changeDecision(d, "answer", selected == null ? [] : [`--option=${selected}`], cx);
+    const enabled = fresh && (selected != null || draft.text.value().trim());
+    const option = ({ label, cost }, i) => {
+      const key = `director-tickets-${d.id}-option-${i}`, checked = selected === label, recommended = label === d.recommended;
+      const radio = Radio.new(key).track_focus(draft.directorFocus.get(key)).checked(checked)
+        .accessibility_label(label).disabled(!fresh || Boolean(this.saving)).on_change((_, cx) => choose(label, cx))
+        .on_key_up((e, cx) => {
+          if (e.key === "tab") { draft.reveal(i + 1); cx.notify(); }
+        })
+        .on_key_down((e, cx) => {
+          if (!["up", "down"].includes(e.key)) return;
+          cx.stop_propagation();
+          const next = (i + (e.key === "up" ? -1 : 1) + d.options.length) % d.options.length;
+          choose(d.options[next].label, cx);
+          draft.reveal(next + 1);
+          draft.directorFocus.get(`director-tickets-${d.id}-option-${next}`).focus();
+        });
+      return focusRing(t, radio).flex().flex_col().flex_none().min_w(0).max_w("100%").h_auto().gap(4)
+        .border_1().border_color(checked ? t.action : t.stroke).rounded(radius.card).px(compact ? 8 : 16).py(compact ? 8 : 12)
+        .bg(checked ? t.action + "18" : t.tile).cursor_pointer().hover(s => s.border_color(t.action))
+        .child(h_flex().flex_none().min_w(0).items_center().gap(compact ? 8 : 12)
+          .child(div().size(16).flex_none().rounded_full().border_2().border_color(checked ? t.action : t.muted)
+            .when(checked, el => el.bg(t.action).p(2).child(div().size_full().rounded_full().bg(t.panel))))
+          .child(decisionText().flex_1().font_semibold().text_size(type.body).child(label)))
+        .when(recommended, el => el.child(decisionText().flex_none().text_color(t.action).child("Recommended · " + d.why)))
+        .child(decisionText().flex_none().text_color(t.secondary).child(cost));
+    };
+    // ScrollHandle can only reveal direct children. Keep each option after the question.
+    body.role("radio_group")
+      .child(decisionText().flex_none().font_bold().text_size(compact ? type.section : type.title).child(d.question))
+      .children(d.options.map(option))
+      .child(h_flex().flex_none().items_center().flex_wrap().gap(8)
+        .child(this.decisionField(t, draft.text))
+        .child(button(t, draft, "director-tickets-answer-custom", selected == null ? "✓ Text only" : "Text only",
+          this.saving ? null : (_, cx) => { choose(null, cx); draft.text.focus(); }, "ghost")
+          .text_color(selected == null ? t.action : t.secondary)))
+      .child(decisionText().flex_none().text_color(t.secondary).child("This answers the product question only. No merge or push."))
+      .when(!fresh, el => el.child(decisionText().flex_none().text_color(t.danger).child("Decision changed. Cancel and review it again.")));
+    return enabled ? send : null;
+  }
+
+  get tinyDecision() {
+    return this.panelWidth < 144 || this.panelHeight < (this.panelWidth < 220 ? 210 : 140);
+  }
+
+  decisionDialog(t, seg, draft) {
+    const adding = draft.mode === "add", tiny = this.tinyDecision;
+    const compact = this.panelWidth < 480 || this.panelHeight < 420;
+    const action = compact ? smallButton : button;
     const cancel = (_, cx) => {
       if (this.saving) return;
       this.closeDecision();
@@ -1176,53 +1254,30 @@ export class TicketsPart {
       this.directorFocus.get("director-tickets-view-decisions").focus();
       cx.notify();
     };
-    const choose = (label, cx) => { draft.selected = label; cx.notify(); };
-    const send = (_, cx) => this.changeDecision(d, "answer", selected == null ? [] : [`--option=${selected}`], cx);
-    const enabled = fresh && !this.error && !this.saving && (selected != null || draft.text.value().trim());
-    const option = ({ label, cost }, i) => {
-      const key = `director-tickets-${d.id}-option-${i}`, checked = selected === label, recommended = label === d.recommended;
-      const radio = Radio.new(key).track_focus(draft.directorFocus.get(key)).checked(checked)
-        .accessibility_label(label).disabled(!fresh || Boolean(this.saving)).on_change((_, cx) => choose(label, cx))
-        .on_key_down((e, cx) => {
-          if (!["up", "down"].includes(e.key)) return;
-          cx.stop_propagation();
-          const next = (i + (e.key === "up" ? -1 : 1) + d.options.length) % d.options.length;
-          choose(d.options[next].label, cx);
-          draft.directorFocus.get(`director-tickets-${d.id}-option-${next}`).focus();
-        });
-      return focusRing(t, radio).flex().flex_col().flex_none().min_w(0).max_w("100%").h_auto().gap(4)
-        .border_1().border_color(checked ? t.action : t.stroke).rounded(radius.card).px(16).py(12)
-        .bg(checked ? t.action + "18" : t.tile).cursor_pointer().hover(s => s.border_color(t.action))
-        .child(h_flex().items_center().gap(12)
-          .child(div().size(16).flex_none().rounded_full().border_2().border_color(checked ? t.action : t.muted)
-            .when(checked, el => el.bg(t.action).p(2).child(div().size_full().rounded_full().bg(t.panel))))
-          .child(decisionText().flex_1().font_semibold().text_size(type.body).child(label)))
-        .when(recommended, el => el.child(decisionText().text_color(t.action).child("Recommended · " + d.why)))
-        .child(decisionText().text_color(t.secondary).child(cost));
-    };
+    const title = adding ? "New decision" : "Your decision / " + draft.d.linked_tickets[0];
+    const head = h_flex().flex_none().items_center()
+      .child(sectionLabel(t, title).flex_1().min_w(0).flex_wrap().text_color(t.action))
+      .child(iconButton(t, draft, "director-tickets-answer-close", directorIcon(t, "close"), "Close (Esc)", this.saving ? null : cancel));
+    // If even the controls would crowd out the text, scroll the whole form.
+    const body = v_flex().id("director-tickets-answer-body").min_h(0).min_w(0).flex_initial().gap(compact ? 8 : 12)
+      .track_scroll(draft.scroll).overflow_y_scrollbar().when(tiny, el => el.child(head));
+    const submit = adding ? this.newDecision(t, seg, draft, body) : this.answerDialog(t, draft, body, compact);
+    if (this.saveError || this.error) body.child(decisionText().flex_none().text_color(t.danger).child(this.saveError || this.error));
+    const actions = h_flex().flex_none().items_center().flex_wrap().justify_end().gap(8)
+      .child(action(t, draft, "director-tickets-decision-cancel", "Cancel", this.saving ? null : cancel))
+      .child(action(t, draft, adding ? "director-tickets-create-decision" : "director-tickets-answer-send",
+        this.saving ? "Sending…" : adding ? "Add decision" : "Send decision", this.saving || this.error ? null : submit, "primary"));
+    if (tiny) body.child(actions);
     const dialog = v_flex().id("director-tickets-answer").role("dialog").track_focus(draft.directorFocus.get("director-tickets-answer"))
-      .w(512).max_w("100%").max_h("100%").h(528).min_h(0).rounded(radius.dialog).shadow_md().p(24).gap(16)
-      .border_1().border_color(t.stroke).bg(t.panel).text_size(type.control).overflow_y_scrollbar()
+      .w(820).max_w("100%").max_h("100%").min_h(0).when(tiny, el => el.min_w(144))
+      .rounded(radius.dialog).shadow_md().p(tiny ? 4 : compact ? 8 : 24).gap(compact ? 8 : 16)
+      .border_1().border_color(t.stroke).bg(t.panel).text_size(type.control)
       .on_key_down((e, cx) => {
         if (e.key === "escape") { cx.stop_propagation(); cancel(e, cx); }
       })
-      .child(h_flex().items_center().flex_none()
-        .child(sectionLabel(t, "Your decision / " + d.linked_tickets[0]).flex_1().text_color(t.action))
-        .child(iconButton(t, draft, "director-tickets-answer-close", directorIcon(t, "close"), "Close (Esc)", this.saving ? null : cancel)))
-      .child(decisionText().flex_none().font_bold().text_size(type.title).child(d.question))
-      .child(v_flex().flex_none().role("radio_group").gap(12).children(d.options.map(option)))
-      .child(h_flex().flex_none().items_center().flex_wrap().gap(8)
-        .child(this.decisionField(t, draft.text))
-        .child(button(t, draft, "director-tickets-answer-custom", selected == null ? "✓ Text only" : "Text only",
-          this.saving ? null : (_, cx) => { choose(null, cx); draft.text.focus(); }, "ghost")
-          .text_color(selected == null ? t.action : t.secondary)))
-      .child(decisionText().flex_none().text_color(t.secondary).child("This answers the product question only. No merge or push."))
-      .when(!fresh || Boolean(this.saveError || this.error), el => el.child(decisionText().flex_none().text_color(t.danger)
-        .child(fresh ? this.saveError || this.error : "Decision changed. Cancel and review it again.")))
-      .child(h_flex().flex_none().items_center().flex_wrap().justify_end().gap(8)
-        .child(button(t, draft, "director-tickets-decision-cancel", "Cancel", this.saving ? null : cancel))
-        .child(button(t, draft, "director-tickets-answer-send", this.saving ? "Sending…" : "Send decision", enabled ? send : null, "primary")));
-    return v_flex().absolute().inset_0().p(16).items_center().justify_center().bg(t.ink + "B0")
+      .when(!tiny, el => el.child(head)).child(body).when(!tiny, el => el.child(actions));
+    return v_flex().absolute().inset_0().p(tiny ? 0 : compact ? 4 : 16).items_center().justify_center().bg(t.ink + "B0")
+      .when(this.panelWidth < 144, el => el.id("director-tickets-answer-pan").items_start().overflow_x_scrollbar())
       .on_mouse_down("left", (_, cx) => cx.stop_propagation()).on_click((_, cx) => cx.stop_propagation())
       .on_scroll_wheel((_, cx) => cx.stop_propagation()).child(dialog);
   }
@@ -1237,22 +1292,23 @@ export class TicketsPart {
     const ticket = this.byId.get(d.linked_tickets[0]);
     const heading = lead ? "Decided by lead" : resolved ? d.status : "Your decision";
     const detail = lead ? age(d.answered_at) : d.kind === "external_wait" ? "External wait" : "User choice";
-    const item = card(t, !lead && !resolved).id(`director-tickets-decision-${d.id}`).flex_none().bg(t.panel).p(20).text_size(type.control)
+    const item = card(t, !lead && !resolved).id(`director-tickets-decision-${d.id}`).flex_none().w_full().bg(t.panel)
+      .p(this.width < 260 ? 8 : this.width < 480 ? 12 : 20).text_size(type.control)
       .when(!lead && !resolved && this.width >= 680, el => el.relative()
         .child(directorIcon(t, "decision", t.action, 172).absolute().top(8).right(12).h(45)))
       .child(row().gap(16)
-        .child(sectionLabel(t, heading + " / " + d.linked_tickets[0]).flex_none().text_color(resolved ? t.muted : t.action))
-        .child(chip(t, d.id + " · " + detail))
-        .when(d.status === "deferred", el => el.child(badge(t, `Later · ${decisionDate(d.defer_until)}`, t.attention))))
-      .child(decisionText().text_size(type.section).font_semibold().child(d.question))
-      .child(decisionText().text_color(t.secondary).child(d.linked_tickets.map(id => {
+        .child(sectionLabel(t, heading + " / " + d.linked_tickets[0]).flex_none().max_w("100%").flex_wrap().text_color(resolved ? t.muted : t.action))
+        .child(chip(t, d.id + " · " + detail).max_w("100%").whitespace_normal())
+        .when(d.status === "deferred", el => el.child(badge(t, `Later · ${decisionDate(d.defer_until)}`, t.attention).max_w("100%").whitespace_normal())))
+      .child(decisionText().flex_none().text_size(type.section).font_semibold().child(d.question))
+      .child(decisionText().flex_none().text_color(t.secondary).child(d.linked_tickets.map(id => {
         const linked = this.byId.get(id);
         return linked ? `${id} ${linked.title} (${STATUS_LABEL[linked.status]})` : id;
       }).join("  ·  ")));
-    if (resolved) return item.child(decisionText().text_color(t.muted).child(d.status === "dropped" ? "Dropped"
+    if (resolved) return item.child(decisionText().flex_none().text_color(t.muted).child(d.status === "dropped" ? "Dropped"
       : `Answered ${age(d.answered_at)} · ${d.answer}${d.answer_text ? " · " + d.answer_text : ""}`));
     const choice = lead ? `Chosen · ${d.answer}` : `Recommended · ${d.recommended}`;
-    item.child(decisionText().text_color(lead ? t.working : t.text).child(`${choice} — ${d.why}`));
+    item.child(decisionText().flex_none().text_color(lead ? t.working : t.text).child(`${choice} — ${d.why}`));
     if (lead) for (const option of d.options) {
       item.child(row().child(decisionText().font_semibold().child(option.label))
         .child(decisionText().text_color(t.secondary).child(option.cost)));
@@ -1269,7 +1325,9 @@ export class TicketsPart {
           : act("ack", "OK", cx => this.changeDecision(d, "ack", [], cx), true))
         .child(act("revert", "Revert", cx => this.startDecision("revert", d, cx))));
     }
-    if (!draft) return item.child(row().when(this.width < 480, el => el.gap(buttonSize.gap))
+    if (this.decisionModal) return item;
+    const inline = editing && draft.d.revision === d.revision && (draft.mode === "drop" || draft.date);
+    if (!inline) return item.child(row().when(this.width < 480, el => el.gap(buttonSize.gap))
       .child(act("make", "Make decision", cx => this.startDecision("answer", d, cx), true))
       .child(actionButton(t, this, `director-tickets-${d.id}-open`, "Open ticket", ticket?.id && !this.form && !this.saving
         ? (_, cx) => this.startForm(ticket, cx) : null).tooltip(this.form ? "Finish editing the current ticket first" : d.linked_tickets[0]))
@@ -1277,19 +1335,15 @@ export class TicketsPart {
       .child(act("later", "Later", cx => this.startDecision("later", d, cx)))
       .child(div().flex_1())
       .child(act("drop", "Drop", cx => this.startDecision("drop", d, cx))));
-    if (!editing || draft.mode === "revert" || draft.mode === "answer") return item;
-    if (draft.d.revision !== d.revision) return item.child(row()
-      .child(decisionText().child("Decision changed. Review it again.")).child(cancel()));
     if (draft.mode === "drop") return item.child(row().child(decisionText().child("Remove this wait without giving approval?"))
       .child(act("confirm", "Drop decision", cx => this.changeDecision(d, "drop", [], cx))).child(cancel()));
-    if (draft.date) return item.child(row().child(decisionText().child("Show again on (YYYY-MM-DD)"))
+    return item.child(row().child(decisionText().child("Show again on (YYYY-MM-DD)"))
       .child(this.decisionField(t, draft.date).max_w(130))
       .child(act("defer", "Defer", cx => this.changeDecision(d, "answer", [`--defer-until=${draft.date.value()}`], cx), true))
       .child(cancel()));
-    return item;
   }
 
-  decisionList(t, seg) {
+  decisionList(t, seg, header) {
     const draft = this.decisionDraft;
     const cancel = () => seg(t, "director-tickets-decision-cancel", "Cancel", false, null, cx => {
       this.closeDecision(); this.saveError = null; cx.notify();
@@ -1300,14 +1354,15 @@ export class TicketsPart {
     const lead = decisions.filter(leadDecision), others = decisions.filter(d => !leadDecision(d));
     const leadFirst = lead.length && lead[0].id === this.firstDecision;
     const current = draft?.d && decisions.find(d => d.id === draft.d.id);
-    const stale = draft?.d && draft.mode !== "answer" && (draft.mode === "revert"
-      ? current?.status !== "decided_by_lead" || current.revision !== draft.d.revision
-      : !["open", "deferred"].includes(current?.status));
+    const stale = draft?.d && !this.decisionModal && (!current || current.revision !== draft.d.revision ||
+      (draft.mode === "revert" ? current.status !== "decided_by_lead" : !["open", "deferred"].includes(current.status)));
     const cards = items => items.map(d => this.decisionCard(t, d, cancel));
     const section = lead.length ? [decisionText().text_size(type.section).font_semibold().child("Decided by lead"), ...cards(lead)] : [];
+    const pad = this.width < 260 ? 4 : this.width < 480 ? 8 : 16;
     const list = v_flex().id("director-tickets-decisions").flex_1().min_h(0).min_w(0).overflow_y_scrollbar()
-      .child(v_flex().flex_none().w_full().max_w(820).gap(16).px(16).pb(16)
-        .when(draft?.mode === "add", el => el.child(this.newDecision(t, seg, draft, cancel)))
+      .when(this.width < 160, el => el.overflow_scrollbar())
+      .when(header, el => el.child(header.min_w(160)))
+      .child(v_flex().flex_none().w_full().min_w(160).max_w(820).gap(pad).px(pad).pb(pad)
         .when(Boolean(stale),
           el => el.child(h_flex().flex_wrap().gap(6).child(decisionText().child("This decision has changed.")).child(cancel())))
         .when(!draft && !decisions.length, el => el.child(emptyState(t, "No open decisions.", "Show all to see previous answers.")))
@@ -1800,7 +1855,7 @@ export class TicketsPart {
       const columns = STATUSES.filter((s) => closed(s) ? !showDone : this.view.columns.includes(s));
       this.setView({ columns }, cx);
     };
-    const modal = this.decisionDraft?.mode === "answer";
+    const modal = this.decisionModal;
     const header = h_flex().id("director-tickets-header").flex_none().items_center().flex_wrap().gap(8);
     const countLabel = () => div().text_color(t.secondary).tooltip(this.path).child(`${this.open.length} open`);
     const busy = this.form || this.saving, add = cx => this.startForm(null, cx);
@@ -1863,7 +1918,14 @@ export class TicketsPart {
     }
     const board = this.layout === "board";
     const root = v_flex().id("director-tickets-panel").min_h(0).min_w(0);
-    if (board) root.relative().size_full().overflow_hidden().font_family(t.type.ui).bg(t.backdrop).text_color(t.foreground).text_size(12.5);
+    if (board) root.on_size_change(({ width, height }, cx) => {
+      const zoom = settings().zoom || 1;
+      const w = Math.round(width / zoom), h = Math.round(height / zoom);
+      if (this.panelWidth === w && this.panelHeight === h) return;
+      this.panelWidth = w;
+      this.panelHeight = h;
+      cx.notify();
+    }).relative().size_full().overflow_hidden().font_family(t.type.ui).bg(t.backdrop).text_color(t.foreground).text_size(12.5);
     else root.flex_1();
     const note = (text, color) => div().p(10).text_size(12).text_color(color || t.dim).child(text);
     const editing = this.saving || this.form;
@@ -1871,13 +1933,16 @@ export class TicketsPart {
     const editor = () => this.saving ? note("Saving…") : this.editor(t, choice, live);
     if (!board && editing) return root.child(editor());
     if (this.closeNotice) root.child(note(this.closeNotice, t.ansi3));
-    const answering = this.decisionDraft?.mode === "answer";
-    if (!answering && (!editing || (board && this.view.boardView === "decisions")) && this.saveError) root.child(note(this.saveError, t.ansi1));
-    if (this.error && !editing && !answering) return root.child(note(this.error, t.ansi1));
+    const modal = this.decisionModal;
+    if (!modal && (!editing || (board && this.view.boardView === "decisions")) && this.saveError) root.child(note(this.saveError, t.ansi1));
+    if (this.error && !editing && !modal) return root.child(note(this.error, t.ansi1));
     if (!this.items) return root.child(note("Loading tickets…"));
 
     const omitted = this.omitted ? ` (${this.omitted} older tickets omitted: director-ticket list --all)` : "";
-    root.child(this.header(t, seg, "Include done and canceled tickets" + omitted));
+    const header = this.header(t, seg, "Include done and canceled tickets" + omitted);
+    // A wrapping toolbar can otherwise leave no viewport for decision cards.
+    const scrollHeader = board && this.view.boardView === "decisions" && (this.panelHeight < 300 || this.width < 260);
+    if (!scrollHeader) root.child(header);
     if (!board) {
       const shown = listTickets(this.items, this.view.showDone);
       return root.child(v_flex().id("director-tickets-list").flex_1().min_h(0).overflow_y_scrollbar()
@@ -1896,16 +1961,16 @@ export class TicketsPart {
         this.width = logical;
         this.wide = logical >= 700;
         cx.notify();
-      }).child(deciding ? this.decisionList(t, decisionSegment(seg)) : this.board(t, live));
+      }).child(deciding ? this.decisionList(t, decisionSegment(seg), scrollHeader && header.p(8)) : this.board(t, live));
     if (this.move && !t.reducedMotion) viewport.relative().child(this.movingCard(t, live));
     const form = this.form;
     root.child(h_flex().flex_1().min_w(0).min_h(0).items_stretch().child(viewport)
-      .when(Boolean(this.form) && !answering, (el) => el.child(v_flex().id("director-tickets-drawer").flex_none().w(420).max_w("65%").min_w(280)
+      .when(Boolean(this.form) && !modal, (el) => el.child(v_flex().id("director-tickets-drawer").flex_none().w(420).max_w("65%").min_w(280)
         .min_h(0).overflow_hidden().border_l_1().border_color(t.stroke).bg(t.panel)
         .when(!t.reducedMotion, drawer => transition(t, drawer.relative().left(form.entered ? 0 : 420), "left", "drawer"))
         .child(editor()))));
-    if (answering) root.child(this.answerDialog(t, this.decisionDraft));
-    if (this.confirmation) root.child(transition(t, toast(t, "Decision sent").id("director-tickets-sent").absolute().right(16).bottom(16)
+    if (modal) root.child(this.decisionDialog(t, decisionSegment(seg), this.decisionDraft));
+    if (this.confirmation && !modal) root.child(transition(t, toast(t, "Decision sent").id("director-tickets-sent").absolute().right(16).bottom(16)
       .opacity(this.confirmation.visible || t.reducedMotion ? 1 : 0), "opacity", "confirm"));
     return root;
   }

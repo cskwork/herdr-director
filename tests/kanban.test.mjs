@@ -141,6 +141,7 @@ function host() {
       if (method === "on_size_change") sizes.set(id, args[0]);
       if (method === "max_w") node.maxWidth = args[0];
       if (method === "min_w") node.minWidth = args[0];
+      if (["p", "h", "min_h", "max_h", "track_scroll"].includes(method)) node[method] = args[0];
       if (method === "h_auto") node.autoHeight = true;
       if (method === "whitespace_normal") node.wrap = true;
       if (method === "flex_basis") node.basis = args[0];
@@ -158,6 +159,7 @@ function host() {
       if (method === "loop") pulses.push(args[1].period);
       if (method === "on_click") clicks.set(id, args[0]);
       if (method === "on_key_down") keys.set(id, args[0]);
+      if (method === "on_key_up") node.keyUp = args[0];
       if (method === "on_confirm") keys.set(state, args[0]);
       if (method === "overflow_x_scrollbar" || method === "overflow_y_scrollbar") scroll.push([id, method]);
       return el;
@@ -1230,6 +1232,112 @@ test("To decide bounds long text and grows answer buttons without changing the s
   assert.equal(h.commands.filter(c => c[2] === "decide").length, 0);
   await h.click("answer-send");
   assert.ok(h.commands.find(c => c[2] === "decide").includes("--option=" + label));
+});
+
+test("decision dialogs keep actions outside the scrolling options and follow focus across resizes", async () => {
+  const h = host(), path = "https://example.test/" + "x".repeat(300);
+  const options = Array.from({ length: 4 }, (_, i) => ({ label: i + path, cost: "Extra work ".repeat(40) }));
+  const d = { ...decision, question: "Keep " + path, options, recommended: options[0].label, why: path };
+  h.items = [ticket(4, "doing", { decisions: [d] })];
+  await h.open("board");
+  await h.click("view-decisions");
+  await h.click("D-1-make");
+  const get = id => h.elements.get("director-tickets-" + id);
+  const dialog = get("answer");
+  assert.equal(dialog.h, undefined);
+  assert.equal(dialog.max_h, "100%");
+  assert.ok(dialog.width > 512);
+  const { scroll } = h.part.decisionDraft;
+  for (const [width, height] of [[1100, 900], [680, 210], [280, 600]]) {
+    await h.resize({ width, height }, "panel");
+    const [head, body, actions] = get("answer").children;
+    assert.equal(body, get("answer-body"));
+    assert.equal(body.min_h, 0);
+    assert.equal(body.track_scroll, scroll);
+    assert.ok(h.scroll.some(([id]) => id === "director-tickets-answer-body"));
+    assert.ok(!h.scroll.some(([id]) => id === "director-tickets-answer"));
+    assert.ok(head.flex === "flex_none" && head.children.includes(get("answer-close")));
+    assert.equal(actions.flex, "flex_none");
+    assert.deepEqual(actions.children, [get("decision-cancel"), get("answer-send")]);
+    assert.equal(body.children[0].text, d.question);
+    assert.ok(body.children.every(child => child.flex === "flex_none"));
+    for (let i = 0; i < options.length; i++) {
+      const radio = get("D-1-option-" + i);
+      assert.equal(body.children[i + 1], radio);
+      assert.ok(radio.autoHeight && radio.children.every(child => child.flex === "flex_none"));
+    }
+  }
+  assert.ok(get("answer").p < dialog.p);
+  h.keys.get("director-tickets-D-1-option-0")({ key: "up" }, h.cx);
+  assert.equal(h.part.decisionDraft.selected, options[3].label);
+  assert.equal(h.jumps.at(-1), 4);
+  get("D-1-option-1").keyUp({ key: "tab" }, h.cx);
+  assert.equal(h.jumps.at(-1), 2);
+  await h.resize({ width: 165, height: 95 }, "panel");
+  assert.ok(get("answer-body").children.includes(get("D-1-option-3")));
+  assert.ok(get("answer-body").children.at(-1).children.includes(get("answer-send")));
+  await h.click("answer-close");
+  await h.click("new-decision");
+  await h.resize({ width: 280, height: 300 }, "panel");
+  await h.click("add-option");
+  assert.ok(get("answer").children.at(-1).children.includes(get("create-decision")));
+  assert.ok(get("answer-body").children.every(row => row.flex === "flex_none"));
+  await h.click("decision-cancel");
+});
+
+test("another card's Later, Drop or Revert never removes the open question's actions", async () => {
+  for (const action of ["later", "drop", "revert"]) {
+    const h = host();
+    const other = { ...decision, id: "D-2", status: action === "revert" ? "decided_by_lead" : "open" };
+    h.items = [ticket(4, "doing", { decisions: [decision, other] })];
+    await h.open("board");
+    await h.click("view-decisions");
+    await h.click("D-2-" + action);
+    assert.ok(h.clicks.has("director-tickets-decision-cancel"));
+    await h.click("D-1-make");
+    assert.equal(h.part.decisionDraft.d.id, "D-1");
+    assert.ok(h.clicks.has("director-tickets-D-1-option-1"));
+    await h.click("decision-cancel");
+    assert.ok(h.clicks.has("director-tickets-D-1-make"));
+    assert.ok(!h.commands.some(c => c[2] === "decide"));
+  }
+});
+
+test("returning to Decisions cannot strand an inline form or lose a typed answer", async () => {
+  const h = host();
+  h.items = [ticket(4, "doing", { decisions: [decision] })];
+  await h.open("board");
+  await h.click("view-decisions");
+  await h.click("D-1-later");
+  await h.click("view-board");
+  await h.click("view-decisions");
+  await h.click("D-1-text");
+  h.part.decisionDraft.text.set_value("My answer");
+  h.part.setView({ boardView: "board" }, h.cx);
+  await h.render();
+  assert.equal(h.part.decisionDraft.text.value(), "My answer");
+  await h.click("decision-cancel");
+  assert.ok(h.clicks.has("director-tickets-D-1-make"));
+});
+
+test("a missing or changed decision leaves current questions actionable and stale writes unavailable", async () => {
+  for (const status of ["missing", "open", "decided_by_lead"]) {
+    const h = host();
+    const other = { ...decision, id: "D-2", status: status === "missing" ? "open" : status };
+    h.items = [ticket(4, "doing", { decisions: [decision, other] })];
+    await h.open("board");
+    await h.click("view-decisions");
+    await h.click(status === "decided_by_lead" ? "D-2-revert" : "D-2-drop");
+    h.items[0].decisions = status === "missing" ? [decision] : [decision, { ...other, status: "open", revision: 4 }];
+    h.part.refresh(h.cx);
+    await h.render();
+    assert.ok(!h.clicks.has("director-tickets-D-2-confirm"));
+    assert.ok(h.clicks.has("director-tickets-decision-cancel"));
+    assert.ok(h.clicks.has("director-tickets-D-1-make"));
+    if (status !== "missing") assert.ok(h.clicks.has("director-tickets-D-2-make"));
+    await h.click("decision-cancel");
+    assert.ok(!h.commands.some(c => c[2] === "decide"));
+  }
 });
 
 test("To decide bypasses filters and sends a single revision-bound answer with exact optional text", async () => {

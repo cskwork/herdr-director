@@ -275,7 +275,10 @@ Click **Decisions** in the top row or **To decide** on the Board. The first coun
 across the project, including those on closed tickets. **By lead** counts unreviewed choices separately.
 Each question lists the affected tickets. Choose **Make decision** to review the options and their
 trade-offs. You can change the recommended selection, add a note or choose **Text only** for your own answer.
-**Send decision** saves your answer and tells the lead when idle. Merge and push approvals stay separate.
+Scroll through long questions and options while **Cancel** and **Send decision** stay in view. With an
+option focused, use ↑ and ↓ to change your selection. In very small panes, scroll the whole form to
+reach the buttons. **Send decision** saves your answer and tells the lead when idle. Merge and push
+approvals stay separate.
 
 ![The lead asks what an empty invoice export should contain and recommends keeping the column headers](docs/screenshots/decision.png)
 

@@ -3442,7 +3442,9 @@ print(json.dumps([words, directory if os.path.isdir(directory) else "", missing,
       return;
     }
     const target = data?.awayTarget, board = this.board;
-    if (target && board.items && !board.saving && !board.form && !board.decisionDraft && this.boardFolder === target.folder) {
+    // A Brief action can replace an inline confirmation just like a click on the Board.
+    if (target && board.items && !board.saving && !board.form && this.boardFolder === target.folder
+      && (!board.decisionDraft || (target.mode && !board.decisionModal))) {
       data.awayTarget = null;
       if (target.id.startsWith("D-")) {
         board.firstDecision = target.id;

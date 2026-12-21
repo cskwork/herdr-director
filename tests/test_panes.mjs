@@ -3729,6 +3729,15 @@ test("Brief attributes evidence and opens the linked decision without assuming a
   tab.syncBoard(h.cx);
   assert.equal(tab.board.decisionDraft.mode, "answer");
   assert.equal(tab.board.decisionDraft.d.id, "D-1");
+  // A second visit from a short Brief must not wait behind a Board confirmation.
+  tab.board.closeDecision();
+  tab.board.startDecision("drop", tab.board.decisions[0], h.cx);
+  h.controls["lead-brief-content"].on_size_change({ height: 110 }, h.cx);
+  assert.ok(render().includes("Make decision"));
+  h.clicks["director-tickets-D-1-make"]({}, h.cx);
+  tab.syncBoard(h.cx);
+  assert.equal(tab.board.decisionDraft.mode, "answer");
+  assert.equal(view.live.awayTarget, null);
   assert.deepEqual(h.keys, []);
 });
 

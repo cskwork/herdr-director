@@ -1,4 +1,5 @@
 // The lead header grows into this view. Only the composer can request a terminal send.
+import { settings } from "herdr";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { button, smallButton, card, emptyState, engineIcon, sectionLabel, statusPill } from "./components.js";
@@ -39,8 +40,9 @@ export function renderBrief(t, view, brief, team, message, navigate, date) {
   const items = brief.tickets || [];
   const { results, waits, decisions } = ticketUpdates(items);
   const narrow = view.headW < 480;
-  const pad = narrow ? 12 : 20;
+  const pad = view.headW < 260 ? 6 : narrow ? 12 : 20;
   const body = v_flex().id("lead-brief-scroll").flex_1().min_h(0).min_w(0).overflow_y_scrollbar()
+    .when(view.headW < 160, el => el.overflow_scrollbar())
     .p(pad).gap(16).text_size(type.body);
   const source = (label, at) => div().min_w(0).truncate().text_size(12).text_color(t.muted)
     .child([label, date(at)].filter(Boolean).join(" · "));
@@ -78,7 +80,7 @@ export function renderBrief(t, view, brief, team, message, navigate, date) {
     startForm: ticket => navigate(ticket.id),
   };
   for (const decision of decisions)
-    body.child(TicketsPart.prototype.decisionCard.call(board, t, decision).p(narrow ? 12 : 16));
+    body.child(TicketsPart.prototype.decisionCard.call(board, t, decision).min_w(144).p(Math.min(pad, 16)));
   results.forEach(showUpdate);
   if (team.length) body.child(v_flex().flex_none().gap(8).child(source("Herdr · Dev team"))
     .child(h_flex().flex_wrap().gap(8).children(team.map(({ label, state, engine, name }) => h_flex().items_center().gap(4)
@@ -109,5 +111,12 @@ export function renderBrief(t, view, brief, team, message, navigate, date) {
       .child(div().flex_1().min_w(0).h(32).child(Input.new(view.composer).size_full().text_size(type.body).text_color(t.text)))
       .child(button(t, view, "lead-send", "↑", message?.pending ? null : (_, cx) => view.submitMessage(cx), "primary")
         .w(buttonSize.height).px(0).text_size(buttonSize.icon).accessibility_label("Send message").tooltip("Send message · Enter")));
-  return v_flex().flex_1().min_h(0).child(body).child(composer);
+  // Leave the updates reachable even when the composer would fill the pane.
+  const short = view.briefShort && decisions.length;
+  if (short) body.child(composer);
+  return v_flex().id("lead-brief-content").flex_1().min_h(0).min_w(0)
+    .on_size_change(({ height }, cx) => {
+      const small = height / (settings().zoom || 1) < 180;
+      if (small !== view.briefShort) { view.briefShort = small; cx.notify(); }
+    }).child(body).when(!short, el => el.child(composer));
 }

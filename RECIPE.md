@@ -192,7 +192,8 @@ The tab has four regions; every pane is a copy of the `director` mod except the 
    - Brief shows recent plain-text exchanges, the latest report’s check totals, Board decisions,
      CI, integration evidence, waits, live dev states and the handoff. Each update names its source.
      **Make decision** opens the Board’s answer form. Empty projects offer **Open terminal**.
-     Keep the last sync and **Message your lead…** below the scrolling updates. Enter and **↑**
+     Keep the last sync and **Message your lead…** below the scrolling updates. In a short Brief
+     with decisions, let them scroll with the cards so the questions remain reachable. Enter and **↑**
      submit one message. **Queued** waits for an idle lead and **Sent** confirms delivery.
    - The first line shows the Director mark, **Tech lead**, engine, session status, account pill from 700px
      wide, repository and branch with a worktree tag when applicable, and the Settings gear.
@@ -284,6 +285,9 @@ The narrow stacked layout does not change.
 - **To decide** counts open questions and unreviewed lead choices separately, including on closed
   tickets. The bar uses the same counts and opens this view. Text wraps inside each card, including
   linked tickets, costs and long paths. **Make decision** opens the options with their trade-offs.
+  The answer and **+ Decision** dialogs grow with their content up to 820 px wide and the available
+  pane height. Reduce padding in small panes. Keep the title, close button and actions outside the
+  scrolling body. When those controls would leave too little reading space, scroll the entire form.
   **Send decision** confirms the selection and optional note, or a **Text only** answer.
   **Open ticket** opens the first linked ticket in the drawer.
   Under **Decided by lead**, each card

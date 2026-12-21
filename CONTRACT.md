@@ -981,6 +981,10 @@ a decision. Its revision starts at 1 and increases on every change.
   that future local date. Reads count due decisions as open without a write. `decide drop D-1
   --revision N` sets `dropped` without authorizing work. Both require the current revision and an
   unresolved decision under lock (otherwise exit 4). Comments never resolve a decision.
+- Board and Brief share one decision draft. Starting a different decision or leaving **To decide**
+  dismisses an inline Later, Drop or Revert confirmation without writing. Other open questions
+  keep their actions. A new question or answer stays in its dialog until saved or canceled.
+  If the answer revision changes, preserve the draft and disable sending until the user reopens it.
 - Board answers and drops pass `--queue FILE`. Their private events use the decision ID, kind
   `answer` or `drop`, the new revision, `title` (question), `assignee` (user), `linked_tickets`,
   `answer` and `answer_text`. They are independent of ticket notifications and other decisions.
