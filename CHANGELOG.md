@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.32] - 2026-12-21
+
+- Wrap long decision text and let answer buttons grow to fit (fcc754d)
+
 ## [0.1.31] - 2026-12-21
 
 - Scope ticket progress to each handoff, exclude pauses and retain investigation reports (f712761)
