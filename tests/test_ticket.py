@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 CLI = Path(__file__).resolve().parents[1] / "mods" / "director" / "bin" / "director-ticket"
-FILE = Path(".claudex/tickets.json")
+FILE = Path(".director/tickets.json")
 STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 
 
@@ -45,7 +45,7 @@ def test_empty_project_is_read_only(tmp_path):
     assert ticket(tmp_path, "learned") == ""
     for cmd in ("show", "set", "done"):
         ticket(tmp_path, cmd, "T-1", exit_code=3)
-    assert not (tmp_path / ".claudex").exists()
+    assert not (tmp_path / ".director").exists()
 
 
 def test_add_defaults_and_format(tmp_path):
@@ -89,7 +89,7 @@ def test_list_show_and_done(tmp_path):
     assert ticket(tmp_path, "list", "--all") == row.replace("doing", "done ", 1) + "T-2  todo    user  Decide  time in doing 0m\n"
 
 
-@pytest.mark.parametrize("slug", ["cx-fix", "a" * 30, "fix-"])
+@pytest.mark.parametrize("slug", ["fix/me", "a" * 30, "fix-"])
 def test_refuse_ambiguous_slugs(tmp_path, isolate_terminal, slug):
     ticket(tmp_path, "add", "Bad", "--dev", slug, exit_code=2)
     ticket(tmp_path, "add", "Job")
@@ -197,11 +197,11 @@ def test_conditional_rework_rechecks_other_tickets(tmp_path):
     assert (tmp_path / FILE).read_bytes() == before
 
 
-def test_set_dev_number_from_live_terminal(tmp_path, monkeypatch, isolate_terminal):
-    name = "long-dev-" + "x" * 20
-    term = "cx-" + name
-    labels = {"claudex.project": str(tmp_path.resolve()), "claudex.slug": name, "claudex.role": "dev",
-              "claudex.task": "Job", "claudex.number": "2"}
+@pytest.mark.parametrize("name", ["long-dev-" + "x" * 20, "dr-x"])
+def test_set_dev_number_from_live_terminal(tmp_path, monkeypatch, isolate_terminal, name):
+    term = "dr-" + name
+    labels = {"director.project": str(tmp_path.resolve()), "director.slug": name, "director.role": "dev",
+              "director.task": "Job", "director.number": "2"}
     info = {"name": term, "state": "live", "labels": labels}
     ticket(tmp_path, "add", "Job")
     monkeypatch.setenv("HC_INFO", json.dumps(info))
@@ -212,7 +212,7 @@ def test_set_dev_number_from_live_terminal(tmp_path, monkeypatch, isolate_termin
         assert f"(Dev #2 · {name})" in ticket(tmp_path, *cmd)
     assert json.loads(ticket(tmp_path, "board"))["tickets"][0]["dev_number"] == 2
     assert not json.loads(ticket(tmp_path, "set", "T-1", "--dev", name, "--json"))["changed"]
-    labels["claudex.number"] = "3"
+    labels["director.number"] = "3"
     monkeypatch.setenv("HC_INFO", json.dumps(info))
     assert json.loads(ticket(tmp_path, "set", "T-1", "--dev", name, "--json"))["changed"]
     monkeypatch.setenv("HC_INFO", "")
@@ -226,17 +226,17 @@ def test_set_dev_number_from_live_terminal(tmp_path, monkeypatch, isolate_termin
     assert saved["dev"] is None and saved.get("dev_number") is None
 
 
-@pytest.mark.parametrize("bad", [{"state": "exited"}, {"name": "cx-other"}, {"claudex.project": "/other"},
-                                  {"claudex.role": "lead"}, {"claudex.slug": "other"}, {"claudex.number": "0"},
-                                  {"claudex.number": "x"}, {"claudex.number": True}, None])
+@pytest.mark.parametrize("bad", [{"state": "exited"}, {"name": "dr-other"}, {"director.project": "/other"},
+                                  {"director.role": "lead"}, {"director.slug": "other"}, {"director.number": "0"},
+                                  {"director.number": "x"}, {"director.number": True}, None])
 def test_reassignment_never_inherits_a_wrong_number(tmp_path, monkeypatch, bad):
     ticket(tmp_path, "add", "Job", "--dev", "before")
     data = json.loads((tmp_path / FILE).read_text())
     data["tickets"][0]["dev_number"] = 4
     (tmp_path / FILE).write_text(json.dumps(data))
-    labels = {"claudex.project": str(tmp_path.resolve()), "claudex.slug": "after", "claudex.role": "dev",
-              "claudex.task": "Job", "claudex.number": "2"}
-    info = {"name": "cx-after", "state": "live", "labels": labels}
+    labels = {"director.project": str(tmp_path.resolve()), "director.slug": "after", "director.role": "dev",
+              "director.task": "Job", "director.number": "2"}
+    info = {"name": "dr-after", "state": "live", "labels": labels}
     if bad:
         (info if "state" in bad or "name" in bad else labels).update(bad)
     monkeypatch.setenv("HC_INFO", json.dumps(info) if bad else "invalid")
@@ -446,7 +446,7 @@ def test_set_preserves_user_history_and_unknown_keys(tmp_path):
     assert first["assignee"] == "user" and first["status"] == "review"
     assert first["history"] == updated["history"] + [
         {"at": first["updated_at"], "by": "lead", "field": "dev", "from": "fix-1", "to": None}]
-    assert not (tmp_path / ".claudex/learned.md").exists()
+    assert not (tmp_path / ".director/learned.md").exists()
 
 
 def test_text_changes_update_time_without_history(tmp_path):
@@ -466,7 +466,7 @@ def test_text_changes_update_time_without_history(tmp_path):
 
 def test_worktree_and_root_share_main_checkout(tmp_path):
     main = tmp_path / "main checkout"
-    work = main / ".claudex/worktrees/dev"
+    work = main / ".director/worktrees/dev"
     subprocess.run(["git", "init", "-q", main], check=True)
     subprocess.run(["git", "-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.org",
                     "commit", "-qm", "base", "--allow-empty"], check=True)
@@ -476,8 +476,8 @@ def test_worktree_and_root_share_main_checkout(tmp_path):
     ticket(tmp_path, "--root", main, "add", "Shared")
     ticket(sub, "set", "T-1", "--assignee", "dev")
     assert ticket(main, "list") == "T-1  todo    dev   Shared  time in doing 0m\n"
-    learned = '# What Claudex learned\n\n- 2026-12-17 · "Shared": lead → dev (set by the user)\n'
-    (main / ".claudex/learned.md").write_text(learned)
+    learned = '# What Director learned\n\n- 2026-12-17 · "Shared": lead → dev (set by the user)\n'
+    (main / ".director/learned.md").write_text(learned)
     assert ticket(tmp_path, "learned", "--root", sub) == learned
     assert ticket(tmp_path, "add", "Two", "--root", work) == "T-2\n"
     assert len(json.loads((main / FILE).read_text())["tickets"]) == 2
@@ -558,14 +558,14 @@ def test_linked_metadata_is_refused(tmp_path):
     (outside / "learned.md").write_text("secret")
     project = tmp_path / "project"
     project.mkdir()
-    (project / ".claudex").symlink_to(outside)
+    (project / ".director").symlink_to(outside)
     for args in (("add", "X"), ("list",), ("learned",), ("set", "T-1", "--status", "done"),
                  ("board",), ("next", "--queue", str(tmp_path / "q.json"))):
         ticket(project, *args, exit_code=1)
     assert sorted(p.name for p in outside.iterdir()) == ["learned.md"]
 
-    (project / ".claudex").unlink()
-    (project / ".claudex").mkdir()
+    (project / ".director").unlink()
+    (project / ".director").mkdir()
     ticket(project, "add", "Real")
     (outside / "tickets.json").write_text((project / FILE).read_text())
     (project / FILE).unlink()
@@ -574,7 +574,7 @@ def test_linked_metadata_is_refused(tmp_path):
     ticket(project, "set", "T-1", "--status", "done", exit_code=1)
     ticket(project, "list", exit_code=1)
     assert (outside / "tickets.json").read_text() == before
-    (project / ".claudex/learned.md").symlink_to(outside / "learned.md")
+    (project / ".director/learned.md").symlink_to(outside / "learned.md")
     ticket(project, "learned", exit_code=1)
 
 
@@ -624,7 +624,7 @@ def test_stats_empty_is_read_only(tmp_path):
     assert ticket(tmp_path, "stats").splitlines() == [
         "Count 0 · median ratio n/a · suggested multiplier 1.00",
         "Flow · no done tickets"]
-    assert not (tmp_path / ".claudex").exists()
+    assert not (tmp_path / ".director").exists()
 
 
 def test_time_in_doing_excludes_pauses_across_status_changes_and_stats(tmp_path):
@@ -767,15 +767,16 @@ def test_stats_last_done_counts_reworked_tickets_once_and_shows_p90(tmp_path):
     assert "p90 30m" in text and "rework 1/5 (20%)" in text
 
 
-def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path):
+@pytest.mark.parametrize("slug", ["fix", "dr-fix"])
+def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path, slug):
     main, work = tmp_path / "main", tmp_path / "dev"
     git("init", "-q", main)
     git("-C", main, "commit", "-qm", "base", "--allow-empty")
-    git("-C", main, "worktree", "add", "-qb", "claudex/fix", work)
+    git("-C", main, "worktree", "add", "-qb", f"director/{slug}", work)
     ticket(main, "progress", "50", exit_code=1)
     ticket(work, "progress", "50", exit_code=1)
     assert not (main / FILE).exists()
-    for status, dev in (("doing", "fix"), ("doing", "fix-other"), ("review", "fix"), ("doing", "fix")):
+    for status, dev in (("doing", slug), ("doing", "fix-other"), ("review", slug), ("doing", slug)):
         ticket(main, "add", "Job", "--dev", dev, "--status", status, "--by", "user")
     path = main / FILE
     data = json.loads(path.read_text())
@@ -789,13 +790,13 @@ def test_progress_from_worktree_updates_only_matching_doing_tickets(tmp_path):
     stamp = out[0]["progress_at"]
     assert re.fullmatch(STAMP, stamp)
     for i in (0, 3):
-        data["tickets"][i].update(progress=100, progress_at=stamp, progress_by="dev", progress_dev="fix",
+        data["tickets"][i].update(progress=100, progress_at=stamp, progress_by="dev", progress_dev=slug,
                                   progress_round=1)
     assert json.loads(path.read_text()) == data  # no reordering, history, notifications or persisted spent_min
     ticket(work, "progress", "98", "--ticket", "T-2", exit_code=4)
     assert json.loads(path.read_text()) == data
     row = json.loads(ticket(work, "progress", "99", "--ticket", "T-1", "--json"))[0]
-    assert row["progress_by"] == "dev" and row["progress_dev"] == "fix"
+    assert row["progress_by"] == "dev" and row["progress_dev"] == slug
     ticket(tmp_path, "progress", "-5", "--ticket", "T-1", "--root", main)
     assert json.loads(path.read_text())["tickets"][0]["progress"] == 0
     ticket(main, "progress", "10", "--ticket", "T-9", exit_code=3)
@@ -844,7 +845,7 @@ def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypa
     log = isolate_terminal
     ticket(repo, "add", "No terminal")
     monkeypatch.setenv("HC_TERMINAL_ID", "t7")
-    monkeypatch.setenv("HC_INFO", '{"labels":{"claudex.marker":"claudex-lead-1"}}')
+    monkeypatch.setenv("HC_INFO", '{"labels":{"director.marker":"director-lead-1"}}')
     ticket(work, "list")
     ticket(work, "board")
     ticket(work, "add", "View", "--by", "user")
@@ -855,10 +856,10 @@ def test_lead_writes_label_main_checkout_without_requiring_hc(tmp_path, monkeypa
     ticket(work, "set", "T-3", "--status", "doing")
     assert json.loads(ticket(repo, "done", "T-3", "--json"))["changed"]
     lookup = ["get", "t7", "--json"]
-    assert log.read_text().splitlines() == (lookup + ["label", "t7", f"claudex.project={repo.resolve()}"]) * 3
+    assert log.read_text().splitlines() == (lookup + ["label", "t7", f"director.project={repo.resolve()}"]) * 3
 
     log.unlink()
-    monkeypatch.setenv("HC_INFO", '{"labels":{"claudex.role":"dev","claudex.marker":"claudex-lead-1"}}')
+    monkeypatch.setenv("HC_INFO", '{"labels":{"director.role":"dev","director.marker":"director-lead-1"}}')
     assert ticket(tmp_path, "add", "Scratch", "--root", work) == "T-4\n"
     ticket(work, "progress", "50", "--ticket", "T-4")
     monkeypatch.setenv("HC_INFO", '{"labels":{}}')
@@ -884,7 +885,7 @@ def test_separate_git_dir_and_submodule_use_their_own_checkout(tmp_path):
     assert ticket(lib, "list") == "T-1  todo    lead  Lib  time in doing 0m\n"
     assert ticket(other, "list") == "T-1  todo    lead  Other  time in doing 0m\n"
     assert (lib / FILE).exists() and (other / FILE).exists()
-    assert not (main / ".git/modules/.claudex").exists() and not (main / FILE).exists()
+    assert not (main / ".git/modules/.director").exists() and not (main / FILE).exists()
     work = tmp_path / "lib-work"
     git("-C", lib, "worktree", "add", "-q", "--detach", work)
     assert ticket(work, "list") == "T-1  todo    lead  Lib  time in doing 0m\n"
@@ -1086,7 +1087,7 @@ def test_only_user_force_now_promotes_backlog(tmp_path):
 
 
 def test_view_add_is_delivered_once(tmp_path):
-    project, queue = tmp_path / "p", tmp_path / "app/data/claudex/ticket-queue.json"
+    project, queue = tmp_path / "p", tmp_path / "app/data/director/ticket-queue.json"
     project.mkdir()
     out = view(project, queue, "add", "  Fix it  ", "--assignee", "dev")
     assert out == {"id": "T-1", "root": str(project), "changed": True,
@@ -1264,8 +1265,8 @@ def test_view_rules_and_learned(tmp_path):
     saved = json.loads((project / FILE).read_text())["tickets"][0]
     assert [(e["by"], e["field"]) for e in saved["history"]] == [("user", "title"), ("user", "detail"),
                                                                  ("user", "assignee")]
-    assert (project / ".claudex/learned.md").read_text() == (
-        f'# What Claudex learned\n\n- {saved["updated_at"][:10]} · "Job 2": lead → dev (set by the user)\n')
+    assert (project / ".director/learned.md").read_text() == (
+        f'# What Director learned\n\n- {saved["updated_at"][:10]} · "Job 2": lead → dev (set by the user)\n')
     view(project, queue, "set", "T-1", "--title", "  ", exit_code=4)
     view(project, queue, "set", "T-1", "--paused", "yes")
     assert view(project, queue, "set", "T-1", "--status", "done")["notify"]["kind"] == "close"
@@ -1333,9 +1334,9 @@ let clock = 1_000_000;
 Date.now = () => clock;
 globalThis.localStorage = { getItem: () => null, setItem() {} };
 const lead = { address: "t1", status: "idle", turn: 5, state: "live" };
-const dev = { address: "t2", name: "cx-worker", status: "working", state: "live",
-  labels: { "claudex.role": "dev", "claudex.project": process.env.ROOT, "claudex.slug": "worker",
-    "claudex.task": "Fix it", "claudex.instance": "launch-1" } };
+const dev = { address: "t2", name: "dr-worker", status: "working", state: "live",
+  labels: { "director.role": "dev", "director.project": process.env.ROOT, "director.slug": "worker",
+    "director.task": "Fix it", "director.instance": "launch-1" } };
 let list = [lead, dev];
 const sends = [], interrupts = [];
 const real = (cmd, args) => new Promise((resolve) => execFile(cmd, args, (e, stdout, stderr) =>
@@ -1350,8 +1351,8 @@ globalThis.H = {
   readTextFile: async (p) => { try { return (await import("node:fs")).readFileSync(p, "utf8"); } catch { return null; } },
 };
 const { saveTicket, devTerminal } = await import(`${mod}/tickets.js`);
-const { default: Claudex } = await import(`${mod}/main.js`);
-const view = Object.create(Claudex.prototype);
+const { default: Director } = await import(`${mod}/main.js`);
+const view = Object.create(Director.prototype);
 Object.assign(view, { ready: true, inTab: () => null, leadOf: () => ({ terminal: "t1", program: { key: "claude" } }),
   folder: () => process.env.ROOT, onScreen: () => true });
 const tasks = [];
@@ -1382,7 +1383,7 @@ list = [lead, { ...dev, address: "t9" }];
 await saveTicket(root, "T-2", { paused: true }, old, { run });
 lead.turn++; await idle(4); step("dev replaced");
 await saveTicket(root, "T-2", { paused: false }, null, { run });
-list = [lead, { ...dev, name: "cx-other" }];
+list = [lead, { ...dev, name: "dr-other" }];
 let error = null;
 await saveTicket(root, "T-2", { paused: true }, old, { run }).catch((e) => { error = e.message; });
 lead.turn++; await idle(4); step("unverified"); out.push({ error });
@@ -1423,10 +1424,10 @@ def test_view_and_delivery_in_node(tmp_path):
     steps = {s.pop("name", None) or "error": s for s in json.loads(res.stdout.splitlines()[-1])}
     assert steps["imported"] == {"sends": [], "interrupts": []}
     assert steps["blocked"]["sends"] == []
-    assert steps["added"]["sends"] == ['Claudex: the user added T-2: "Fix it" (assignee dev). '
+    assert steps["added"]["sends"] == ['Director: the user added T-2: "Fix it" (assignee dev). '
                                        'Check the assignment in director-ticket show T-2 before dispatch. Pick it up.']
     assert steps["no turn seen"]["sends"] == []  # waits for the turn of the last message (30 s at most)
-    assert steps["turn moved"]["sends"] == ['Claudex: the user forced T-1 now: "Imported" (assignee lead). '
+    assert steps["turn moved"]["sends"] == ['Director: the user forced T-1 now: "Imported" (assignee lead). '
                                             'Check the assignment in director-ticket show T-1 before dispatch. '
                                             'Do it before anything else.']
     assert steps["parked"]["interrupts"] == []
@@ -1434,15 +1435,15 @@ def test_view_and_delivery_in_node(tmp_path):
     assert steps["promoted"] == steps["added"]
     assert steps["pause interrupted"]["interrupts"] == [["interrupt", "t2"]]
     assert "Its dev was interrupted;" in steps["pause interrupted"]["sends"][0]
-    assert steps["resumed"]["sends"][0].startswith("Claudex: the user resumed T-2")
+    assert steps["resumed"]["sends"][0].startswith("Director: the user resumed T-2")
     assert steps["dev replaced"]["interrupts"] == []
     assert "No running dev was found for it;" in steps["dev replaced"]["sends"][0]
     assert "could not be verified" in steps["unverified"]["sends"][-1]
     assert steps["unverified"]["interrupts"] == []
     assert steps["error"]["error"] == "T-2 paused; its dev's terminal changed, so nothing was interrupted"
-    assert steps["sent, turn missed"]["sends"][0].startswith("Claudex: the user forced T-1 now")
+    assert steps["sent, turn missed"]["sends"][0].startswith("Director: the user forced T-1 now")
     assert steps["before 30 s"]["sends"] == []
-    assert steps["recovered"]["sends"] == ['Claudex: the user closed T-2: "Fix it". Stop working on it: stop its dev, '
+    assert steps["recovered"]["sends"] == ['Director: the user closed T-2: "Fix it". Stop working on it: stop its dev, '
                                            'remove its worktree once its work is merged; ask the user before dropping '
                                            'unmerged work.']
     assert steps["nothing left"] == {"sends": [], "interrupts": []}
@@ -1583,7 +1584,7 @@ def test_ticket_kind_legacy_and_edits(tmp_path):
 def investigation(tmp_path):
     ticket(tmp_path, "add", "Trace", "--kind", "investigation", "--dev", "trace",
            "--assignee", "dev", "--status", "review")
-    run = tmp_path / ".claudex/runs/trace"
+    run = tmp_path / ".director/runs/trace"
     run.mkdir(parents=True)
     path = run / "audit notes.md"
     path.write_text("# Evidence")

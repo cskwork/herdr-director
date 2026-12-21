@@ -77,9 +77,8 @@ def message(entry, engine):
         content = " ".join(b["text"] for b in content if isinstance(b, dict)
                            and b.get("type") == block_type and isinstance(b.get("text"), str))
     text = plain(content, 480)
-    if not text or text.startswith(("<", "# AGENTS.md", "Claudex:", "Director:", "[Request interrupted",
-                                    "You are the Director lead for ", "You are the Director tech lead of ",
-                                    "You are the Claudex lead for ", "You are the Claudex tech lead of ")):
+    if not text or text.startswith(("<", "# AGENTS.md", "Director:", "[Request interrupted",
+                                    "You are the Director lead for ", "You are the Director tech lead of ")):
         return
     stamp = entry.get("timestamp")
     return {"role": role, "text": text, "at": stamp if isinstance(stamp, str) and len(stamp) < 48 else None}
@@ -163,7 +162,7 @@ def last_checks(meta):
 
 
 def snapshot(root, cwd, session):
-    meta = Path(root) / ".claudex"
+    meta = Path(root) / ".director"
     result = {}
     errors = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError)
     if session:

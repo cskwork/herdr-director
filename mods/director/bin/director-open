@@ -33,7 +33,7 @@ def main():
     try:
         # Herdr starts this launcher in the focused tab's folder: hand it on so Director opens there too.
         subprocess.run(["herdr-app", "do", "tab.new",
-                        json.dumps({"mod": "claudex", "name": "Director", "props": {"from": os.getcwd()}})],
+                        json.dumps({"mod": "director", "name": "Director", "props": {"from": os.getcwd()}})],
                        capture_output=True, check=True)
     except (OSError, subprocess.SubprocessError):
         print("director-open: herdr-app is not reachable (run it inside Herdr).", file=sys.stderr)

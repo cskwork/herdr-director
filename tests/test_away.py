@@ -15,7 +15,7 @@ BIN = Path(__file__).resolve().parents[1] / "mods/director/bin"
 def project(tmp_path):
     root, home = tmp_path / "project", tmp_path / "app"
     root.mkdir()
-    data = home / "data/claudex"
+    data = home / "data/director"
     queue = data / "ticket-queue.json"
 
     def run(*args, cwd=root, fail=False):
@@ -63,7 +63,7 @@ def test_private_scope_snapshot_notices_and_summary(project):
     start("T-1", "--max-concurrent", "0", fail=True)
     ticket("set", "T-1", "--detail", "New scope")
     start("T-1", "--snapshots", ready[0]["snapshot"], fail=True)
-    store = root / ".claudex/tickets.json"
+    store = root / ".director/tickets.json"
     before = store.read_bytes()
     m = start("T-1,T-2")
     assert m["status"] == "active" and m["id"] == "M-1" and m["revision"] == 1
@@ -128,11 +128,11 @@ def test_private_project_isolation_and_concurrent_start(project):
                 env={**os.environ, "HERDR_APP_HOME": str(queue.parents[2])}, capture_output=True) for _ in range(2)]
         assert sorted(job.result().returncode for job in jobs) == [0, 1]
     ticket("add", "Other", cwd=other)
-    (other / ".claudex/ticket-queue.json").write_bytes(queue.read_bytes())
+    (other / ".director/ticket-queue.json").write_bytes(queue.read_bytes())
     assert away("show", cwd=other)["mandates"] == []
     assert run("ticket", "next", "--queue", queue, cwd=other) is None
     start(cwd=other)
-    (root / ".claudex/tickets.json").write_text("broken")
+    (root / ".director/tickets.json").write_text("broken")
     assert away("show")["error"]
     away("stop", "M-1", "--revision", "1")
     assert run("ticket", "next", "--queue", queue)["kind"] == "back"

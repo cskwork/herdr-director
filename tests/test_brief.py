@@ -39,10 +39,10 @@ def test_claude_text_only(tmp_path):
               {"type": "tool_use", "input": {"text": "hidden"}}]}},
           {"type": "user", "message": {"content": [{"type": "tool_result", "content": "hidden"}]}},
           {"type": "user", "isMeta": True, "message": {"content": "hidden"}},
-          {"type": "user", "message": {"content": "Claudex: event — hidden"}},
+          {"type": "user", "message": {"content": "Director: the user answered D-1"}},
           {"type": "user", "message": {"content": "Director: event — hidden"}},
-          *({"type": "user", "message": {"content": f"You are the {brand} {intro} hidden"}}
-            for brand in ("Claudex", "Director") for intro in ("lead for", "tech lead of")),
+          *({"type": "user", "message": {"content": f"You are the Director {intro} hidden"}}
+            for intro in ("lead for", "tech lead of")),
           {"type": "user", "message": {"content": "Bearer hidden"}},
           {"type": "assistant", "message": {"content": "api_key=hidden"}},
           {"type": "user", "sessionId": "other", "message": {"content": "hidden"}})
@@ -93,7 +93,7 @@ def test_missing_invalid_huge_and_partial(tmp_path, engine):
 
 
 def test_handoff_and_latest_report_are_independent_and_bounded(tmp_path):
-    meta = tmp_path / ".claudex"
+    meta = tmp_path / ".director"
     for slug in ("old", "new"):
         path = meta / "runs" / slug / "report.json"
         path.parent.mkdir(parents=True)
@@ -113,7 +113,7 @@ def test_handoff_and_latest_report_are_independent_and_bounded(tmp_path):
 
 def test_never_follow_links_or_display_injected_prompts(tmp_path):
     path = log(tmp_path)
-    write(path, {"type": "user", "message": {"content": "You are the Claudex lead for /repo."}},
+    write(path, {"type": "user", "message": {"content": "You are the Director lead for /repo."}},
           {"type": "user", "message": {"content": "<environment_context>hidden</environment_context>"}},
           {"type": "assistant", "message": {"content": "Access token is hidden"}})
     assert not brief(tmp_path).get("turns")

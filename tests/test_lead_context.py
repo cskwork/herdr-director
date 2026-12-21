@@ -17,7 +17,7 @@ DEV = Path(__file__).resolve().parents[1] / "mods/director/bin/director-dev"
 @pytest.fixture
 def project(tmp_path):
     root, home, app = (tmp_path.resolve() / name for name in ("my_project.v2", "home", "herdr"))
-    data = app / "data/claudex"
+    data = app / "data/director"
     for folder in (root, home, data):
         folder.mkdir(parents=True)
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "HERDR_APP_HOME": str(app),
@@ -31,7 +31,7 @@ def project(tmp_path):
     def cli(*args, **kwargs):
         return run(sys.executable, DEV, *args, **kwargs)
 
-    return SimpleNamespace(root=root, home=home, data=data, meta=root / ".claudex", env=env, run=run, cli=cli)
+    return SimpleNamespace(root=root, home=home, data=data, meta=root / ".director", env=env, run=run, cli=cli)
 
 
 def put(path, text):
@@ -163,12 +163,12 @@ def test_worktree_writes_are_private_and_shared(project):
     p.run("git", "worktree", "add", "-q", "-b", "dev", work)
     p.cli("memory", "add", "local", cwd=work)
     p.cli("state", "--file", put(p.home / "file", "ready"), cwd=work)
-    assert not (work / ".claudex").exists()
+    assert not (work / ".director").exists()
     put(p.meta / ".memory.md.123456abcdef.tmp", "interrupted")
     assert p.run("git", "status", "--porcelain") == ""
     assert p.cli("context") == p.cli("context", cwd=work)
     assert "local" in p.cli("context") and "ready" in p.cli("context")
-    p.run("git", "add", "-f", ".claudex/memory.md")
+    p.run("git", "add", "-f", ".director/memory.md")
     p.cli("memory", "add", "private", code=1)
     assert p.cli("memory", "show") == "local\n"
 

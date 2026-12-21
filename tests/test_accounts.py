@@ -134,8 +134,8 @@ def test_cli_output_never_contains_tokens(home):
     _claude(home / ".claude", "a@b.c")
     _codex(home / ".codex", {"email": "c@d.e", "secret": SECRET})
     _codex(home / ".codex-2", {"email": "f@g.h"})
-    (home.parent / "app" / "data" / "claudex").mkdir(parents=True)
-    (home.parent / "app" / "data" / "claudex" / "config.json").write_text(
+    (home.parent / "app" / "data" / "director").mkdir(parents=True)
+    (home.parent / "app" / "data" / "director" / "config.json").write_text(
         json.dumps({"accounts": {"codex": [str(home / ".codex-2")]}}))
     data, raw = _run(home)
     assert SECRET not in raw and "eyJ" not in raw
@@ -153,8 +153,8 @@ def test_garbage_files_still_valid_json(home):
     (home / ".codex" / "auth.json").write_text('{"tokens": {"id_token": 42}}')
     (home / ".codex-y").mkdir()
     (home / ".codex-y" / "auth.json").write_text("{nope")
-    (home.parent / "app" / "data" / "claudex").mkdir(parents=True)
-    (home.parent / "app" / "data" / "claudex" / "config.json").write_text('{"accounts": [1]}')
+    (home.parent / "app" / "data" / "director").mkdir(parents=True)
+    (home.parent / "app" / "data" / "director" / "config.json").write_text('{"accounts": [1]}')
     data, _ = _run(home)
     assert [a["label"] for a in data["claude"]] == ["default", "claude-x"]
     assert [a["label"] for a in data["codex"]] == ["default", "codex-y"]
@@ -169,19 +169,19 @@ def test_help_and_usage_without_side_effects(home, tool, tmp_path):
         stub.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
         stub.chmod(0o755)
     env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", HC_TERMINAL_ID="t4",
-               CLAUDEX_USER_STATUSLINE=f"touch '{marker}'")
+               DIRECTOR_USER_STATUSLINE=f"touch '{marker}'")
     for flag, exit_code in [("-h", 0), ("--help", 0), ("--invalid", 2)]:
         result = subprocess.run([_PATH.with_name("director-" + tool), flag], input="{}", env=env,
                                 text=True, capture_output=True, timeout=5)
         assert result.returncode == exit_code and "usage:" in result.stdout + result.stderr
         assert "private@example.org" not in result.stdout + result.stderr
-        assert not marker.exists() and not (tmp_path / "app/data/claudex/restart.json").exists()
+        assert not marker.exists() and not (tmp_path / "app/data/director/restart.json").exists()
 
 
 def test_restart_is_atomic_private_and_portable(home, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     import time
-    root = Path(os.environ["HERDR_APP_HOME"]) / "data/claudex"
+    root = Path(os.environ["HERDR_APP_HOME"]) / "data/director"
     root.mkdir(exist_ok=True, parents=True)
     victim = tmp_path / "victim"
     victim.write_text("unchanged")

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""director-dev: drive visible Herdr agent devs (interactive TUI) for a Claudex lead.
+"""director-dev: drive visible Herdr agent devs (interactive TUI) for a Director lead.
 
-Part of Claudex (a Herdr mod): the lead is the session the user talks to; devs are agent sessions it
-drives, each in its own worktree, watched live in the Claudex tab. A dev is a herdr-core terminal WITHOUT a pane. The
+Part of Director (a Herdr mod): the lead is the session the user talks to; devs are agent sessions it
+drives, each in its own worktree, watched live in the Director tab. A dev is a herdr-core terminal WITHOUT a pane. The
 lead talks to it with `hc send` / `hc keys` and follows its agent status (`hc get`: status.state, turn). CONTRACT.md
 is the source of truth for settings, commands and labels.
 
@@ -24,7 +24,7 @@ is the source of truth for settings, commands and labels.
     director-dev integration [--json]        (lead integration level: ask, merge, push or auto)
     director-dev decisions [--json]          (what the lead decides alone in this project)
     director-dev ls    [--all]               (devs of the current repository; --all: every project)
-    director-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
+    director-dev name  <name>                (prints the terminal name: dr-..., <= 32 chars)
 
 run    uses --task or the first Markdown heading in the brief, then the slug. Separate start needs --task
        for a title. Only a new dev that finishes successfully is stopped. Keep it open with --keep.
@@ -37,18 +37,19 @@ reply  answers a dev that is blocked or idle (the lead is the user's only interl
        <text> is pasted as is; --file sends a line pointing at the file; --keys presses keys (a dialog: `enter`,
        `down enter`, `esc`...). A blocked dev is typed into with `hc send --force`. A working dev is refused.
 note   queue an instruction without typing into a turn or waiting for the dev.
-inbox  list notes. From a claudex/<slug> branch --mine marks pending notes read. Use --done N after handling.
+inbox  list notes. From a director/<slug> branch --mine marks pending notes read. Use --done N after handling.
 Exit codes (ask, wait, reply, run): 0 ok, 1 failed (missing output, bad input), 2 timeout, 3 dev blocked or in
 error (its last screen lines are printed on stderr: read them and answer with `reply`), 4 dev gone.
 ask, reply, wait and run exit 5 if a turn ends without the --expect file on a paused ticket. The dev stays open.
 start, run, ask and reply refuse dispatch (exit 2) for open tickets assigned to lead or user.
-Use a slug of 1-29 lowercase letters, digits, underscores or hyphens, without cx- or outer hyphens.
+Use a slug of 1-29 lowercase letters, digits, underscores or hyphens, without outer hyphens.
+Pass the full slug, even when it begins with dr-. For example, dr-x names the terminal dr-dr-x.
 start and run exit 2 for disallowed engines, accounts or unsupported options, including on --dry-run.
 New launches exit 75 when all dev slots are taken. Retry when a dev exits.
 start --dry-run defaults to the current directory when --cwd is omitted. It previews Dev #1 without querying hc.
 
 Settings (precedence: permitted flags > state.json projects[<root>] > config.json > defaults), in
-$HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
+$HERDR_APP_HOME/data/director/ (default ~/.config/herdr-app/data/director/):
     integration  state lead.integration (per project only), else ask. Invalid values mean ask.
     decisions    state lead.decisions (per project only). Off by default except product at auto.
     max_concurrent  state dev.max_concurrent (per project only), empty = unlimited.
@@ -68,7 +69,7 @@ $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
             full engines. Without dev.engines this also permits Claude and Codex.
             agy (Antigravity) has one account: its sign-in lives in the OS keyring, not a folder. A saved
             account is ignored and --account other than default exits 2.
-    base    $CLAUDEX_CODEX / $CLAUDEX_CLAUDE / $CLAUDEX_AGY > agent.command (basic only)
+    base    $DIRECTOR_CODEX / $DIRECTOR_CLAUDE / $DIRECTOR_AGY > agent.command (basic only)
             > config projects[<root>].<engine> > longest rules[].prefix .<engine>
             > config .<engine> > bare CLI (full) or config engines.<key>.command > agents.json run (basic)
 <root> is the repository's main checkout (also from a worktree). Herdr's catalog key `antigravity` (and saved settings
@@ -83,7 +84,7 @@ Gemini CLI (Herdr key gemini) is superseded by Antigravity: it is not an engine 
 --account, --model and --effort require a full engine. Without a Herdr status the dev stays
 starting until readiness or wait times out. An idle report can finish a turn after 60s without a counter change.
 
-Full engines run the base command plus Claudex's flags:
+Full engines run the base command plus Director's flags:
     codex   yolo: --dangerously-bypass-approvals-and-sandbox; always (Herdr needs them): --no-daemon
             -c 'tui.alternate_screen="never"'; model: -m M; effort: -c 'model_reasoning_effort="E"'
             Folder trust for this invocation: -c 'projects={"/resolved/cwd"={trust_level="trusted"}}'
@@ -95,7 +96,7 @@ Full engines run the base command plus Claudex's flags:
             the base has its own --settings. Safe adds nothing: Antigravity's own agent mode decides (Auto by default).
     - A flag already in the base command is not added again (clap rejects some repeated flags); a model or effort
       already in the base is replaced by the one picked here.
-    - A base that is a wrapper Claudex cannot see into (its program, after `env` and VAR=value words, is not
+    - A base that is a wrapper Director cannot see into (its program, after `env` and VAR=value words, is not
       `codex` / `claude` / `agy`, e.g. `mise codex`) gets model, effort and folder trust. The wrapper owns yolo,
       the daemon, the TUI and the settings. For agy, known launchers count as agy itself (`mise x -- agy`,
       `mise exec agy@latest -- agy`, `mise -- agy`): yolo, model and effort apply to agy's own arguments.
@@ -110,8 +111,8 @@ All modes trust the new dev's --cwd. Interactive Claude Code can remember this d
 `start` answers its folder dialog once after checking the paths. Antigravity's folder prompt (shown when the base
 brings its own --settings) is answered the same way. Only yolo answers the Bypass Permissions warning.
 
-Labels (read by the mod): claudex.role=dev, claudex.number, claudex.engine, claudex.task, claudex.slug, claudex.lead (the lead's
-$HC_TERMINAL_ID, omitted when unset), claudex.project. Terminal name: cx-<name>, at most 32 chars of [a-z0-9-_].
+Labels (read by the mod): director.role=dev, director.number, director.engine, director.task, director.slug, director.lead (the lead's
+$HC_TERMINAL_ID, omitted when unset), director.project. Terminal name: dr-<name>, at most 32 chars of [a-z0-9-_].
 """
 from __future__ import annotations
 
@@ -139,7 +140,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 log = logging.getLogger("director-dev")
-PREFIX = "cx-"
+PREFIX = "dr-"
 READY_S = 90
 POLL_S = 3.0
 QUIET_S = 60  # an idle dev whose turn counter did not move is taken as finished after this
@@ -157,7 +158,7 @@ MODES = ("yolo", "safe", "auto")
 AUTO_FLAGS = {"claude": ["--permission-mode", "auto"], "codex": ["--approve-for-me"]}
 IDLE = {"idle", "done"}
 STUCK = {"blocked", "error"}  # the lead must look: exit 3
-SETTINGS_DIR = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "herdr-app")) / "data" / "claudex"
+SETTINGS_DIR = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "herdr-app")) / "data" / "director"
 CONFIG = SETTINGS_DIR / "config.json"
 STATE = SETTINGS_DIR / "state.json"
 AGENTS = SETTINGS_DIR / "agents.json"
@@ -173,7 +174,7 @@ CLAUDE_ACCEPT = re.compile(r"^\s*(?:2\.\s*)?yes, i accept\s*$", re.I | re.M)
 
 
 def canon(key: object) -> str:
-    """One engine key per CLI: Herdr's catalog names the Antigravity CLI `antigravity`, Claudex `agy`."""
+    """One engine key per CLI: Herdr's catalog names the Antigravity CLI `antigravity`, Director `agy`."""
     return ENGINE_ALIASES.get(key, key) if isinstance(key, str) else ""
 
 
@@ -309,11 +310,11 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
         key, run = canon(_text(item.get("key"))), item.get("run")
         if key in SUPERSEDED and key not in kept:
             continue  # e.g. Gemini CLI: Antigravity replaces it unless config.json's engines keeps it
-        if (not key or key == "claudex" or not isinstance(run, list) or not run or not _text(run[0])
+        if (not key or key == "director" or not isinstance(run, list) or not run or not _text(run[0])
                 or not all(isinstance(arg, str) and "\0" not in arg for arg in run)):
             continue
         if key in FULL_ENGINES:
-            run = [key]  # Herdr's launcher must never change how Claudex applies mode flags.
+            run = [key]  # Herdr's launcher must never change how Director applies mode flags.
         elif _launches_full_engine(run):
             continue
         installed = item.get("installed")
@@ -322,7 +323,7 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
     if isinstance(custom, dict):
         for key, item in custom.items():
             key = canon(key)
-            if not _text(key) or key == "claudex" or not isinstance(item, dict):
+            if not _text(key) or key == "director" or not isinstance(item, dict):
                 continue
             if key not in engines and _text(item.get("command")):
                 engines[key] = Engine(key, [])
@@ -331,21 +332,9 @@ def engine_catalog(cfg: dict) -> dict[str, Engine]:
     return engines
 
 
-@lru_cache(maxsize=None)
-def warn_conflict(key: str) -> None:
-    print(f"Warning: DIRECTOR_{key} and CLAUDEX_{key} differ. Using CLAUDEX_{key}.", file=sys.stderr)
-
-
-def env_override(key: str) -> str | None:
-    new, old = os.environ.get("DIRECTOR_" + key), os.environ.get("CLAUDEX_" + key)
-    if new is not None and old is not None and new != old:
-        warn_conflict(key)
-    return old if old is not None else new
-
-
 def _command_override(engine: str, root: str, cfg: dict, agent_command: str) -> str:
     if engine in FULL_ENGINES:
-        command = env_override(engine.upper())
+        command = os.environ.get("DIRECTOR_" + engine.upper())
         if command:
             return command
     if engine not in FULL_ENGINES and agent_command:
@@ -841,7 +830,7 @@ def statusline_command() -> str:
 
 
 def build_argv(spec: DevSpec) -> list[str]:
-    """The dev's full argv: the base command plus Claudex's flags (rules in the module docstring)."""
+    """The dev's full argv: the base command plus Director's flags (rules in the module docstring)."""
     argv = list(spec.base)
     if spec.mode == "auto":
         argv.extend(AUTO_FLAGS[spec.engine])
@@ -969,7 +958,7 @@ def get(term: str, include_dead: bool = False, *, required: bool = False) -> dic
 
 
 def dev_number(labels: dict) -> int | None:
-    value = labels.get("claudex.number")
+    value = labels.get("director.number")
     try:
         return int(value) if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value) else None
     except ValueError:
@@ -1001,14 +990,14 @@ class DevTerminal:
         if (not isinstance(labels, dict) or not info.get("state")
                 or not isinstance(address, str) or not address or address == term or address.startswith("-")
                 or (self.address and address != self.address) or info.get("name") != term
-                or labels.get("claudex.role") != "dev" or labels.get("claudex.project") != self.root
-                or labels.get("claudex.slug") != self.name or not labels.get("claudex.task")
-                or (self.instance and labels.get("claudex.instance") != self.instance)):
+                or labels.get("director.role") != "dev" or labels.get("director.project") != self.root
+                or labels.get("director.slug") != self.name or not labels.get("director.task")
+                or (self.instance and labels.get("director.instance") != self.instance)):
             raise RuntimeError(f"{term}: terminal identity mismatch, refusing to use it")
-        if self.launch and labels.get("claudex.launch") != self.launch:
+        if self.launch and labels.get("director.launch") != self.launch:
             raise RuntimeError(f"{term}: incompatible launch settings, refusing to reuse it")
         self.address = address
-        self.instance = labels.get("claudex.instance", "")
+        self.instance = labels.get("director.instance", "")
         self.number = dev_number(labels)
         return info if include_dead or info["state"] == "live" else None
 
@@ -1088,7 +1077,7 @@ def save_log(term: str, path: str | None) -> None:
     if res.returncode or not res.stdout:
         raise RuntimeError(f"hc read failed for {term}, log unchanged")
     with output_file(path) as (parent, name, _):
-        tmp = ".claudex-log-" + secrets.token_hex(16)
+        tmp = ".director-log-" + secrets.token_hex(16)
         fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -1108,7 +1097,7 @@ def dispatch_turn(expect: str, send: Callable[[], None], finish: Callable[[], in
         return finish()
     with output_file(expect) as (parent, name, previous):
         exists = previous is not None
-        backup = ".claudex-previous-" + secrets.token_hex(16)
+        backup = ".director-previous-" + secrets.token_hex(16)
         if exists:
             os.rename(name, backup, src_dir_fd=parent, dst_dir_fd=parent)
         delivered = False
@@ -1222,8 +1211,8 @@ def stuck(dev: DevTerminal, st: str, log_path: str) -> int:
 
 def labels_for(spec: DevSpec, task: str, root: str) -> list[str]:
     """The dev's --label arguments (an empty value is never emitted)."""
-    pairs = [("claudex.role", "dev"), ("claudex.engine", spec.engine), ("claudex.task", task),
-             ("claudex.lead", os.environ.get("HC_TERMINAL_ID", "")), ("claudex.project", root)]
+    pairs = [("director.role", "dev"), ("director.engine", spec.engine), ("director.task", task),
+             ("director.lead", os.environ.get("HC_TERMINAL_ID", "")), ("director.project", root)]
     out: list[str] = []
     for key, value in pairs:
         if value:
@@ -1337,7 +1326,7 @@ def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance:
     """The `hc run` arguments that start the dev."""
     argv = build_argv(spec)
     if spec.engine == "codex":
-        # Codex splits dotted -c keys even inside quotes (e.g. .claudex/worktrees).
+        # Codex splits dotted -c keys even inside quotes (e.g. .director/worktrees).
         # Keep the entire path in the TOML value, including for wrappers.
         path = json.dumps(cwd, ensure_ascii=False).replace("\x7f", "\\u007f")
         trust = f'projects={{{path}={{trust_level="trusted"}}}}'
@@ -1354,11 +1343,11 @@ def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance:
     if os.environ.get("HERDR_APP_HOME"):
         launch = ["env", f"HERDR_APP_HOME={os.environ['HERDR_APP_HOME']}", *launch]
     # Compare the effective launch (including account, mode and wrapper) without putting its values on labels.
-    launch_id = hashlib.sha256(json.dumps([cwd, spec.mode, mode, argv]).encode()).hexdigest()
+    launch_id = hashlib.sha256(json.dumps([cwd, spec.mode, launch, argv]).encode()).hexdigest()
     return ["run", "--bg", "--no-parent", "--name", term_name(name), *labels_for(spec, task or name, root),
-            "--label", f"claudex.slug={name}", "--label", f"claudex.number={number}",
-            "--label", f"claudex.launch={launch_id}",
-            *(["--label", f"claudex.instance={instance}"] if instance else []), "--cwd", cwd, "--", *launch, *argv]
+            "--label", f"director.slug={name}", "--label", f"director.number={number}",
+            "--label", f"director.launch={launch_id}",
+            *(["--label", f"director.instance={instance}"] if instance else []), "--cwd", cwd, "--", *launch, *argv]
 
 
 def claude_dialog(text: str, cwd: str, root: str, info: dict) -> tuple[str, list[str]] | None:
@@ -1394,7 +1383,7 @@ def claude_dialog(text: str, cwd: str, root: str, info: dict) -> tuple[str, list
 
 
 def agy_dialog(text: str, cwd: str, info: dict) -> tuple[str, list[str]] | None:
-    """Antigravity's folder trust prompt for exactly this dev's folder, with "Yes" selected (Claudex normally
+    """Antigravity's folder trust prompt for exactly this dev's folder, with "Yes" selected (Director normally
     trusts the folder with --settings; a base command with its own --settings still shows the prompt)."""
     actual = (info.get("foreground") or {}).get("cwd") or info.get("cwd")
     if actual != cwd or cwd == str(Path.home().resolve()):
@@ -1470,11 +1459,11 @@ def label_project(root: str) -> None:
         result = subprocess.run(["hc", "get", terminal, "--json"], capture_output=True, timeout=1, check=True)
         info = json.loads(result.stdout)
         labels = info.get("labels") if isinstance(info, dict) else None
-        if not isinstance(labels, dict) or labels.get("claudex.role") == "dev":
+        if not isinstance(labels, dict) or labels.get("director.role") == "dev":
             return
-        marker = labels.get("claudex.marker")
-        if isinstance(marker, str) and marker.startswith("claudex-lead-"):
-            subprocess.run(["hc", "label", terminal, f"claudex.project={root}"], capture_output=True, timeout=2)
+        marker = labels.get("director.marker")
+        if isinstance(marker, str) and marker.startswith("director-lead-"):
+            subprocess.run(["hc", "label", terminal, f"director.project={root}"], capture_output=True, timeout=2)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
 
@@ -1482,7 +1471,7 @@ def label_project(root: str) -> None:
 @contextmanager
 def number_lock(root: str):
     """Serialize discovery through publication, independently of the ticket writer lock."""
-    meta = Path(root) / ".claudex"
+    meta = Path(root) / ".director"
     meta.mkdir(exist_ok=True)
     directory = os.open(meta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -1512,7 +1501,7 @@ def ticket(root: str, *args: str) -> str:
 
 
 def open_tickets(dev: DevTerminal) -> list[dict]:
-    if not (Path(dev.root) / ".claudex/tickets.json").exists():
+    if not (Path(dev.root) / ".director/tickets.json").exists():
         return []
     try:
         items = json.loads(ticket(dev.root, "list", "--json", "--with-revision"))
@@ -1648,8 +1637,8 @@ def context_file(path: Path, directory: int | None = None) -> dict | None:
 def lead_context(root: Path, settings: DevSettings, engine: str) -> dict:
     meta = ticket_api().Folder.metadata(root, create=False)
     try:
-        state = context_file(root / ".claudex/lead-state.md", meta.fd) if meta else None
-        memory = context_file(root / ".claudex/memory.md", meta.fd) if meta else None
+        state = context_file(root / ".director/lead-state.md", meta.fd) if meta else None
+        memory = context_file(root / ".director/memory.md", meta.fd) if meta else None
     finally:
         if meta:
             meta.close()
@@ -1663,7 +1652,7 @@ def lead_context(root: Path, settings: DevSettings, engine: str) -> dict:
 
     return {"state": state, "memory": memory, "claude_memory": existing(indexes),
             "instructions": existing(paths), "instructions_truncated": truncated,
-            "reminder": "Read .claudex/learned.md with director-ticket learned."}
+            "reminder": "Read .director/learned.md with director-ticket learned."}
 
 
 def print_context(data: dict) -> None:
@@ -1696,7 +1685,7 @@ def ensure_private(root: Path, meta, name: str) -> None:
         return
 
     def ignored():
-        return subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", ".claudex/" + name],
+        return subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", ".director/" + name],
                               check=False).returncode == 0
 
     if ignored():
@@ -1710,7 +1699,7 @@ def ensure_private(root: Path, meta, name: str) -> None:
             # Include Folder.write's temporary snapshots in case the process is interrupted.
             f.write("/.gitignore\n/lead-state.md\n/memory.md\n/.lead-state.md.*.tmp\n/.memory.md.*.tmp\n")
     if not ignored():
-        raise ValueError(f"Refusing to write .claudex/{name}: ensure it is untracked and ignored by Git")
+        raise ValueError(f"Refusing to write .director/{name}: ensure it is untracked and ignored by Git")
 
 
 def memory_update(old: str, action: str, value: str) -> str:
@@ -1815,8 +1804,8 @@ def warn_lead(entry: dict) -> None:
             reason = f"this lead read an older copy of the playbook ({version}, changed since)"
         else:
             reason = f'this lead read an older playbook ({version_label(status["version"])} → {version})'
-        message = (f'Claudex: {reason}. Re-read {installed["path"]} '
-                   'in full now, then run `director-dev lead-sync --ack`.')
+        message = (f'Director: {reason}. Re-read {installed["path"]} '
+                   'in full now, then run `director-dev lead-sync --ack` and `director-dev context`.')
         print(" ".join(message.splitlines()), file=sys.stderr)
 
 
@@ -1862,7 +1851,9 @@ def sync_lead(data: Path, terminal: str, action: str, project: str = "", engine:
                 "started_at": now if launch else created, "acked_at": None, "notified": None, "notified_at": None,
             }
             if action == "resume":
-                read = prior.get("resumed_from", prior)
+                # A terminal address may have been reassigned to another lead.
+                same_lead = prior.get("project") == project and prior.get("engine") == engine
+                read = (prior.get("resumed_from", prior) or {}) if same_lead else {}
                 entry["resumed_from"] = {key: read.get(key) for key in (*stamp, "acked_at")}
         if action == "end" and entry:
             entry["ended_at"] = now
@@ -1978,14 +1969,14 @@ def launch_dev(name: str, cwd: str, task: str, root: str, spec: DevSpec, mandate
     number = choose_number(dev, peers, items)
     instance = secrets.token_hex(16)
     args = run_args(name, cwd, spec, task, root, instance, number)
-    launch = next(a.partition("=")[2] for a in args if a.startswith("claudex.launch="))
+    launch = next(a.partition("=")[2] for a in args if a.startswith("director.launch="))
     if reuse:
-        if (old["labels"].get("claudex.engine") != spec.engine or old["labels"].get("claudex.launch") != launch
+        if (old["labels"].get("director.engine") != spec.engine or old["labels"].get("director.launch") != launch
                 or old.get("cwd") != cwd):
             raise RuntimeError(f"{dev.display()}: incompatible launch settings, refusing to reuse it")
         dev.launch = launch
         if dev.number != number:
-            if hc_call("label", dev.address, f"claudex.number={number}").returncode:
+            if hc_call("label", dev.address, f"director.number={number}").returncode:
                 raise RuntimeError(f"hc label failed for {dev.address}")
             dev.number = number
         info = old
@@ -2107,7 +2098,7 @@ def await_turn(dev: DevTerminal, turn0: int | None, timeout: float, log_path: st
 
 def paused_ticket(dev: DevTerminal) -> str | None:
     """Find an open pause by the verified project and full dev slug."""
-    tickets = _read_json(Path(dev.root) / ".claudex" / "tickets.json").get("tickets")
+    tickets = _read_json(Path(dev.root) / ".director" / "tickets.json").get("tickets")
     if isinstance(tickets, list):
         for ticket in tickets:
             if (isinstance(ticket, dict) and ticket.get("dev") == dev.name and ticket.get("paused_at")
@@ -2162,7 +2153,7 @@ def investigation_expect(dev: DevTerminal, expect: str, items: list[dict]) -> st
             if not re.fullmatch(r"[a-z0-9_-]+", dev.name) or not re.fullmatch(r"T-\d+", str(item.get("id"))):
                 raise ValueError("invalid investigation ticket")
             dev.investigation = item["id"]
-            manifest = str(Path(dev.root) / ".claudex" / "runs" / dev.name / "report.json")
+            manifest = str(Path(dev.root) / ".director" / "runs" / dev.name / "report.json")
             if expect and os.path.abspath(expect) != manifest:
                 raise ValueError(f"an investigation expects {manifest}")
             return manifest
@@ -2171,7 +2162,7 @@ def investigation_expect(dev: DevTerminal, expect: str, items: list[dict]) -> st
 
 def require_clean_base(dev: DevTerminal, info: dict, base: str) -> None:
     """Before reuse, refuse changes to either tip or stray experiments in the dev checkout."""
-    work = Path(dev.root) / ".claudex" / "worktrees" / dev.name
+    work = Path(dev.root) / ".director" / "worktrees" / dev.name
 
     def git(folder, *args):
         result = subprocess.run(["git", "--no-optional-locks", "-C", str(folder), *args],
@@ -2183,7 +2174,7 @@ def require_clean_base(dev: DevTerminal, info: dict, base: str) -> None:
     if (not re.fullmatch(r"[a-z0-9_-]+", dev.name) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base)
             or not info.get("cwd") or Path(info["cwd"]).resolve() != work or work.resolve() != work
             or project_root(str(work)) != dev.root or git(work, "rev-parse", "--show-toplevel") != str(work)
-            or git(work, "branch", "--show-current") != f"claudex/{dev.name}"
+            or git(work, "branch", "--show-current") != f"director/{dev.name}"
             or git(work, "rev-parse", "HEAD") != base or git(dev.root, "rev-parse", "HEAD") != base
             or git(work, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")):
         raise ValueError("investigation base changed or worktree is dirty; restart from the report")
@@ -2460,7 +2451,7 @@ class Inbox:
         # hc waits for drafts to settle. Its own guard closes the race with a new turn.
         # A timeout may already have delivered the line. Leave that reservation in place.
         result = hc_call("send", "--json", dev.address, "--if", "idle",
-                         "Claudex: run director-dev inbox --mine in your worktree. "
+                         "Director: run director-dev inbox --mine in your worktree. "
                          "Handle open notes within your brief and mark each finished note with "
                          "director-dev inbox --mine --done N.", timeout=SEND_TIMEOUT_S)
         if not result.returncode:
@@ -2525,7 +2516,7 @@ def stop(name: str, log_path: str = "", *, finished: DevTerminal | None = None) 
 
 
 def list_devs(root: str | None = None) -> list[dict]:
-    """Live dev terminals (`hc ls` has no labels: each cx-* terminal is read with `hc get`)."""
+    """Live dev terminals (`hc ls` has no labels: each dr-* terminal is read with `hc get`)."""
     result = hc("ls")
     terms = result.get("terminals") if isinstance(result, dict) else None
     if not isinstance(terms, list) or not all(isinstance(t, dict) for t in terms):
@@ -2538,11 +2529,13 @@ def list_devs(root: str | None = None) -> list[dict]:
         info = get(name, required=True)
         if not info or not isinstance(info.get("labels"), dict):
             continue
+        if t.get("address") and info.get("address") != t["address"]:
+            raise RuntimeError(f"cannot check live dev numbers: terminal changed for {name}")
         labels = info["labels"]
-        project = labels.get("claudex.project")
-        if (labels.get("claudex.role") == "dev" and isinstance(project, str) and project
+        project = labels.get("director.project")
+        if (labels.get("director.role") == "dev" and isinstance(project, str) and project
                 and (root is None or project == root) and info.get("name") == name
-                and labels.get("claudex.slug") == name[len(PREFIX):]):
+                and labels.get("director.slug") == name[len(PREFIX):]):
             devs.append(info)
     return devs
 
@@ -2552,12 +2545,12 @@ def ls_lines(devs: list[dict], here: str, show_all: bool) -> list[str]:
     rows = []
     for t in devs:
         labels = t.get("labels") or {}
-        if not show_all and labels.get("claudex.project") != here:
+        if not show_all and labels.get("director.project") != here:
             continue
         number = dev_number(labels)
         display = f"Dev #{number}" if number else "-"
-        rows.append(f"{t.get('name')}\t{t.get('address')}\t{state(t)}\t{labels.get('claudex.engine') or '-'}"
-                    f"\t{labels.get('claudex.task', '')}\t{t.get('cwd', '')}\t{display}")
+        rows.append(f"{t.get('name')}\t{t.get('address')}\t{state(t)}\t{labels.get('director.engine') or '-'}"
+                    f"\t{labels.get('director.task', '')}\t{t.get('cwd', '')}\t{display}")
     return rows
 
 

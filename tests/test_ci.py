@@ -23,7 +23,7 @@ def check(run=1, conclusion="failure", **fields):
 
 @pytest.fixture
 def ci(tmp_path, monkeypatch):
-    root, data = tmp_path / "project", tmp_path / "home/data/claudex"
+    root, data = tmp_path / "project", tmp_path / "home/data/director"
     root.mkdir()
     data.mkdir(parents=True)
     (tmp_path / "git").symlink_to(shutil.which("git"))
@@ -168,7 +168,7 @@ def test_backoff_auth_origin_expiry_and_stop(ci):
     subprocess.run(["git", "-C", ci.root, "remote", "set-url", "origin", "https://github.com.bad/owner/repo"], check=True)
     ci.watch()
     assert next(iter(ci.due().values()))["delay"] == 480
-    path = ci.root / ".claudex/tickets.json"
+    path = ci.root / ".director/tickets.json"
     store = json.loads(path.read_text())
     store["tickets"][0]["ci"]["started_at"] = "2024-01-01T00:00:00Z"
     path.write_text(json.dumps(store))

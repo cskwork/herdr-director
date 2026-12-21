@@ -26,7 +26,7 @@ def test_standalone_source_commands_and_single_skill():
         assert not path.is_symlink() and os.access(path, os.X_OK)
         assert path.read_bytes().startswith(b"#!/usr/bin/env python3\n")
     root = BIN.parents[2]
-    assert not (root / "mods/claudex").exists()
+    assert [p for p in (root / "mods").iterdir() if p.is_dir()] == [root / "mods/director"]
     assert list((root / "skill").rglob("SKILL.md")) == [root / "skill/director/SKILL.md"]
 
 
@@ -48,17 +48,17 @@ def test_same_data_and_output(tmp_path, args):
     assert results[0].stdout == results[1].stdout and results[0].stderr == results[1].stderr
 
 
-def test_statusline_alias_empty_conflict_and_self_reference(tmp_path):
-    def line(**env):
-        return run(tmp_path, "director-statusline", **env)
-    assert line(DIRECTOR_USER_STATUSLINE="echo new").stdout.strip() == "new"
-    assert line(DIRECTOR_USER_STATUSLINE="", CLAUDEX_USER_STATUSLINE="").stderr == ""
-    r = line(DIRECTOR_USER_STATUSLINE="echo secret", CLAUDEX_USER_STATUSLINE="")
-    assert r.stdout.strip() == "Claude" and r.stderr.count("Warning:") == 1 and "secret" not in r.stderr
-    for cmd in ("director-statusline", BIN / "director-statusline"):
-        assert line(DIRECTOR_USER_STATUSLINE=f"echo {cmd}").stdout.strip() == "Claude"
+def test_statusline_suppression_and_self_reference(tmp_path):
+    def line(command):
+        return run(tmp_path, "director-statusline", DIRECTOR_USER_STATUSLINE=command)
+
+    assert line("echo new").stdout.strip() == "new"
+    for cmd in ("", "echo director-statusline", f"echo {BIN / 'director-statusline'}"):
+        result = line(cmd)
+        assert result.stdout.strip() == "Claude" and result.stderr == ""
 
 
-def test_debug_conflict_preserves_stdout(tmp_path):
-    r = run(tmp_path, "director-ticket", "list", "--json", DIRECTOR_DEBUG="1", CLAUDEX_DEBUG="")
-    assert r.returncode == 0 and r.stderr.count("Warning:") == 1 and r.stdout.strip() == "[]"
+@pytest.mark.parametrize("value", ["", "1"])
+def test_debug_preserves_stdout(tmp_path, value):
+    r = run(tmp_path, "director-ticket", "list", "--json", DIRECTOR_DEBUG=value)
+    assert r.returncode == 0 and not r.stderr and r.stdout.strip() == "[]"

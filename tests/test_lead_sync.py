@@ -16,7 +16,7 @@ BIN = Path(__file__).resolve().parents[1] / "mods/director/bin"
 @pytest.fixture
 def app(tmp_path):
     home = tmp_path / "app's home"
-    data = home / "data/claudex"
+    data = home / "data/director"
     data.mkdir(parents=True)
     path = home / "mods/director/lead/LEAD.md"
     path.parent.mkdir(parents=True)
@@ -75,8 +75,8 @@ def test_one_warning_without_changing_normal_output(app, tool, args, code):
     mod("start")
     path.write_text("updated")
     (data / "install.json").write_text('{"version":"0.1.26"}')
-    expected = (f"Claudex: this lead read an older playbook (v0.1.20 → v0.1.26). Re-read {path} "
-                "in full now, then run `director-dev lead-sync --ack`.\n")
+    expected = (f"Director: this lead read an older playbook (v0.1.20 → v0.1.26). Re-read {path} "
+                "in full now, then run `director-dev lead-sync --ack` and `director-dev context`.\n")
 
     def run(terminal):
         return cli(*args, terminal=terminal, tool=tool, code=code)
@@ -115,8 +115,8 @@ def test_same_version_warning_identifies_a_changed_copy(app):
     mod("start")
     cli("lead-sync", "--ack")
     path.write_text("changed without a release")
-    expected = ("Claudex: this lead read an older copy of the playbook (v0.1.28, changed since). "
-                f"Re-read {path} in full now, then run `director-dev lead-sync --ack`.\n")
+    expected = ("Director: this lead read an older copy of the playbook (v0.1.28, changed since). "
+                f"Re-read {path} in full now, then run `director-dev lead-sync --ack` and `director-dev context`.\n")
     assert cli("integration").stderr == expected
     assert cli("list", tool="ticket").stderr == expected
     cli("lead-sync", "--ack")
@@ -166,6 +166,20 @@ def test_resume_does_not_acknowledge_a_new_playbook(app):
     mod("start")  # fallback when the engine refuses to resume
     assert not cli("lead-sync").stderr
     assert "resumed_from" not in json.loads((data / "leads.json").read_text())["t1"]
+
+
+@pytest.mark.parametrize("changed", ["engine", "project"])
+def test_resume_cannot_inherit_another_leads_read_stamp(app, changed, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    cli, mod, _, data = app
+    mod("start")
+    cli("lead-sync", "--ack")
+    project = data.parents[2]
+    cli("_lead", "resume", data, project / "other" if changed == "project" else project,
+        "claude" if changed == "engine" else "codex")
+    state = json.loads(cli("lead-sync", "--json", code=1).stdout)
+    assert state["known"] and not state["current"]
+    assert state["acked_at"] is state["playbook"] is state["version"] is None
 
 
 def test_concurrent_leads_and_late_delivery(app):

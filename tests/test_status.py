@@ -43,8 +43,8 @@ def env(tmp_path, monkeypatch):
     cs.basic_names.cache_clear()
     monkeypatch.setattr(cs, "mise_bin", lambda: None)  # never ask the real mise; agy lookup tests put it back
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_MODEL", "HC_TERMINAL_ID", "CLAUDEX_USER_STATUSLINE",
-                "CLAUDEX_AGY"):
+    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_MODEL", "HC_TERMINAL_ID", "DIRECTOR_USER_STATUSLINE",
+                "DIRECTOR_AGY"):
         monkeypatch.delenv(var, raising=False)
     terms: dict = {}
     procs: dict = {}
@@ -96,11 +96,11 @@ def test_claude_with_snapshot(env):
     """The statusline snapshot gives model, cost, context, limits, effort; the transcript gives the skill."""
     tr = _jsonl(env["tmp"] / "tr.jsonl", [
         {"type": "user", "message": {"role": "user", "content": "<command-name>/model</command-name>"}},
-        _assistant("m1", skill="claudex", read=1000),
+        _assistant("m1", skill="director", read=1000),
         {"type": "permission-mode", "permissionMode": "bypassPermissions"},
     ])
     _claude_term(env, argv=["claude"])
-    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir = env["cache"] / "director" / "claude"
     snap_dir.mkdir(parents=True)
     (snap_dir / "t1.json").write_text(json.dumps({
         "session_id": "s-1", "transcript_path": str(tr), "saved_at": time.time(),
@@ -121,7 +121,7 @@ def test_claude_with_snapshot(env):
     assert st["mode"] == "yolo"  # from the transcript's permission-mode, argv has no flag
     assert st["limits"] == [{"label": "5h", "percent": 17.0, "resets_at": 1797500000},
                             {"label": "week", "percent": 26.0, "resets_at": 1797900000}]
-    assert st["skill"] == "claudex"  # /model is a built-in, not a skill
+    assert st["skill"] == "director"  # /model is a built-in, not a skill
     assert st["state"] == "working" and isinstance(st["updated_at"], int)
 
 
@@ -168,7 +168,7 @@ def test_claude_effort_from_snapshot_model(env, model, overrides, expected):
     (config / "settings.json").write_text(json.dumps({
         "model": "opus", "effortLevel": "xhigh", "modelSettings": overrides,
     }))
-    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir = env["cache"] / "director" / "claude"
     snap_dir.mkdir(parents=True)
     (snap_dir / "t1.json").write_text(json.dumps({"model": {"id": model}, "saved_at": time.time()}))
     assert _run_status("t1")["t1"]["effort"] == expected
@@ -198,7 +198,7 @@ def test_claude_effort_only_from_matching_session(env):
     (config / "sessions").mkdir(parents=True)
     (config / "sessions" / "101.json").write_text(json.dumps({"sessionId": "current", "effort": "medium"}))
     (config / "settings.json").write_text(json.dumps({"effortLevel": "xhigh"}))
-    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir = env["cache"] / "director" / "claude"
     snap_dir.mkdir(parents=True)
     snap = snap_dir / "t1.json"
     snap.write_text(json.dumps({"session_id": "other", "saved_at": time.time()}))
@@ -248,7 +248,7 @@ def test_claude_label(model, label):
 def test_claude_fresh_session_real_schema(env):
     """Turn 0 snapshot as Claude Code 2.1.349 sends it: current_usage null → an empty 1M window, not unknown."""
     _claude_term(env, argv=["claude"])
-    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir = env["cache"] / "director" / "claude"
     snap_dir.mkdir(parents=True)
     (snap_dir / "t1.json").write_text(json.dumps({
         "session_id": "e9df", "transcript_path": str(env["tmp"] / "none.jsonl"), "cwd": "/work/app",
@@ -272,7 +272,7 @@ def test_claude_fresh_session_real_schema(env):
 def test_claude_safe_mode_and_stale_snapshot(env):
     """A snapshot older than the terminal is ignored; no bypass anywhere means safe."""
     _claude_term(env, argv=["claude", "--model", "sonnet"])
-    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir = env["cache"] / "director" / "claude"
     snap_dir.mkdir(parents=True)
     (snap_dir / "t1.json").write_text(json.dumps({"saved_at": time.time() - 3600, "session_id": "old",
                                                   "cost": {"total_cost_usd": 9}}))
@@ -284,7 +284,7 @@ def test_claude_safe_mode_and_stale_snapshot(env):
 def test_claude_snapshot_of_an_earlier_session_in_the_same_terminal(env):
     """The lead's shell outlives its Claude sessions: a snapshot saved before the running Claude started is ignored."""
     _claude_term(env, argv=["claude"])
-    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir = env["cache"] / "director" / "claude"
     snap_dir.mkdir(parents=True)
     (snap_dir / "t1.json").write_text(json.dumps({"saved_at": time.time() - 30, "session_id": "old",
                                                   "rate_limits": {"five_hour": {"used_percentage": 3}}}))
@@ -334,7 +334,7 @@ def _turn(model="gpt-6.3-astra", effort="low", approval="never", sandbox="danger
 def _codex_term(env, addr="t2", cwd="/work/wt", created_ms=None, argv=None):
     env["procs"][300] = [(300, argv or ["codex"])]
     env["terms"][addr] = {"address": addr, "cwd": cwd, "created_ms": created_ms or NOW_MS - 600_000, "pid": 300,
-                          "labels": {"claudex.engine": "codex", "claudex.role": "dev"},
+                          "labels": {"director.engine": "codex", "director.role": "dev"},
                           "status": {"app": "codex", "state": "idle"},
                           "foreground": {"argv": argv or ["mise", "codex"], "pid": 300}, "argv": argv or ["mise", "codex"]}
 
@@ -422,7 +422,7 @@ def test_limit_label(minutes, label):
 
 def test_engine_detection_order(env):
     """Label first, then hc's agent, then argv; nothing known → null engine."""
-    info = {"labels": {"claudex.engine": "codex"}, "status": {"app": "claude-code"}}
+    info = {"labels": {"director.engine": "codex"}, "status": {"app": "claude-code"}}
     assert cs.detect_engine(info, []) == "codex"
     assert cs.detect_engine({"status": {"app": "claude-code"}}, []) == "claude"
     assert cs.detect_engine({"foreground": {"argv": ["mise", "codex"]}}, []) == "codex"
@@ -432,12 +432,12 @@ def test_engine_detection_order(env):
 
 
 def test_basic_status_and_profile_skip_accounts(env, monkeypatch):
-    folder = env["tmp"] / "herdr/data/claudex"
+    folder = env["tmp"] / "herdr/data/director"
     folder.mkdir(parents=True)
     agent = {"key": "cursor", "name": "Cursor", "run": ["agent"], "installed": True}
     (folder / "agents.json").write_text(json.dumps({"agents": [agent, None]}))
     # A wrapper or the underlying app must never override the selected engine label.
-    _claude_term(env, labels={"claudex.engine": "cursor"})
+    _claude_term(env, labels={"director.engine": "cursor"})
     monkeypatch.setattr(cs, "process_tree", lambda pid: pytest.fail("no process inspection for basic engines"))
     st = _run_status("t1")["t1"]
     assert (st["engine"], st["engine_name"], st["state"]) == ("cursor", "Cursor", "working")
@@ -459,7 +459,7 @@ def test_engine_proc_skips_wrappers():
 
 def test_never_fails_on_garbage(env):
     """Unknown terminals, garbage files and a broken cache still give a full JSON answer."""
-    cache_dir = env["cache"] / "claudex"
+    cache_dir = env["cache"] / "director"
     (cache_dir / "claude").mkdir(parents=True)
     (cache_dir / "status-cache.json").write_text("{not json")
     (cache_dir / "claude" / "t1.json").write_text("[1, 2")
@@ -532,17 +532,17 @@ def test_statusline_saves_snapshot_and_passes_through(tmp_path):
     res, _, _ = _statusline(tmp_path, raw, HC_TERMINAL_ID="t42")
     assert res.returncode == 0
     assert res.stdout.decode().strip() == f"MINE:{len(raw)}"
-    snap = json.loads((tmp_path / "cache" / "claudex" / "claude" / "t42.json").read_text())
+    snap = json.loads((tmp_path / "cache" / "director" / "claude" / "t42.json").read_text())
     assert snap["session_id"] == "s-9" and abs(snap["saved_at"] - time.time()) < 30
-    assert not list((tmp_path / "cache" / "claudex" / "claude").glob(".*tmp"))
+    assert not list((tmp_path / "cache" / "director" / "claude").glob(".*tmp"))
 
 
 def test_basic_statusline_skips_claude(tmp_path):
     data = dict(STATUS_JSON, engine="gemini", engine_name="Gemini", state="blocked")
     res, _, _ = _statusline(tmp_path, json.dumps(data).encode(), HC_TERMINAL_ID="t4",
-                            CLAUDEX_USER_STATUSLINE="echo unexpected")
+                            DIRECTOR_USER_STATUSLINE="echo unexpected")
     assert res.returncode == 0 and res.stdout.decode().strip() == "Gemini · blocked"
-    assert not (tmp_path / "cache" / "claudex" / "claude").exists()
+    assert not (tmp_path / "cache" / "director" / "claude").exists()
     assert sl.compact_line({"engine": "agy"}) == "agy"
 
 
@@ -567,13 +567,13 @@ def test_statusline_fallback_line_and_no_terminal(tmp_path):
     res, elapsed, _ = _statusline(tmp_path, json.dumps(data).encode())
     assert res.returncode == 0
     assert res.stdout.decode().strip() == "Opus 5.5 · ctx 9% · $1.60"
-    assert not (tmp_path / "cache" / "claudex" / "claude").exists()
+    assert not (tmp_path / "cache" / "director" / "claude").exists()
     assert elapsed < 2  # interpreter start included; the own overhead is far below
 
 
 def test_statusline_user_command_fails_or_prints_nothing(tmp_path):
     """A failing user command falls back to the compact line."""
-    res, _, _ = _statusline(tmp_path, json.dumps(STATUS_JSON).encode(), CLAUDEX_USER_STATUSLINE="exit 3")
+    res, _, _ = _statusline(tmp_path, json.dumps(STATUS_JSON).encode(), DIRECTOR_USER_STATUSLINE="exit 3")
     assert res.stdout.decode().strip() == "Opus 5.5 · ctx 9% · $1.60"
 
 
@@ -594,7 +594,7 @@ def test_compact_line_parts():
 
 @pytest.mark.parametrize("perm", ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"])
 def test_claude_permission_mode_raw(env, perm):
-    """Keep the raw permission mode as well as the matching Claudex profile."""
+    """Keep the raw permission mode as well as the matching Director profile."""
     config = env["home"] / ".claude"
     _claude_term(env, cwd="/work/app", pid=200, argv=["claude"])
     (config / "sessions").mkdir(parents=True)
@@ -742,7 +742,7 @@ def test_codex_account_jwt_label(env, monkeypatch):
     env["procs"][300] = [(300, ["mise", "codex"]), (301, ["codex"])]
     acc = _run_status("t2")["t2"]["account"]
     assert acc == {"dir": os.path.realpath(other), "label": "w@corp.example", "default": False}
-    cache_text = (env["cache"] / "claudex" / "status-cache.json").read_text()
+    cache_text = (env["cache"] / "director" / "status-cache.json").read_text()
     assert "secret" not in cache_text and "id_token" not in cache_text
 
 
@@ -773,12 +773,12 @@ def test_place_of_main_checkout_worktree_and_plain_folder(tmp_path):
     repo.mkdir()
     run("git", "init", "-q", "-b", "main")
     run("git", "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "x")
-    run("git", "worktree", "add", "-q", ".claudex/worktrees/fix", "-b", "claudex/fix")
+    run("git", "worktree", "add", "-q", ".director/worktrees/fix", "-b", "director/fix")
     (repo / "src").mkdir()
     p = cs.place_of(str(repo / "src"))
     assert (p["repo_name"], p["branch"], p["worktree"], p["root"]) == ("proj", "main", False, str(repo))
-    w = cs.place_of(str(repo / ".claudex/worktrees/fix"))
-    assert (w["repo"], w["branch"], w["worktree"]) == (str(repo.resolve()), "claudex/fix", True)
+    w = cs.place_of(str(repo / ".director/worktrees/fix"))
+    assert (w["repo"], w["branch"], w["worktree"]) == (str(repo.resolve()), "director/fix", True)
     plain = tmp_path / "plain"
     plain.mkdir()
     assert cs.place_of(str(plain)) == {"cwd": str(plain), "root": None, "repo": None, "repo_name": None,
@@ -814,7 +814,7 @@ def test_profile_claude_uses_a_snapshot_of_that_account_only(env):
     """--profile claude --account DIR: limits from the newest snapshot whose transcript lives in DIR."""
     personal = env["home"] / ".claude-personal"
     (personal / "projects").mkdir(parents=True)
-    snap_dir = env["cache"] / "claudex" / "claude"
+    snap_dir = env["cache"] / "director" / "claude"
     snap_dir.mkdir(parents=True)
     (snap_dir / "t1.json").write_text(json.dumps({"transcript_path": str(personal / "projects" / "a.jsonl"),
         "rate_limits": {"five_hour": {"used_percentage": 12, "resets_at": int(time.time() + 600)}}}))
@@ -831,7 +831,7 @@ def test_unverified_process_never_assumes_account(env, monkeypatch, engine, proc
     monkeypatch.setenv("CODEX_HOME", "/helper")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/helper")
     monkeypatch.setattr(cs, "_proc_env", lambda pid, key: None)
-    env["terms"]["t"] = {"pid": 42, "labels": {"claudex.engine": engine}, "cwd": "/work",
+    env["terms"]["t"] = {"pid": 42, "labels": {"director.engine": engine}, "cwd": "/work",
                          "argv": ["env", "CODEX_HOME=/other", "CLAUDE_CONFIG_DIR=/other", engine]}
     env["procs"][42] = [(42, [engine])] if procs else []
     _rollout(env["home"], "rollout-other.jsonl", "/work", _iso(time.time()), [_turn()])
@@ -842,7 +842,7 @@ def test_unverified_process_never_assumes_account(env, monkeypatch, engine, proc
 
 def _non_dumpable_engine(env, monkeypatch, engine, wrapper_env, wrapper=None, engine_pid=301):
     """Terminal 300 = `mise <engine>` (readable environment) whose child, the engine, denies its environment."""
-    env["terms"]["t"] = {"pid": 300, "labels": {"claudex.engine": engine}, "cwd": "/work",
+    env["terms"]["t"] = {"pid": 300, "labels": {"director.engine": engine}, "cwd": "/work",
                          "argv": wrapper or ["mise", engine]}
     env["procs"][300] = [(300, wrapper or ["mise", engine]), (engine_pid, [engine, "--yolo"]), (302, ["rg", "x"])]
     env["parents"].update({engine_pid: 300, 302: engine_pid, 300: 1})
@@ -885,7 +885,7 @@ def test_non_dumpable_engine_never_trusts_a_shell_or_foreign_parent(env, monkeyp
 @pytest.mark.parametrize("engine", ["claude", "codex"])
 def test_non_dumpable_engine_never_reads_outside_the_terminal_tree(env, monkeypatch, engine):
     """The engine is the terminal's root: its parent (Herdr) is not the terminal's and never supplies the account."""
-    env["terms"]["t"] = {"pid": 301, "labels": {"claudex.engine": engine}, "cwd": "/work", "argv": [engine]}
+    env["terms"]["t"] = {"pid": 301, "labels": {"director.engine": engine}, "cwd": "/work", "argv": [engine]}
     env["procs"][301] = [(301, [engine])]
     env["parents"][301] = 300
     monkeypatch.setattr(cs, "_proc_env", lambda pid, key: str(env["home"]) if pid == 300 and key == "HOME" else
@@ -978,8 +978,8 @@ def test_statusline_ignores_both_project_settings(tmp_path):
     assert res.stdout.strip() == b"Claude"
     (home / ".claude/settings.json").write_text('{"statusLine":{"command":"echo HOME"}}')
     assert _statusline(tmp_path, raw)[0].stdout.strip() == b"HOME"
-    assert _statusline(tmp_path, raw, CLAUDEX_USER_STATUSLINE="echo MINE")[0].stdout.strip() == b"MINE"
-    assert _statusline(tmp_path, raw, CLAUDEX_USER_STATUSLINE="")[0].stdout.strip() == b"Claude"
+    assert _statusline(tmp_path, raw, DIRECTOR_USER_STATUSLINE="echo MINE")[0].stdout.strip() == b"MINE"
+    assert _statusline(tmp_path, raw, DIRECTOR_USER_STATUSLINE="")[0].stdout.strip() == b"Claude"
 
 
 def test_private_concurrent_saves(env, monkeypatch):
@@ -1082,7 +1082,7 @@ def test_claude_defaults_latest_transcript_and_snapshot_by_account(env, monkeypa
         _assistant("side", effort="low", sidechain=True), _assistant("fake", model="<synthetic>"),
     ])
     os.utime(tr, (100, 100))
-    snaps = env["cache"] / "claudex" / "claude"
+    snaps = env["cache"] / "director" / "claude"
     snaps.mkdir(parents=True)
     data = {"transcript_path": str(tr), "model": {"id": "claude-opus-5-5"}, "effort": {"level": "high"}}
     (snaps / "other.json").write_text(json.dumps({**data, "transcript_path": str(folder) + "-2/tr.jsonl"}))
@@ -1263,7 +1263,7 @@ def test_agy_command_from_env_and_config(env, monkeypatch):
     monkeypatch.setattr(cs, "MISE_HOMES", ())
     monkeypatch.setattr(cs, "mise_bin", MISE_BIN)
     assert cs.agy_command() is None
-    folder = env["tmp"] / "herdr/data/claudex"
+    folder = env["tmp"] / "herdr/data/director"
     folder.mkdir(parents=True)
     (folder / "config.json").write_text(json.dumps({"agy": "FOO=$HOME/x mise x -- agy --sandbox"}))
     assert cs.agy_command() is None  # mise is nowhere: the launcher cannot run
@@ -1272,9 +1272,7 @@ def test_agy_command_from_env_and_config(env, monkeypatch):
     agy = _exe(env["home"] / "bin/antigravity")
     monkeypatch.setenv("DIRECTOR_AGY", "~/bin/antigravity --flag")
     assert cs.agy_command() == [agy]
-    monkeypatch.setenv("CLAUDEX_AGY", "~/bin/antigravity --flag")
-    assert cs.agy_command() == [agy]
-    monkeypatch.setenv("CLAUDEX_AGY", "wrapper-without-agy")
+    monkeypatch.setenv("DIRECTOR_AGY", "wrapper-without-agy")
     assert cs.agy_command()[:3] == ["env", f"FOO={env['home']}/x", "mise"]  # falls through to config.json
 
 
@@ -1284,7 +1282,7 @@ def test_agy_command_without_mise_on_path(env, monkeypatch):
     mise = _exe(env["home"] / ".local/bin/mise")
     monkeypatch.setattr(cs, "MISE_HOMES", ("~/.local/bin/mise",))
     monkeypatch.setattr(cs, "mise_bin", MISE_BIN)
-    folder = env["tmp"] / "herdr/data/claudex"
+    folder = env["tmp"] / "herdr/data/director"
     folder.mkdir(parents=True)
     (folder / "config.json").write_text(json.dumps({"agy": "mise x -- agy"}))
     assert cs.agy_command() == [mise, "x", "--", "agy"]
@@ -1342,7 +1340,7 @@ def test_agy_dev_status_from_flags(env, monkeypatch):
     monkeypatch.setattr(cs, "agy_command", lambda: None)
     _agy_home(env, {"model": "Model A (High)"})
     env["terms"]["t5"] = {"address": "t5", "cwd": "/work/app", "created_ms": NOW_MS, "pid": 50,
-                          "labels": {"claudex.engine": "agy"}, "status": {"app": "antigravity", "state": "done"}}
+                          "labels": {"director.engine": "agy"}, "status": {"app": "antigravity", "state": "done"}}
     env["procs"][50] = [(50, ["python3", "director-dev", "_feed", "agy"]),
                         (51, ["/opt/agy", "--dangerously-skip-permissions", "--model", "model-a-low",
                               "--effort", "low", "--settings", "{}"])]
@@ -1351,7 +1349,7 @@ def test_agy_dev_status_from_flags(env, monkeypatch):
     assert (st["model"], st["model_label"], st["effort"], st["mode"]) == ("model-a-low", "model-a-low", "low", "yolo")
     assert st["account"]["default"] and st["limits"] is None
     env["procs"][50] = [(51, ["/opt/antigravity", "--settings", "{}"])]
-    del env["terms"]["t5"]["labels"]["claudex.engine"]
+    del env["terms"]["t5"]["labels"]["director.engine"]
     st = _run_status("t5")["t5"]
     assert (st["engine"], st["model"], st["model_default"], st["effort"], st["mode"]) == (
         "agy", None, "Model A (High)", "high", "safe")

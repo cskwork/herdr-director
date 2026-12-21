@@ -69,7 +69,7 @@ def write_cache(path: Path, result: dict) -> None:
 def git(source: str, *args: str) -> str:
     # No credential dialogs in Settings, and no second install via post-merge.
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="false", GCM_INTERACTIVE="never", GIT_OPTIONAL_LOCKS="0",
-               GIT_SSH_COMMAND="ssh -o BatchMode=yes", CLAUDEX_NO_AUTO_UPDATE="1", DIRECTOR_NO_AUTO_UPDATE="1")
+               GIT_SSH_COMMAND="ssh -o BatchMode=yes", DIRECTOR_NO_AUTO_UPDATE="1")
     result = subprocess.run(["git", "-C", source, *args], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, encoding="utf-8", errors="replace", timeout=15)
     if result.returncode:
@@ -225,10 +225,15 @@ def require_idle(data: Path, *, no_sessions=False) -> None:
                 continue
             if term["state"] != "live" or (row.get("address") and term["address"] != address):
                 raise ValueError()
+            # Recovery can hold an installation from before this schema. In that case
+            # we cannot exclude live clients by inspecting Director labels alone.
+            if no_sessions and data.name != "director":
+                reason = "a session is running under an unverified installation"
+                break
             labels = term.get("labels") or {}
-            markers = [labels.get("claudex.marker"), *(term.get("argv") or [])]
-            if not (labels.get("claudex.role") in ("dev", "lead")
-                    or any(str(m).startswith("claudex-lead-") for m in markers)
+            markers = [labels.get("director.marker"), *(term.get("argv") or [])]
+            if not (labels.get("director.role") in ("dev", "lead", "feed")
+                    or any(str(m).startswith(("director-lead-", "director-feed-")) for m in markers)
                     or term.get("address", address) in leads):
                 continue
             status = term.get("status") or {}
@@ -260,7 +265,7 @@ def installation_locks(data: Path, *, inherit=False, maintenance=False):
         if (parent.is_symlink() or data.is_symlink() or (data / "install.json").is_symlink()
                 or (parent / ".director-migration").is_symlink()):
             raise ValueError(f"Unsafe installation path: {data}")
-        if os.path.lexists(parent / "director"):
+        if data.name != "director" and os.path.lexists(parent / "director"):
             raise ValueError(f"Director data already exists. Check both installations in {parent}")
         if not maintenance and os.path.lexists(parent / ".director-migration/active"):
             raise ValueError("Upgrade in progress. Resume or roll back maintenance first.")
@@ -309,10 +314,9 @@ def target_commit(source: str) -> str:
 
 
 def namespace_change(source, previous, target):
-    def paths(commit):
-        return set(git(source, "ls-tree", "--name-only", commit, "--",
-                       "mods/claudex/mod.json", "mods/director/mod.json").splitlines())
-    return paths(previous) != paths(target)
+    def has_mod(commit):
+        return bool(git(source, "ls-tree", "--name-only", commit, "--", "mods/director/mod.json"))
+    return has_mod(previous) != has_mod(target)
 
 
 def apply(path: Path, source: str, current: str, manifest: dict, gate_fd: int, lock_fd: int) -> dict:
@@ -363,7 +367,7 @@ def apply(path: Path, source: str, current: str, manifest: dict, gate_fd: int, l
         raise ValueError("Invalid VERSION after git pull")
     # A GUI or shell may carry unrelated overrides. Use the installer's recorded destinations.
     if manifest.get("files") or manifest.get("destinations"):
-        for key in ("DIRECTOR_BIN", "CLAUDEX_BIN", "CLAUDE_SKILLS"):
+        for key in ("DIRECTOR_BIN", "CLAUDE_SKILLS"):
             env.pop(key, None)
     result = subprocess.run(["./install.sh", *flags], cwd=source, env=env, pass_fds=(gate_fd, lock_fd), stdin=subprocess.DEVNULL,
                             capture_output=True, encoding="utf-8", errors="replace")
@@ -389,7 +393,7 @@ def main() -> int:
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                  "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
         os.environ.pop(name, None)
-    data = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app").absolute() / "data/claudex"
+    data = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config/herdr-app").absolute() / "data/director"
     try:
         gate_fd, lock_fd = installation_locks(data)
     except (OSError, ValueError) as exc:

@@ -44,7 +44,7 @@ def clone(tmp_path, monkeypatch):
         if name.startswith("GIT_"):
             monkeypatch.delenv(name)
     app = tmp_path / "herdr app"
-    data = app / "data/claudex"
+    data = app / "data/director"
     data.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path))
     hc = tmp_path / "hc"
@@ -274,7 +274,7 @@ def test_apply_fast_forward(clone, mode, bin_enabled, flags, changed):
     assert update("check")["available"]
     (c.repo / "untracked").touch()
     hook = c.repo / ".git/hooks/post-merge"
-    hook.write_text('#!/bin/sh\n[ "$CLAUDEX_NO_AUTO_UPDATE" = 1 ] || ./install.sh --duplicate\n')
+    hook.write_text('#!/bin/sh\n[ "$DIRECTOR_NO_AUTO_UPDATE" = 1 ] || ./install.sh --duplicate\n')
     hook.chmod(0o755)
     assert update("apply") == {"from": "1.0.9", "to": "1.0.10", "installer_changed": changed,
                                "restart_lead": True}
@@ -307,19 +307,21 @@ def test_apply_reports_installer_failure(clone):
     assert not c.cache.exists()
 
 
-@pytest.mark.parametrize("busy", ["dev", "lead", "queue", "claim", "pending", "unknown"])
+@pytest.mark.parametrize("busy", ["dev", "lead", "feed", "queue", "claim", "pending", "unknown"])
 def test_link_defers_before_touching_checkout(clone, monkeypatch, busy):
     c = clone
     release(c)
     info = json.loads(c.manifest.read_text())
     c.manifest.write_text(json.dumps({**info, "mode": "link"}))
     data = c.manifest.parent
-    lead = {"address": "t1", "state": "live", "labels": {"claudex.marker": "claudex-lead-root"},
+    lead = {"address": "t1", "state": "live", "labels": {"director.marker": "director-lead-root"},
             "status": {"state": "idle"}}
-    dev = {"address": "t2", "state": "live", "labels": {"claudex.role": "dev"},
-           "name": "cx-other", "status": {"state": "done"}}
+    dev = {"address": "t2", "state": "live", "labels": {"director.role": "dev"},
+           "name": "dr-other", "status": {"state": "done"}}
     if busy in ("dev", "lead"):
         (dev if busy == "dev" else lead)["status"]["state"] = "working"
+    elif busy == "feed":
+        lead.update(labels={}, argv=["bash", "director-feed-123-456"], status={"state": "working"})
     elif busy == "pending":
         lead["pending_send"] = True
     elif busy == "queue":

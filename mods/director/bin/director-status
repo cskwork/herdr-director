@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""director-status: live status of Claudex terminals (lead and devs), for the mod's headers.
+"""director-status: live status of Director terminals (lead and devs), for the mod's headers.
 
     director-status <terminal>...      prints {"<terminal>": Status, ...} (see CONTRACT.md, "Status")
     director-status defaults --engine claude|codex|agy [--account DIR|default] [--json]
     director-status models --engine agy [--refresh] [--json]
 
 Never fails: an unknown terminal or an unreadable file gives `null` fields, never an error, and the exit code is 0.
-Read-only on every file it looks at, except its own cache (`$XDG_CACHE_HOME/claudex/status-cache.json`).
+Read-only on every file it looks at, except its own cache (`$XDG_CACHE_HOME/director/status-cache.json`).
 
 Sources
 - The terminal: `hc get <t> --json` (cwd, created_ms, labels, status.state, pid) and its process tree (/proc or ps).
-- Engine: label `claudex.engine`, else the agent hc detected (`status.app`), else the argv of the terminal's processes.
+- Engine: label `director.engine`, else the agent hc detected (`status.app`), else the argv of the terminal's processes.
 - Other dev engines report their key, display name and Herdr state without an account or usage limits.
 - Antigravity CLI (`agy`, Herdr app `antigravity`): model (`--model`), effort (`--effort`, else the reasoning level in
   the model label) and mode (yolo when `--dangerously-skip-permissions`) from the launch flags; one account (the CLI
   keeps its sign-in in the OS keyring), labelled with the email of the newest `applyAuthResult` line of
   `~/.gemini/antigravity-cli/log/cli-*.log`; limits from `agy usage --json` (window weekly → "week", used = 1 -
-  remaining_fraction), cached 5 minutes in `$XDG_CACHE_HOME/claudex/agy-usage.json` and refreshed by a detached
+  remaining_fraction), cached 5 minutes in `$XDG_CACHE_HOME/director/agy-usage.json` and refreshed by a detached
   `director-status _agy-usage`, never waited on. `models` caches `agy models` a day (`agy-models.json`). The agy
-  executable: $CLAUDEX_AGY, else config.json's "agy" command up to its agy word, else agy on PATH, else
+  executable: $DIRECTOR_AGY, else config.json's "agy" command up to its agy word, else agy on PATH, else
   `mise which agy` (asked once, kept in `agy-path.json` while the path exists). When Herdr's PATH lacks mise or
   its shims, a `mise …` launcher runs mise from its usual install path and a bare agy runs the mise-resolved one.
 - Claude Code:
-  * the snapshot `director-statusline` saves (`$XDG_CACHE_HOME/claudex/claude/<terminal>.json`: the statusline JSON
+  * the snapshot `director-statusline` saves (`$XDG_CACHE_HOME/director/claude/<terminal>.json`: the statusline JSON
     Claude Code pipes to it): model, cost, context_window, rate_limits, effort, session_id, transcript_path;
   * else the session file Claude Code keeps per process (`<config>/sessions/<pid>.json`: sessionId, cwd) to find the
     transcript (`<config>/projects/<cwd with non-alphanumerics as '-'>/<sessionId>.jsonl`);
@@ -122,9 +122,9 @@ def _now() -> int:
 
 
 def cache_root() -> Path:
-    """`$XDG_CACHE_HOME/claudex` (default ~/.cache/claudex)."""
+    """`$XDG_CACHE_HOME/director` (default ~/.cache/director)."""
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "claudex"
+    return Path(base) / "director"
 
 
 def _read_json(path: Path | str) -> dict:
@@ -392,7 +392,7 @@ def _proc_env(pid: int, key: str) -> str | None:
 
 def detect_engine(info: dict, procs: list[tuple[int, list[str]]]) -> str | None:
     """Trust the engine label first, then hc's agent detection, then recognizable CLI processes."""
-    label = _dict(info.get("labels")).get("claudex.engine")
+    label = _dict(info.get("labels")).get("director.engine")
     if isinstance(label, str) and label:
         return label
     app = _dict(info.get("status")).get("app")
@@ -1181,7 +1181,7 @@ def agy_home() -> Path:
 
 
 def _herdr_data() -> Path:
-    return Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config" / "herdr-app") / "data" / "claudex"
+    return Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config" / "herdr-app") / "data" / "director"
 
 
 # Where mise usually lives when Herdr's PATH has neither mise nor its shims (Herdr starts outside a login shell).
@@ -1229,23 +1229,11 @@ def _runnable(words: list[str], sets: int) -> list[str] | None:
     return [*words[:sets], found, *words[sets + 1:]] if found else None
 
 
-@lru_cache(maxsize=None)
-def warn_conflict(key: str) -> None:
-    print(f"Warning: DIRECTOR_{key} and CLAUDEX_{key} differ. Using CLAUDEX_{key}.", file=sys.stderr)
-
-
-def env_override(key: str) -> str | None:
-    new, old = os.environ.get("DIRECTOR_" + key), os.environ.get("CLAUDEX_" + key)
-    if new is not None and old is not None and new != old:
-        warn_conflict(key)
-    return old if old is not None else new
-
-
 def agy_command() -> list[str] | None:
-    """argv that runs the agy executable for a subcommand: $CLAUDEX_AGY or config.json's "agy" up to the agy
+    """argv that runs the agy executable for a subcommand: $DIRECTOR_AGY or config.json's "agy" up to the agy
     word (a launcher like `mise x -- agy` stays, flags after it go), else agy on PATH, else `mise which agy`.
     mise and agy are found at their usual or mise-resolved paths when PATH lacks them (Herdr's own PATH)."""
-    for command in (env_override("AGY"), _read_json(_herdr_data() / "config.json").get("agy")):
+    for command in (os.environ.get("DIRECTOR_AGY"), _read_json(_herdr_data() / "config.json").get("agy")):
         if not isinstance(command, str) or not command.strip():
             continue
         try:
@@ -1341,7 +1329,7 @@ def parse_agy_models(text: str) -> list[dict]:
 
 
 def agy_models(refresh: bool = False, cached_only: bool = False) -> list[dict]:
-    """The models `agy models` lists, cached a day in $XDG_CACHE_HOME/claudex/agy-models.json."""
+    """The models `agy models` lists, cached a day in $XDG_CACHE_HOME/director/agy-models.json."""
     data = _read_json(cache_root() / "agy-models.json")
     models = [m for m in data.get("models") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
     fresh = (_num(data.get("at")) or 0) > time.time() - AGY_MODELS_TTL
@@ -1665,7 +1653,7 @@ def defaults_of(engine: str, account: str | None) -> dict:
 @lru_cache(maxsize=1)
 def basic_names() -> dict[str, str]:
     """Read display names once per status batch, without launching or inspecting agent commands."""
-    folder = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config" / "herdr-app") / "data" / "claudex"
+    folder = Path(os.environ.get("HERDR_APP_HOME") or Path.home() / ".config" / "herdr-app") / "data" / "director"
     names = {}
     agents = _read_json(folder / "agents.json").get("agents")
     for item in agents if isinstance(agents, list) else []:
@@ -1677,7 +1665,7 @@ def basic_names() -> dict[str, str]:
         name, command = _dict(entry).get("name"), _dict(entry).get("command")
         if key in names or (isinstance(command, str) and command.strip()):
             names[key] = name if isinstance(name, str) and name.strip() else names.get(key, key)
-    names.pop("claudex", None)
+    names.pop("director", None)
     return names
 
 
@@ -1810,7 +1798,7 @@ def main(argv: list[str]) -> int:
     if not valid:
         print(usage, file=sys.stderr)
         return 2
-    logging.basicConfig(level=logging.DEBUG if env_override("DEBUG") else logging.WARNING,
+    logging.basicConfig(level=logging.DEBUG if os.environ.get("DIRECTOR_DEBUG") else logging.WARNING,
                         format="director-status: %(message)s")
     _ps_table.cache_clear()
     basic_names.cache_clear()

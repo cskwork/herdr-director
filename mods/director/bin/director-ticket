@@ -39,7 +39,7 @@ DECISION_KINDS = ("user_choice", "external_wait")
 LEAD_DECISIONS = ("decided_by_lead", "reverted")
 OUTCOMES = ("interrupted", "not-working", "not-running", "unverified", "failed")
 DONE_SHOWN = 100  # closed tickets the view's board carries, most recently updated first
-LEARNED_HEAD = "# What Claudex learned\n\n"
+LEARNED_HEAD = "# What Director learned\n\n"
 
 
 class Refused(ValueError):
@@ -82,21 +82,21 @@ class Folder:
 
     @classmethod
     def metadata(cls, root: Path, create: bool) -> Folder | None:
-        """The project's .claudex directory (None when it does not exist). A linked one is refused."""
+        """The project's .director directory (None when it does not exist). A linked one is refused."""
         rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         try:
             if create:
                 try:
-                    os.mkdir(".claudex", 0o777, dir_fd=rfd)
+                    os.mkdir(".director", 0o777, dir_fd=rfd)
                 except FileExistsError:
                     pass
             try:
-                return cls(os.open(".claudex", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rfd))
+                return cls(os.open(".director", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rfd))
             except FileNotFoundError:
                 return None
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise ValueError(f"{root}/.claudex is a link or not a directory: refusing to use it") from exc
+                    raise ValueError(f"{root}/.director is a link or not a directory: refusing to use it") from exc
                 raise
         finally:
             os.close(rfd)
@@ -400,7 +400,7 @@ def dev_number(value: str) -> int:
 
 def live_dev_number(root: str, name: str) -> int | None:
     """Best-effort lookup before taking the writer lock."""
-    term = "cx-" + name
+    term = "dr-" + name
     try:
         result = subprocess.run(["hc", "get", term, "--json"], capture_output=True, timeout=1, check=True)
         info = json.loads(result.stdout)
@@ -408,11 +408,11 @@ def live_dev_number(root: str, name: str) -> int | None:
         return None
     labels = info.get("labels") if isinstance(info, dict) else None
     if (not isinstance(labels, dict) or info.get("state") != "live" or info.get("name") != term
-            or labels.get("claudex.role") != "dev" or labels.get("claudex.project") != root
-            or labels.get("claudex.slug") != name or not labels.get("claudex.task")):
+            or labels.get("director.role") != "dev" or labels.get("director.project") != root
+            or labels.get("director.slug") != name or not labels.get("director.task")):
         return None
     try:
-        return dev_number(labels.get("claudex.number"))
+        return dev_number(labels.get("director.number"))
     except ValueError:
         return None
 
@@ -617,8 +617,8 @@ def show(ticket: dict, index: TicketIndex) -> None:
 
 
 # ---------------------------------------------------------------- the user's private delivery queue
-# Kept outside the checkout (the mod passes <appHome>/data/claudex/ticket-queue.json), so a tickets.json
-# that arrives with a pending notify_lead (clone, pull, checkout) can never make Claudex message the lead.
+# Kept outside the checkout (the mod passes <appHome>/data/director/ticket-queue.json), so a tickets.json
+# that arrives with a pending notify_lead (clone, pull, checkout) can never make Director message the lead.
 
 
 class Queue:
@@ -765,7 +765,7 @@ def away_snapshot(ticket: dict) -> str:
 
 
 def away_tickets(meta: Folder, root: str) -> tuple[list[dict], dict]:
-    path = f"{root}/.claudex/tickets.json"
+    path = f"{root}/.director/tickets.json"
     store = parse_tickets(meta.read("tickets.json"), path)
     check_ids(store, path)
     index = TicketIndex(store["tickets"], now())
@@ -1006,7 +1006,7 @@ def investigation_report(meta: Folder, root: str, ticket: dict) -> dict:
     dev = Path(saved).parent.name if isinstance(saved, str) else ticket.get("dev")
     if (not investigation and not saved) or not isinstance(dev, str) or not re.fullmatch(r"[a-z0-9_-]+", dev):
         raise Refused("Expected an investigation with a run slug")
-    directory = Path(root) / ".claudex" / "runs" / dev
+    directory = Path(root) / ".director" / "runs" / dev
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         runs = Folder(os.open("runs", flags, dir_fd=meta.fd))
@@ -1090,7 +1090,7 @@ CI_SHA = re.compile(r"[0-9a-f]{40}")
 def local_ci_enabled(root: str, queue: Path | None = None) -> bool:
     home = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "herdr-app"))
     try:
-        return ci_enabled(queue.parent if queue else home / "data/claudex", root)
+        return ci_enabled(queue.parent if queue else home / "data/director", root)
     except (OSError, ValueError, TypeError, AttributeError):
         return False
 
@@ -1132,7 +1132,7 @@ def write_ci_results(root: str, snapshots: dict, result: dict, on_failure, save_
         return
     try:
         meta.lock()
-        path = f"{root}/.claudex/tickets.json"
+        path = f"{root}/.director/tickets.json"
         data = parse_tickets(meta.read("tickets.json"), path)
         check_ids(data, path)
         changed = False
@@ -1162,7 +1162,7 @@ def write_ci_results(root: str, snapshots: dict, result: dict, on_failure, save_
 
 def write_command(meta: Folder, root: str, args: argparse.Namespace) -> int:
     """One locked read-modify-write of tickets.json."""
-    where = f"{root}/.claudex/tickets.json"
+    where = f"{root}/.director/tickets.json"
     data = parse_tickets(meta.read("tickets.json"), where)
     check_ids(data, where)
     if args.cmd == "progress":
@@ -1295,7 +1295,7 @@ def next_event(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
             if event.get("kind") in AWAY_EVENTS and matches_away(event, mandates):
                 print(json.dumps({key: event[key] for key in ("id", "kind", "revision", "assignee", "until")}))
                 return 0
-        data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
+        data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.director/tickets.json")
         by_id = {t.get("id"): t for t in data["tickets"]}
         by_decision = {d["id"]: d for d in decisions(data["tickets"])}
         live = [e for e in ours if matches(e, by_id.get(e.get("id"))) and e.get("kind") in KINDS]
@@ -1359,7 +1359,7 @@ def watch_status(directory: Path, root: str) -> dict:
 
 def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     """What the Tickets view shows, bounded: no history and only the most recently updated closed tickets."""
-    data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
+    data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.director/tickets.json")
     queued, selected = read_queue(args.queue, root) if args.queue else ([], set())
     done = sorted((t for t in data["tickets"] if t.get("status") in CLOSED and not t.get("notify_lead")
                    and not any(d["status"] in ("open", "deferred", *LEAD_DECISIONS)
@@ -1396,7 +1396,7 @@ def board(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
             item["notify_queued"] = any(e.get("root") == root and e.get("id") == ticket.get("id")
                                         and matches(e, ticket) for e in queued)
         tickets.append(item)
-    out = {"root": root, "path": f"{root}/.claudex/tickets.json", "tickets": tickets, "omitted_done": len(dropped)}
+    out = {"root": root, "path": f"{root}/.director/tickets.json", "tickets": tickets, "omitted_done": len(dropped)}
     if args.queue:
         out["watch"] = watch_status(args.queue.parent, root)
     if omitted:
@@ -1483,7 +1483,7 @@ def stats(tickets: list[dict], as_json: bool) -> None:
 
 def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> int:
     """list, stats and show."""
-    data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.claudex/tickets.json")
+    data = parse_tickets(meta.read("tickets.json") if meta else None, f"{root}/.director/tickets.json")
     tickets = data["tickets"]
     for ticket in tickets:
         if args.cmd in ("list", "show") and args.json and args.with_revision:
@@ -1533,8 +1533,6 @@ def read_command(meta: Folder | None, root: str, args: argparse.Namespace) -> in
 
 
 def validate_slug(value: str) -> str:
-    if value.startswith("cx-"):
-        raise ValueError("dev slug must not start with the reserved cx- prefix")
     if len(value) > 29:
         raise ValueError("dev slug must be at most 29 characters to fit the terminal name")
     if not re.fullmatch(r"[a-z0-9_-]+", value) or value.strip("-") != value:
@@ -1552,10 +1550,10 @@ def slug(value: str) -> str:
 def branch_slug(cwd: Path) -> str:
     res = subprocess.run(["git", "-C", str(cwd), "symbolic-ref", "--quiet", "HEAD"],
                          capture_output=True, text=True, check=False)
-    match = re.fullmatch(r"refs/heads/claudex/([a-z0-9_-]+)", res.stdout.strip())
+    match = re.fullmatch(r"refs/heads/director/([a-z0-9_-]+)", res.stdout.strip())
     if not match:
-        raise ValueError("progress needs a claudex/<slug> branch or --ticket ID")
-    return match[1]
+        raise ValueError("progress needs a director/<slug> branch or --ticket ID")
+    return validate_slug(match[1])
 
 
 def estimate(value: str) -> int | str:
@@ -1632,7 +1630,7 @@ def parser() -> argparse.ArgumentParser:
             p.set_defaults(status=None)
         if cmd == "progress":
             p.add_argument("pct", type=int, metavar="PCT")
-            p.add_argument("--ticket", dest="id", metavar="ID", help="otherwise use doing tickets on claudex/<slug>")
+            p.add_argument("--ticket", dest="id", metavar="ID", help="otherwise use doing tickets on director/<slug>")
         if cmd == "set":
             p.add_argument("--activity", choices=(*PHASES, "none"))
             p.add_argument("--if-status", choices=STATUSES, help="require this status and an unpaused ticket")
@@ -1682,28 +1680,24 @@ def label_project(root: str) -> None:
         result = subprocess.run(["hc", "get", terminal, "--json"], capture_output=True, timeout=1, check=True)
         info = json.loads(result.stdout)
         labels = info.get("labels") if isinstance(info, dict) else None
-        if not isinstance(labels, dict) or labels.get("claudex.role") == "dev":
+        if not isinstance(labels, dict) or labels.get("director.role") == "dev":
             return
-        marker = labels.get("claudex.marker")
-        if isinstance(marker, str) and marker.startswith("claudex-lead-"):
-            subprocess.run(["hc", "label", terminal, f"claudex.project={root}"], capture_output=True, timeout=2)
+        marker = labels.get("director.marker")
+        if isinstance(marker, str) and marker.startswith("director-lead-"):
+            subprocess.run(["hc", "label", terminal, f"director.project={root}"], capture_output=True, timeout=2)
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
 
 
 def main(argv: list[str]) -> int:
     debug = os.environ.get("DIRECTOR_DEBUG")
-    if "CLAUDEX_DEBUG" in os.environ:
-        if debug is not None and debug != os.environ["CLAUDEX_DEBUG"]:
-            print("Warning: DIRECTOR_DEBUG and CLAUDEX_DEBUG differ. Using CLAUDEX_DEBUG.", file=sys.stderr)
-        debug = os.environ["CLAUDEX_DEBUG"]
     logging.basicConfig(level=logging.DEBUG if debug else logging.WARNING,
                         format="director-ticket: %(message)s")
     terminal = os.environ.get("HC_TERMINAL_ID")
     if terminal:
         try:
             home = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config" / "herdr-app"))
-            entry = json.loads((home / "data/claudex/leads.json").read_text(encoding="utf-8")).get(terminal)
+            entry = json.loads((home / "data/director/leads.json").read_text(encoding="utf-8")).get(terminal)
             if isinstance(entry, dict):
                 import runpy
                 runpy.run_path(str(Path(__file__).resolve().with_name("director-dev")))["warn_lead"](entry)

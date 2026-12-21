@@ -21,18 +21,20 @@ _loader.exec_module(cd)
 
 
 @pytest.mark.parametrize("name, expected", [
-    ("selftest", "cx-selftest"),
-    ("a" * 29, "cx-" + "a" * 29),
-    ("fix_login-2", "cx-fix_login-2"),
+    ("selftest", "dr-selftest"),
+    ("dr-x", "dr-dr-x"),
+    ("dr-" + "x" * 26, "dr-dr-" + "x" * 26),
+    ("a" * 29, "dr-" + "a" * 29),
+    ("fix_login-2", "dr-fix_login-2"),
 ])
 def test_term_name(name, expected):
-    """Names are cx-prefixed, lowercase, at most 32 chars, never ending on a dash."""
+    """Names are dr-prefixed, lowercase, at most 32 chars, never ending on a dash."""
     got = cd.term_name(name)
     assert got == expected
     assert len(got) <= 32 and not got.endswith("-")
 
 
-@pytest.mark.parametrize("name", ["///", "Fix Login/Bug", "cx-selftest", "a" * 30, "fix-", "-fix"])
+@pytest.mark.parametrize("name", ["///", "Fix Login/Bug", "dr-x/y", "a" * 30, "fix-", "-fix"])
 def test_term_name_refuses_aliases(name):
     with pytest.raises(ValueError, match="slug"):
         cd.term_name(name)
@@ -89,9 +91,9 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(cd, "CONFIG", tmp_path / "config.json")
     monkeypatch.setattr(cd, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(cd, "AGENTS", tmp_path / "agents.json")
-    monkeypatch.delenv("CLAUDEX_CODEX", raising=False)
-    monkeypatch.delenv("CLAUDEX_CLAUDE", raising=False)
-    monkeypatch.delenv("CLAUDEX_AGY", raising=False)
+    monkeypatch.delenv("DIRECTOR_CODEX", raising=False)
+    monkeypatch.delenv("DIRECTOR_CLAUDE", raising=False)
+    monkeypatch.delenv("DIRECTOR_AGY", raising=False)
     monkeypatch.setattr(cd, "statusline_command", lambda: "")
 
     def write(config=None, state=None, agents=None):
@@ -121,32 +123,26 @@ def test_base_command_precedence(settings, monkeypatch, engine):
     assert cd.base_command(engine, str(tmp) + "-sibling") == [engine, "--global"]  # a prefix is a folder, not text
     settings.write(config={"projects": {root + "/": {engine: f"mise {engine} --x 'a b'"}}})
     assert cd.base_command(engine, root) == ["mise", engine, "--x", "a b"]
-    monkeypatch.setenv("CLAUDEX_" + engine.upper(), f"{engine} --env")
+    monkeypatch.setenv("DIRECTOR_" + engine.upper(), f"{engine} --env")
     assert cd.base_command(engine, root) == [engine, "--env"]
 
 
 @pytest.mark.parametrize("engine", ["claude", "codex", "agy"])
-def test_director_override_conflict_warns_once_and_keeps_legacy(settings, monkeypatch, capsys, engine):
-    key = engine.upper()
-    monkeypatch.setenv("DIRECTOR_" + key, engine + " --new-secret")
-    assert cd.base_command(engine, settings.root) == [engine, "--new-secret"]
-    monkeypatch.setenv("CLAUDEX_" + key, engine + " --new-secret")
-    assert cd.base_command(engine, settings.root) == [engine, "--new-secret"]
-    assert not capsys.readouterr().err
-    monkeypatch.setenv("CLAUDEX_" + key, engine + " --old-secret")
-    for _ in range(2):
-        assert cd.base_command(engine, settings.root) == [engine, "--old-secret"]
-    err = capsys.readouterr().err
-    assert err.count("Warning:") == 1 and "secret" not in err and "CLAUDEX_" + key in err
-    monkeypatch.setenv("CLAUDEX_" + key, "")
+def test_director_override_tracks_current_environment(settings, monkeypatch, capsys, engine):
+    key = "DIRECTOR_" + engine.upper()
+    for arg in ("--first-secret", "--second-secret"):
+        monkeypatch.setenv(key, engine + " " + arg)
+        assert cd.base_command(engine, settings.root) == [engine, arg]
+    monkeypatch.setenv(key, "")
     assert cd.base_command(engine, settings.root) == [engine]
+    assert not capsys.readouterr().err
 
 
 def test_env_override_is_per_engine(settings, monkeypatch):
-    """$CLAUDEX_CODEX does not touch Claude devs, and the other way round."""
-    monkeypatch.setenv("CLAUDEX_CODEX", "codex --env")
+    """$DIRECTOR_CODEX does not touch Claude devs, and the other way round."""
+    monkeypatch.setenv("DIRECTOR_CODEX", "codex --env")
     assert cd.base_command("claude", settings.root) == ["claude"]
-    monkeypatch.setenv("CLAUDEX_CLAUDE", "claude --env")
+    monkeypatch.setenv("DIRECTOR_CLAUDE", "claude --env")
     assert cd.base_command("claude", settings.root) == ["claude", "--env"]
     assert cd.base_command("codex", settings.root) == ["codex", "--env"]
 
@@ -187,10 +183,10 @@ def test_integration(settings, monkeypatch, capsys, lead, roles, level, source):
 def main_checkout(settings, monkeypatch):
     """Run from a subdirectory of a linked dev worktree."""
     repo = settings.tmp / "repo"
-    work = repo / ".claudex" / "worktrees" / "one"
+    work = repo / ".director" / "worktrees" / "one"
     _git("init", "-q", "-b", "main", str(repo), cwd=settings.tmp)
     _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x", cwd=repo)
-    _git("worktree", "add", "-q", str(work), "-b", "claudex/one", cwd=repo)
+    _git("worktree", "add", "-q", str(work), "-b", "director/one", cwd=repo)
     (work / "src").mkdir()
     monkeypatch.chdir(work / "src")
     return str(repo.resolve())
@@ -374,7 +370,7 @@ def test_explicit_alias_stays_basic(settings, engine):
 
 
 def test_engines_json_and_text(settings, started, capsys):
-    agents = [GEMINI, dict(GEMINI, key="claudex"), {"key": "bad", "run": ["bad", 1]},
+    agents = [GEMINI, dict(GEMINI, key="director"), {"key": "bad", "run": ["bad", 1]},
               {"key": "none", "run": []}, {"key": "wrong", "run": "wrong"},
               {"key": "cursor", "name": "Cursor", "run": ["agent", "a b", "$HOME"], "installed": False}]
     dev = {"engines": ["gemini", "unknown", []], "lead_as_dev": True}
@@ -483,14 +479,14 @@ def test_basic_config_commands(settings, monkeypatch):
     monkeypatch.setenv("MY_DIR", "/a b")
     config = {"engines": {"gemini": {"command": 'X="$MY_DIR" gemini --yolo --api-key private', "name": "Work"},
                           "other": {"command": shlex.quote(sys.executable) + " 'a b'"},
-                          "claudex": {"command": "ignored"}, "broken": {"command": "bad '"}},
+                          "director": {"command": "ignored"}, "broken": {"command": "bad '"}},
               "roles": {"dev": "gemini"}}
     settings.write(config=config, agents=[GEMINI])
     rows = {r["key"]: r for r in cd.list_engines(root)}
     assert rows["gemini"]["name"] == "Work" and rows["gemini"]["default"]
     assert rows["gemini"]["command"] == ["env", "X=<redacted>", "gemini", "--yolo", "--api-key", "<redacted>"]
     assert rows["other"]["command"] == [sys.executable, "a b"] and rows["other"]["installed"]
-    assert not rows["broken"]["installed"] and "claudex" not in rows
+    assert not rows["broken"]["installed"] and "director" not in rows
     for mode in ("safe", "yolo"):
         assert cd.build_argv(cd.resolve_spec(root, mode=mode)) == [
             "env", "X=/a b", "gemini", "--yolo", "--api-key", "private"]
@@ -602,7 +598,7 @@ def test_wrapper_owns_mode_and_tui(settings, engine, base, extra):
 
 
 def test_env_prefix_is_not_a_wrapper(settings):
-    """`env VAR=x codex` is still the plain CLI: Claudex's flags are added."""
+    """`env VAR=x codex` is still the plain CLI: Director's flags are added."""
     argv = cd.build_argv(_spec("codex", ["env", "RUST_LOG=info", "codex"]))
     assert "--dangerously-bypass-approvals-and-sandbox" in argv and "--no-daemon" in argv
 
@@ -638,13 +634,13 @@ def test_claude_argv_never_repeats_flags(settings):
 
 
 def test_labels(settings, monkeypatch):
-    """claudex.engine is set; claudex.lead is omitted (never empty) without $HC_TERMINAL_ID."""
+    """director.engine is set; director.lead is omitted (never empty) without $HC_TERMINAL_ID."""
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
     labels = cd.labels_for(_spec("claude"), "Fix login", "/r")
-    assert labels == ["--label", "claudex.role=dev", "--label", "claudex.engine=claude",
-                      "--label", "claudex.task=Fix login", "--label", "claudex.project=/r"]
+    assert labels == ["--label", "director.role=dev", "--label", "director.engine=claude",
+                      "--label", "director.task=Fix login", "--label", "director.project=/r"]
     monkeypatch.setenv("HC_TERMINAL_ID", "t7")
-    assert "claudex.lead=t7" in cd.labels_for(_spec("codex"), "x", "/r")
+    assert "director.lead=t7" in cd.labels_for(_spec("codex"), "x", "/r")
     assert all(not v.endswith("=") for v in cd.labels_for(_spec("codex"), "x", "/r"))
 
 
@@ -729,9 +725,9 @@ def test_start_dry_run_prints_command(settings, monkeypatch, capsys):
     assert cd.main(["start", "fix", "--cwd", str(settings.tmp), "--engine", "claude", "--task", "T",
                     "--dry-run"]) == 0
     out = shlex.split(capsys.readouterr().out)
-    assert out[:7] == ["hc", "run", "--bg", "--no-parent", "--name", "cx-fix", "--label"]
-    assert "claudex.engine=claude" in out and "claudex.lead=t3" in out and "claudex.task=T" in out
-    assert "claudex.number=1" in out and not Path(settings.root, ".claudex").exists()
+    assert out[:7] == ["hc", "run", "--bg", "--no-parent", "--name", "dr-fix", "--label"]
+    assert "director.engine=claude" in out and "director.lead=t3" in out and "director.task=T" in out
+    assert "director.number=1" in out and not Path(settings.root, ".director").exists()
     assert _dev_argv(out, "claude")[:5] == ["env", "-u", "CLAUDE_CONFIG_DIR", "claude", "--dangerously-skip-permissions"]
 
 
@@ -740,12 +736,12 @@ def test_start_dry_run_prints_command(settings, monkeypatch, capsys):
 def test_codex_trust_only_resolved_worktree(settings, monkeypatch, base, mode):
     """Trust the worktree, including dots and TOML punctuation, for this invocation only."""
     root = Path(settings.root)
-    worktree = root / ".claudex" / "worktrees" / 'a.b "é"=\\x'
+    worktree = root / ".director" / "worktrees" / 'a.b "é"=\\x'
     worktree.mkdir(parents=True)
     link = settings.tmp / "link"
     link.symlink_to(worktree)
     monkeypatch.setattr(cd, "project_root", lambda cwd: str(root))
-    monkeypatch.setenv("CLAUDEX_CODEX", base)
+    monkeypatch.setenv("DIRECTOR_CODEX", base)
     args = shlex.split(cd.start("probe", str(link), mode=mode, effort="low", dry_run=True))
     assert args[args.index("--cwd") + 1] == str(worktree)
     argv = _dev_argv(args, "codex")
@@ -756,7 +752,7 @@ def test_codex_trust_only_resolved_worktree(settings, monkeypatch, base, mode):
     if base == "mise codex":
         assert argv == ["env", "-u", "CODEX_HOME", "mise", "codex", "-c", 'model_reasoning_effort="low"',
                         "-c", trust[0]]
-    monkeypatch.setenv("CLAUDEX_CODEX", shlex.join([*shlex.split(base), "--config", trust[0]]))
+    monkeypatch.setenv("DIRECTOR_CODEX", shlex.join([*shlex.split(base), "--config", trust[0]]))
     repeated = shlex.split(cd.start("probe", str(link), mode=mode, dry_run=True))
     assert cd._codex_configs(repeated).count(trust[0]) == 1
 
@@ -772,7 +768,7 @@ class FakeHC:
         self.current = self.states[0] if self.states else None
         self.screen = screen
         self.cwd = None
-        self.name = "cx-x"
+        self.name = "dr-x"
         self.labels = {}
         self.address = "t9"
         self.live = True
@@ -813,7 +809,7 @@ class FakeHC:
             info = self.peers[argv[2]] if argv[2] in self.peers else self.info()
             if argv[2] in self.peers:
                 info.setdefault("name", argv[2])
-                info["labels"].setdefault("claudex.slug", argv[2][3:])
+                info["labels"].setdefault("director.slug", argv[2][3:])
             out, code = (json.dumps(info), 0) if info else ("", 3)
         elif argv[1] == "label" and self.address in argv:
             key, value = argv[-1].split("=", 1)
@@ -905,7 +901,7 @@ def test_ask_missing_output_is_1(fake, tmp_path):
     out.write_text("stale")
     assert cd.ask("x", _brief(tmp_path), expect=str(out)) == 1
     assert not out.exists()
-    assert [p.read_text() for p in tmp_path.glob(".claudex-previous-*")] == ["stale"]
+    assert [p.read_text() for p in tmp_path.glob(".director-previous-*")] == ["stale"]
 
 
 @pytest.mark.parametrize("cmd", ["ask", "run", "reply", "wait", "wait-idle"])
@@ -918,8 +914,8 @@ def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, cap
     _git("worktree", "add", "-q", "--detach", str(work), cwd=repo)
     name = "long-dev-" + "x" * 20
     paused = {"id": "T-7", "dev": name, "assignee": "dev", "status": "doing", "paused_at": "2026-12-17T12:00:00Z"}
-    (repo / ".claudex").mkdir()
-    (repo / ".claudex/tickets.json").write_text(json.dumps({"version": 1, "next": 8, "tickets": [paused]}))
+    (repo / ".director").mkdir()
+    (repo / ".director/tickets.json").write_text(json.dumps({"version": 1, "next": 8, "tickets": [paused]}))
     args = [cmd.split("-")[0], name, "--expect", str(tmp_path / "report.json")]
     states = [("working", 0), ("idle", 1)]
     if cmd == "wait-idle":
@@ -935,7 +931,7 @@ def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, cap
         monkeypatch.chdir(work)
         hc.launched(cd.run_args(name, str(work), _spec("codex"), "Task", str(repo)))
     assert cd.main(args) == 5
-    assert json.loads((repo / ".claudex/tickets.json").read_text())["tickets"] == [paused]
+    assert json.loads((repo / ".director/tickets.json").read_text())["tickets"] == [paused]
     assert capsys.readouterr().err == f"director-dev: (Dev #1 · {name}) paused by the user (T-7); the dev is kept\n"
     assert not hc.states and not hc.sent("kill") and not hc.sent("rm") and not hc.sent("read")
 
@@ -943,8 +939,8 @@ def test_missing_report_on_paused_ticket_keeps_dev(fake, settings, tmp_path, cap
 @pytest.mark.parametrize("changes", [{"status": "done"}, {"dev": "other"}, {"paused_at": None}])
 def test_run_unrelated_pause_missing_report_keeps_dev(fake, settings, tmp_path, changes):
     ticket = {"id": "T-1", "dev": "x", "status": "doing", "paused_at": "2026-12-17T12:00:00Z", **changes}
-    (tmp_path / ".claudex").mkdir()
-    (tmp_path / ".claudex/tickets.json").write_text(json.dumps({"version": 1, "next": 2, "tickets": [ticket]}))
+    (tmp_path / ".director").mkdir()
+    (tmp_path / ".director/tickets.json").write_text(json.dumps({"version": 1, "next": 2, "tickets": [ticket]}))
     hc = fake([("idle", 0), ("idle", 0), ("idle", 1)])
     assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path),
                     "--expect", str(tmp_path / "out")]) == 1
@@ -954,13 +950,13 @@ def test_run_unrelated_pause_missing_report_keeps_dev(fake, settings, tmp_path, 
 def test_pause_only_changes_missing_report_after_turn(fake, tmp_path, monkeypatch):
     """The terminal's project label still applies when the dev has changed directories."""
     project = tmp_path / "project"
-    (project / ".claudex").mkdir(parents=True)
+    (project / ".director").mkdir(parents=True)
     ticket = {"id": "T-1", "dev": "x", "status": "todo", "paused_at": "2026-12-17T12:00:00Z"}
-    (project / ".claudex/tickets.json").write_text(json.dumps({"version": 1, "next": 2, "tickets": [ticket]}))
+    (project / ".director/tickets.json").write_text(json.dumps({"version": 1, "next": 2, "tickets": [ticket]}))
     hc = fake([("idle", 1)])
     info = hc.info()
     monkeypatch.chdir(project)
-    info["labels"]["claudex.project"] = str(project)
+    info["labels"]["director.project"] = str(project)
     monkeypatch.setattr(hc, "info", lambda: info)
     out = tmp_path / "report.json"
     assert cd.wait("x") == 0
@@ -1200,7 +1196,7 @@ def test_start_codex_until_idle(started, tmp_path):
     hc = started([None, "starting", ("idle", 0)])
     assert cd.start("fix", str(tmp_path)).fresh
     (run,) = hc.sent("run")
-    assert "claudex.engine=codex" in run and not any(a.startswith("claudex.lead") for a in run)
+    assert "director.engine=codex" in run and not any(a.startswith("director.lead") for a in run)
     assert _dev_argv(run, "codex")[:4] == ["env", "-u", "CODEX_HOME", "codex"]
 
 
@@ -1290,7 +1286,7 @@ def test_basic_dev_lifecycle(started, settings, tmp_path):
     brief = _brief(tmp_path)
     assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", brief, "--engine", "cursor"]) == 3
     assert _dev_argv(hc.sent("run")[0], "cursor") == command
-    assert hc.labels["claudex.engine"] == "cursor" and not hc.sent("keys")
+    assert hc.labels["director.engine"] == "cursor" and not hc.sent("keys")
     line = hc.sent("send")[0][-1]
     assert line.startswith(f"Read the file {brief} ") and "\n" not in line
     assert cd.reply("x", "continue") == 0
@@ -1336,16 +1332,16 @@ def test_start_reuses_live_dev(started, settings, tmp_path):
 
 def peer(root, number, *, state="live", role="dev"):
     return {"address": f"t{number}", "state": state,
-            "labels": {"claudex.project": str(root), "claudex.role": role, "claudex.number": str(number)}}
+            "labels": {"director.project": str(root), "director.role": role, "director.number": str(number)}}
 
 
 def test_number_uses_lowest_free_live_slot(started, settings):
     hc = started([None, ("idle", 0)])
-    hc.peers = {"cx-first": peer(settings.root, 1), "cx-third": peer(settings.root, 3),
-                "cx-foreign": peer("/other", 2), "cx-lead": peer(settings.root, 2, role="lead"),
-                "cx-old": peer(settings.root, 2, state="exited"), "cx-invalid": peer(settings.root, "2.0")}
+    hc.peers = {"dr-first": peer(settings.root, 1), "dr-third": peer(settings.root, 3),
+                "dr-foreign": peer("/other", 2), "dr-lead": peer(settings.root, 2, role="lead"),
+                "dr-old": peer(settings.root, 2, state="exited"), "dr-invalid": peer(settings.root, "2.0")}
     assert cd.start("next", settings.root).number == 2
-    assert "claudex.number=2" in hc.sent("run")[0]
+    assert "director.number=2" in hc.sent("run")[0]
     cd.stop("next")
     hc.states = [None, ("idle", 0)]
     assert cd.start("another", settings.root).number == 2
@@ -1356,9 +1352,9 @@ def test_number_uses_lowest_free_live_slot(started, settings):
 def test_restart_prefers_old_then_open_ticket_number(fake, settings, tmp_path, old, occupied, expected):
     hc = fake([("idle", 0), ("idle", 0)])
     hc.live = False
-    hc.labels["claudex.number"] = old
-    hc.peers = {f"cx-peer{n}": peer(tmp_path, n) for n in occupied}
-    store = tmp_path / ".claudex/tickets.json"
+    hc.labels["director.number"] = old
+    hc.peers = {f"dr-peer{n}": peer(tmp_path, n) for n in occupied}
+    store = tmp_path / ".director/tickets.json"
     store.parent.mkdir()
     tickets = [{"id": f"T-{i}", "dev": name, "assignee": "dev", "status": status, "dev_number": n, "updated_at": "old",
                 "notify_rev": 4, "notify_lead": "pause", "history": [], "extra": "keep"}
@@ -1377,15 +1373,15 @@ def test_restart_prefers_old_then_open_ticket_number(fake, settings, tmp_path, o
 @pytest.mark.parametrize("existing,expected", [("5", 5), (None, 2), ("1", 2)])
 def test_reuse_labels_legacy_dev_and_syncs_tickets(fake, settings, tmp_path, existing, expected):
     hc = fake([("idle", 0)])
-    hc.labels["claudex.number"] = existing
-    hc.peers["cx-peer"] = peer(tmp_path, 1)
-    store = tmp_path / ".claudex/tickets.json"
+    hc.labels["director.number"] = existing
+    hc.peers["dr-peer"] = peer(tmp_path, 1)
+    store = tmp_path / ".director/tickets.json"
     store.parent.mkdir()
     store.write_text(json.dumps({"version": 1, "next": 2, "tickets": [
         {"id": "T-1", "dev": "x", "assignee": "dev", "status": "review", "history": []}]}))
     dev = cd.start("x", str(tmp_path))
     assert not dev.fresh and dev.number == expected and not hc.sent("run")
-    assert hc.sent("label") == ([] if existing == "5" else [["hc", "label", "t9", "claudex.number=2"]])
+    assert hc.sent("label") == ([] if existing == "5" else [["hc", "label", "t9", "director.number=2"]])
     assert json.loads(store.read_text())["tickets"][0]["dev_number"] == expected
 
 
@@ -1393,10 +1389,10 @@ def test_reuse_labels_legacy_dev_and_syncs_tickets(fake, settings, tmp_path, exi
 def test_full_project_waits_for_exit(cmd, started, settings, caplog):
     settings.write(state={"projects": {settings.root: {"dev": {"max_concurrent": 2}}}})
     hc = started([None])
-    hc.peers = {"cx-idle": peer(settings.root, 1), "cx-starting": peer(settings.root, 2),
-                "cx-foreign": peer("/other", 3), "cx-lead": peer(settings.root, 4, role="lead")}
-    hc.peers["cx-idle"]["status"] = {"state": "idle"}
-    del hc.peers["cx-starting"]["labels"]["claudex.number"]
+    hc.peers = {"dr-idle": peer(settings.root, 1), "dr-starting": peer(settings.root, 2),
+                "dr-foreign": peer("/other", 3), "dr-lead": peer(settings.root, 4, role="lead")}
+    hc.peers["dr-idle"]["status"] = {"state": "idle"}
+    del hc.peers["dr-starting"]["labels"]["director.number"]
     args = [cmd, "next", "--cwd", settings.root]
     if cmd == "run":
         args += ["--file", _brief(settings.tmp)]
@@ -1405,7 +1401,7 @@ def test_full_project_waits_for_exit(cmd, started, settings, caplog):
     assert cd.main(args) == 75
     assert "2/2 devs" in caplog.text and "waiting for a dev slot" in caplog.text
     assert not (hc.sent("run") or hc.sent("send") or hc.sent("label"))
-    hc.peers["cx-idle"]["state"] = "exited"
+    hc.peers["dr-idle"]["state"] = "exited"
     hc.states = [None, ("idle", 0)]
     assert cd.start("next", settings.root).fresh
 
@@ -1414,7 +1410,7 @@ def test_lowered_limit_allows_reuse_but_no_replacement(started, settings):
     settings.write(state={"projects": {settings.root: {"dev": {"max_concurrent": 1}}}})
     hc = started([("idle", 0)])
     hc.launched(cd.run_args("fix", settings.root, _spec("codex"), "Task", settings.root))
-    hc.peers["cx-other"] = peer(settings.root, 1)
+    hc.peers["dr-other"] = peer(settings.root, 1)
     assert not cd.start("fix", settings.root).fresh
     hc.live = False
     assert cd.main(["start", "fix", "--cwd", settings.root]) == 75
@@ -1480,9 +1476,9 @@ def test_unavailable_inventory_prevents_launch(started, settings, monkeypatch):
 
 
 @pytest.mark.parametrize("labels, publish", [
-    ({"claudex.marker": "claudex-lead-1"}, True),
-    ({"claudex.role": "dev", "claudex.marker": "claudex-lead-1"}, False),
-    ({"claudex.marker": "claudex-feed-1"}, False),
+    ({"director.marker": "director-lead-1"}, True),
+    ({"director.role": "dev", "director.marker": "director-lead-1"}, False),
+    ({"director.marker": "director-feed-1"}, False),
     ({}, False),
     (None, False),
 ])
@@ -1509,9 +1505,9 @@ def test_dispatch_labels_only_lead_on_launch_and_reuse(fake, settings, tmp_path,
     assert cd.start("fix", str(tmp_path)).fresh
     assert not cd.start("fix", str(tmp_path)).fresh
     assert len(lookups) == 2
-    expected = ["hc", "label", "t7", f"claudex.project={tmp_path.resolve()}"]
+    expected = ["hc", "label", "t7", f"director.project={tmp_path.resolve()}"]
     assert hc.sent("label") == ([expected, expected] if publish else [])
-    assert "claudex.lead=t7" in hc.sent("run")[0]
+    assert "director.lead=t7" in hc.sent("run")[0]
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError(), subprocess.TimeoutExpired("hc", 1)])
@@ -1577,7 +1573,7 @@ def _claude_trust(cwd, repo=None):
 @pytest.mark.parametrize("linked", [True, False])
 def test_start_claude_answers_a_dialog_once(started, settings, mode, linked):
     """Even a blocked status may lag behind the keystroke. Wait for idle before sending the brief."""
-    cwd = settings.root + "/.claudex/worktrees/fix" if linked else settings.root
+    cwd = settings.root + "/.director/worktrees/fix" if linked else settings.root
     hc = started([None, ("blocked", 0), ("blocked", 0), ("idle", 0), ("idle", 0), ("done", 1)],
                  screen=_claude_trust(cwd, settings.root if linked else None))
     assert cd.main(["run", "fix", "--cwd", cwd, "--engine", "claude", "--mode", mode,
@@ -1640,12 +1636,12 @@ def test_start_failures(started, tmp_path):
 
 def test_ls_lines_show_engine():
     """Keep the original columns and append the number, including a fallback for older devs."""
-    devs = [{"name": "cx-a", "address": "t1", "status": {"state": "working"}, "cwd": "/r/.wt/a",
-             "labels": {"claudex.role": "dev", "claudex.engine": "claude", "claudex.task": "A",
-                        "claudex.project": "/r", "claudex.number": "2"}},
-            {"name": "cx-b", "address": "t2", "labels": {"claudex.role": "dev", "claudex.project": "/o"}}]
-    assert cd.ls_lines(devs, "/r", False) == ["cx-a\tt1\tworking\tclaude\tA\t/r/.wt/a\tDev #2"]
-    assert cd.ls_lines(devs, "/r", True)[1] == "cx-b\tt2\tstarting\t-\t\t\t-"
+    devs = [{"name": "dr-a", "address": "t1", "status": {"state": "working"}, "cwd": "/r/.wt/a",
+             "labels": {"director.role": "dev", "director.engine": "claude", "director.task": "A",
+                        "director.project": "/r", "director.number": "2"}},
+            {"name": "dr-b", "address": "t2", "labels": {"director.role": "dev", "director.project": "/o"}}]
+    assert cd.ls_lines(devs, "/r", False) == ["dr-a\tt1\tworking\tclaude\tA\t/r/.wt/a\tDev #2"]
+    assert cd.ls_lines(devs, "/r", True)[1] == "dr-b\tt2\tstarting\t-\t\t\t-"
 
 
 # ---------------------------------------------------------------- accounts
@@ -1696,7 +1692,7 @@ def test_envify_expands_home(settings, monkeypatch):
                                       "claude": 'CLAUDE_CONFIG_DIR="$HOME/.claude-personal" mise claude'}]})
     assert cd.base_command("claude", settings.root) == ["env", "CLAUDE_CONFIG_DIR=/home/me/.claude-personal",
                                                         "mise", "claude"]
-    monkeypatch.setenv("CLAUDEX_CLAUDE", "A=$HOME claude")
+    monkeypatch.setenv("DIRECTOR_CLAUDE", "A=$HOME claude")
     assert cd.base_command("claude", settings.root) == ["env", "A=/home/me", "claude"]
     assert cd._program(["A=1", "claude"]) == "claude"
 
@@ -1839,7 +1835,7 @@ def test_normalize_codex_bypass(base):
 
 def test_secrets_redacted(started, settings, monkeypatch, capsys, caplog):
     monkeypatch.setenv("SENTINEL", "never-print-me")
-    monkeypatch.setenv("CLAUDEX_CODEX", "FOO=$SENTINEL mise codex --token never-print-me")
+    monkeypatch.setenv("DIRECTOR_CODEX", "FOO=$SENTINEL mise codex --token never-print-me")
     args = ["start", "x", "--cwd", settings.root, "--mode", "safe"]
     assert cd.main([*args, "--dry-run"]) == 0
     assert "never-print-me" not in capsys.readouterr().out + caplog.text
@@ -1865,9 +1861,9 @@ def test_dev_name_collision(fake, settings, tmp_path, cmd, field, bad):
     hc = fake([("idle", 0)])
     hc.launched(cd.run_args(name, str(tmp_path), _spec("codex"), "Task", str(tmp_path)))
     if bad:
-        hc.labels["claudex." + field] = bad
+        hc.labels["director." + field] = bad
     else:
-        hc.labels.pop("claudex." + field)
+        hc.labels.pop("director." + field)
     args = [cmd, name]
     if cmd in ("ask", "reply", "run"):
         args += ["--file", _brief(tmp_path)]
@@ -1883,7 +1879,7 @@ def test_incompatible_live_launch(fake, settings, tmp_path, change):
     if change == "cwd":
         hc.cwd = "/different"
     elif change == "engine":
-        hc.labels["claudex.engine"] = "claude"
+        hc.labels["director.engine"] = "claude"
     else:
         spec = _spec("codex", **{change: "safe" if change == "mode" else "/different"})
         hc.launched(cd.run_args("x", str(tmp_path), spec, "Task", str(tmp_path)))
@@ -1891,10 +1887,21 @@ def test_incompatible_live_launch(fake, settings, tmp_path, change):
     assert all(c[1] in ("get", "ls") for c in hc.calls)
 
 
+def test_launch_fingerprint_binds_feed_home_without_disclosing_it(settings, monkeypatch):
+    def fingerprint(home):
+        monkeypatch.setenv("HERDR_APP_HOME", home)
+        args = cd.run_args("x", "/project", _spec("codex"), "Task", "/project")
+        labels = args[:args.index("--")]
+        assert all(home not in item for item in labels)
+        return next(v for v in labels if v.startswith("director.launch="))
+
+    assert fingerprint("/private/a") == fingerprint("/private/a") != fingerprint("/private/b")
+
+
 def test_refuse_foreign_dead_terminal_and_replacement(fake, settings, tmp_path, monkeypatch):
     hc = fake([("idle", 0)])
     hc.live = False
-    hc.labels["claudex.project"] = "/foreign"
+    hc.labels["director.project"] = "/foreign"
     assert cd.main(["start", "x", "--cwd", str(tmp_path)]) == 1
     assert not hc.sent("rm") and not hc.sent("run")
     hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
@@ -1943,8 +1950,8 @@ def test_run_cleanup(fake, settings, tmp_path, outcome, code, keep):
     if outcome == "send_failed":
         hc.fail_send = ["rejected"]
     if outcome == "paused":
-        (tmp_path / ".claudex").mkdir()
-        (tmp_path / ".claudex/tickets.json").write_text(json.dumps({
+        (tmp_path / ".director").mkdir()
+        (tmp_path / ".director/tickets.json").write_text(json.dumps({
             "tickets": [{"id": "T-1", "dev": "x", "status": "doing", "paused_at": "today"}]}))
     args = ["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path), "--timeout", "1"]
     if keep:
@@ -1970,7 +1977,7 @@ def test_run_moves_only_matching_doing_tickets_to_review(fake, settings, tmp_pat
               (name, "review"), (name, "done"), (name, "doing")]
     tickets = [{"id": f"T-{i}", "dev": dev, "assignee": "dev", "status": status, "history": []}
                for i, (dev, status) in enumerate(fields, 1)]
-    store = repo / ".claudex/tickets.json"
+    store = repo / ".director/tickets.json"
     store.parent.mkdir()
     store.write_text(json.dumps({"version": 1, "next": 7, "tickets": tickets}))
     report = tmp_path / "report.json"
@@ -1999,7 +2006,7 @@ def test_run_moves_only_matching_doing_tickets_to_review(fake, settings, tmp_pat
 
 
 def bound_tickets(root, *overrides):
-    store = root / ".claudex/tickets.json"
+    store = root / ".director/tickets.json"
     store.parent.mkdir(exist_ok=True)
     rows = [dict({"id": f"T-{i}", "title": "Job", "assignee": "dev", "dev": "x",
                   "status": "doing", "history": []}, **fields)
@@ -2043,14 +2050,24 @@ def test_dispatch_rechecks_owner_after_startup(fake, settings, tmp_path, monkeyp
     assert item["assignee"] == "lead" and "dev_number" not in item
 
 
+def test_changed_terminal_during_inventory_fails_closed(monkeypatch, tmp_path):
+    monkeypatch.setattr(cd, "hc", lambda *args: {"terminals": [{"name": "dr-x", "address": "t1"}]})
+    replacement = dict(peer(tmp_path, 2), name="dr-x")
+    replacement["labels"]["director.slug"] = "x"
+    monkeypatch.setattr(cd, "get", lambda *args, **kwargs: replacement)
+    with pytest.raises(RuntimeError, match="terminal changed"):
+        cd.list_devs(str(tmp_path))
+
+
 def test_list_devs_requires_exact_slug_and_project(fake, tmp_path):
     hc = fake([])
-    hc.peers = {"cx-valid": peer(tmp_path, 1), "cx-alias": peer(tmp_path, 2),
-                "cx-unknown": peer(tmp_path, 3), "cx-foreign": peer("/other", 4)}
-    hc.peers["cx-alias"]["labels"]["claudex.slug"] = "cx-alias"
-    del hc.peers["cx-unknown"]["labels"]["claudex.project"]
-    assert [t["name"] for t in cd.list_devs(str(tmp_path))] == ["cx-valid"]
-    assert [t["name"] for t in cd.list_devs()] == ["cx-valid", "cx-foreign"]
+    hc.peers = {"dr-valid": peer(tmp_path, 1), "dr-alias": peer(tmp_path, 2),
+                "dr-unknown": peer(tmp_path, 3), "dr-foreign": peer("/other", 4),
+                "dr-dr-alias": peer(tmp_path, 5)}
+    hc.peers["dr-alias"]["labels"]["director.slug"] = "dr-alias"
+    del hc.peers["dr-unknown"]["labels"]["director.project"]
+    assert [t["name"] for t in cd.list_devs(str(tmp_path))] == ["dr-valid", "dr-dr-alias"]
+    assert [t["name"] for t in cd.list_devs()] == ["dr-valid", "dr-foreign", "dr-dr-alias"]
 
 
 @pytest.mark.parametrize("cmd", ["ask", "reply", "wait"])
@@ -2197,8 +2214,8 @@ def test_run_loses_dev_at_startup(fake, settings, tmp_path):
 
 
 def test_run_succeeds_even_if_ticket_list_fails(fake, settings, tmp_path):
-    (tmp_path / ".claudex").mkdir()
-    store = tmp_path / ".claudex/tickets.json"
+    (tmp_path / ".director").mkdir()
+    store = tmp_path / ".director/tickets.json"
     store.write_text("invalid")
     hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
     assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 0
@@ -2210,7 +2227,7 @@ def test_run_first_heading(fake, settings, tmp_path, task, title):
     hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
     (tmp_path / "brief").write_text("<!-- note -->\n\n## Fix CLI ##\n# Later")
     assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", "brief", *task]) == 0
-    assert hc.labels["claudex.task"] == title
+    assert hc.labels["director.task"] == title
 
 
 @pytest.mark.parametrize("cmd", ["ask", "reply"])
@@ -2241,7 +2258,7 @@ def test_protect_report_and_input(fake, tmp_path, cmd, kind):
     assert cd.main(args) == 1
     assert bool(hc.sent("send")) == (kind == "send")
     assert Path(brief).read_text() == "# Task\ndo it\n" and victim.read_text() == "previous"
-    assert not list(victim.parent.glob(".claudex-previous-*"))
+    assert not list(victim.parent.glob(".director-previous-*"))
 
 
 @pytest.mark.parametrize("kind", ["parent", "link", "read", "empty", "write", "input", "ok"])
@@ -2268,7 +2285,7 @@ def test_private_atomic_log(fake, tmp_path, kind, monkeypatch):
     if kind == "write":
         monkeypatch.setattr(cd.os, "replace", lambda *a, **k: (_ for _ in ()).throw(OSError()))
     assert cd.main(["ask", "x", "--file", brief, "--log", str(path)]) == (0 if kind == "ok" else 1)
-    assert not list(folder.glob(".claudex-log-*"))
+    assert not list(folder.glob(".director-log-*"))
     assert Path(brief).read_text() == "# Task\ndo it\n"
     if kind == "ok":
         assert target.read_text() == hc.screen and target.stat().st_mode & 0o777 == 0o600
@@ -2282,7 +2299,7 @@ def test_concurrent_creator_cannot_take_launch(fake, settings, tmp_path, monkeyp
 
     def other_launch(argv):
         launched(argv)
-        hc.labels["claudex.instance"] = "different-invocation"
+        hc.labels["director.instance"] = "different-invocation"
 
     monkeypatch.setattr(hc, "launched", other_launch)
     assert cd.main(["run", "x", "--cwd", str(tmp_path), "--file", _brief(tmp_path)]) == 1
@@ -2304,7 +2321,7 @@ def test_failed_send_preserves_concurrent_report(fake, tmp_path, monkeypatch):
     monkeypatch.setattr(cd.subprocess, "run", concurrent_write)
     assert cd.main(["ask", "x", "--file", _brief(tmp_path), "--expect", str(report)]) == 1
     assert report.read_text() == "concurrent"
-    assert [p.read_text() for p in tmp_path.glob(".claudex-previous-*")] == ["before"]
+    assert [p.read_text() for p in tmp_path.glob(".director-previous-*")] == ["before"]
 
 
 # ---------------------------------------------------------------- Antigravity (agy)
@@ -2320,7 +2337,7 @@ def _agy_trust(cwd):
 
 
 def test_agy_catalog_alias_is_one_full_engine(settings):
-    """Herdr's `antigravity` key and Claudex's `agy` are one full engine, in the catalog and in saved settings."""
+    """Herdr's `antigravity` key and Director's `agy` are one full engine, in the catalog and in saved settings."""
     root = settings.root
     dev = {"engine": "codex", "engines": ["antigravity"],
            "agents": {"antigravity": {"model": "gemini-a", "effort": "low", "mode": "safe"}}}
@@ -2357,7 +2374,7 @@ def test_agy_env_override_and_config(settings, monkeypatch):
     assert cd.base_command("agy", root) == ["agy"]
     settings.write(config={"agy": "mise x -- agy"})
     assert cd.base_command("agy", root) == ["mise", "x", "--", "agy"]
-    monkeypatch.setenv("CLAUDEX_AGY", "/opt/agy/bin/agy --sandbox")
+    monkeypatch.setenv("DIRECTOR_AGY", "/opt/agy/bin/agy --sandbox")
     assert cd.base_command("agy", root) == ["/opt/agy/bin/agy", "--sandbox"]
     assert cd.base_command("codex", root) == ["codex"]
 
@@ -2390,7 +2407,7 @@ def test_agy_known_launchers_count_as_agy(settings):
 
 
 def test_agy_opaque_wrapper_owns_mode(settings, caplog):
-    """A script Claudex cannot see into keeps its own permissions; model and effort still apply."""
+    """A script Director cannot see into keeps its own permissions; model and effort still apply."""
     wrapper = ["/usr/local/bin/my-agy", "--fast"]
     assert cd.build_argv(_spec("agy", wrapper, model="m")) == [*wrapper, "--model", "m"]
     assert cd.build_argv(_spec("agy", wrapper, mode="safe")) == wrapper
@@ -2418,11 +2435,11 @@ def test_agy_dry_run_trusts_only_the_dev_folder(settings, monkeypatch, capsys):
     cwd.mkdir()
     assert cd.main(["start", "fix", "--cwd", str(cwd), "--engine", "agy", "--effort", "high", "--dry-run"]) == 0
     out = shlex.split(capsys.readouterr().out)
-    assert "claudex.engine=agy" in out
+    assert "director.engine=agy" in out
     argv = _dev_argv(out, "agy")
     assert argv[:-2] == ["agy", cd.AGY_YOLO, "--effort", "high"]
     assert argv[-2] == "--settings" and json.loads(argv[-1]) == {"trustedWorkspaces": [str(cwd.resolve())]}
-    monkeypatch.setenv("CLAUDEX_AGY", "agy --settings=/tmp/mine.json")
+    monkeypatch.setenv("DIRECTOR_AGY", "agy --settings=/tmp/mine.json")
     assert cd.main(["start", "fix", "--cwd", str(cwd), "--engine", "agy", "--dry-run"]) == 0
     argv = _dev_argv(shlex.split(capsys.readouterr().out), "agy")
     assert argv == ["agy", "--settings=/tmp/mine.json", cd.AGY_YOLO]
@@ -2430,7 +2447,7 @@ def test_agy_dry_run_trusts_only_the_dev_folder(settings, monkeypatch, capsys):
 
 def test_start_agy_answers_its_trust_dialog_once(started, settings, monkeypatch):
     """With its own --settings, the base still shows Antigravity's folder prompt: enter, once, then idle."""
-    monkeypatch.setenv("CLAUDEX_AGY", "agy --settings={}")
+    monkeypatch.setenv("DIRECTOR_AGY", "agy --settings={}")
     settings.write(state={"projects": {settings.root: {"dev": {"engines": ["agy"]}}}})
     cwd = settings.root
     hc = started([None, ("blocked", 0), ("blocked", 0), ("idle", 0)], screen=_agy_trust(cwd))
@@ -2452,9 +2469,9 @@ def test_agy_trust_requires_matching_terminal_and_screen(settings):
 
 @pytest.mark.parametrize("deliverable,code", [("report", 0), ("missing", 1), ("bad_json", 1)])
 def test_investigation_run_expects_markdown_and_keeps_dev(fake, settings, tmp_path, monkeypatch, deliverable, code):
-    run = tmp_path / ".claudex/runs/x"
+    run = tmp_path / ".director/runs/x"
     run.mkdir(parents=True)
-    store = tmp_path / ".claudex/tickets.json"
+    store = tmp_path / ".director/tickets.json"
     store.write_text(json.dumps({"version": 1, "next": 2, "tickets": [
         {"id": "T-1", "dev": "x", "assignee": "dev", "kind": "investigation", "status": "doing", "history": []}]}))
     hc = fake([None, ("idle", 0), ("idle", 0), ("done", 1)])
@@ -2476,11 +2493,11 @@ def test_investigation_run_expects_markdown_and_keeps_dev(fake, settings, tmp_pa
 
 @pytest.mark.parametrize("case", ["clean", "moved", "untracked", "staged", "committed", "wrong_cwd", "gone"])
 def test_implementation_ask_reuses_only_clean_original_base(fake, tmp_path, case):
-    work = tmp_path / ".claudex/worktrees/x"
+    work = tmp_path / ".director/worktrees/x"
     _git("init", "-q", "-b", "main", cwd=tmp_path)
     commit = ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base", "--allow-empty"]
     _git(*commit, cwd=tmp_path)
-    _git("worktree", "add", "-q", "-b", "claudex/x", str(work), cwd=tmp_path)
+    _git("worktree", "add", "-q", "-b", "director/x", str(work), cwd=tmp_path)
     oid = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
     if case in ("moved", "committed"):
         _git(*commit, cwd=tmp_path if case == "moved" else work)
@@ -2500,7 +2517,7 @@ def test_implementation_ask_reuses_only_clean_original_base(fake, tmp_path, case
 
 def test_short_dev_turn_is_recorded_before_cleanup(fake, tmp_path, monkeypatch):
     hc = fake([("idle", 0), ("working", 0), ("done", 1)])
-    hc.labels["claudex.instance"] = "new-launch"
+    hc.labels["director.instance"] = "new-launch"
     monkeypatch.setenv("HC_TERMINAL_ID", "fake-lead")
     assert cd.ask("x", _brief(tmp_path)) == 0
     queue = next((tmp_path / "private/events").glob("*.json"))
@@ -2511,11 +2528,12 @@ def test_short_dev_turn_is_recorded_before_cleanup(fake, tmp_path, monkeypatch):
 # ---------------------------------------------------------------- private dev inbox
 
 
-def test_inbox_worktree_lifecycle(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("slug", ["one", "dr-one"])
+def test_inbox_worktree_lifecycle(tmp_path, monkeypatch, capsys, slug):
     root, work = tmp_path / "main", tmp_path / "work"
     _git("init", "-q", "-b", "main", str(root), cwd=tmp_path)
     _git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x", cwd=root)
-    _git("worktree", "add", "-q", str(work), "-b", "claudex/one", cwd=root)
+    _git("worktree", "add", "-q", str(work), "-b", f"director/{slug}", cwd=root)
     monkeypatch.setattr(cd, "SETTINGS_DIR", tmp_path / "data")
     monkeypatch.chdir(root)
 
@@ -2525,30 +2543,30 @@ def test_inbox_worktree_lifecycle(tmp_path, monkeypatch, capsys):
 
     message = tmp_path / "file"
     message.write_text("  first line\nmore!\n")
-    assert cli("note", "one", "--file", str(message))["text"] == "first line\nmore!"
-    assert cli("note", "one", "second")["id"] == 2
-    assert cli("note", "one", "--cancel", "2")["state"] == "cancelled"
+    assert cli("note", slug, "--file", str(message))["text"] == "first line\nmore!"
+    assert cli("note", slug, "second")["id"] == 2
+    assert cli("note", slug, "--cancel", "2")["state"] == "cancelled"
     assert cd.main(["inbox", "--mine"]) == 1
     assert cd.main(["note", "../one", "wrong"]) == 1
-    assert cd.main(["note", "one", " "]) == 1
-    assert cd.main(["note", "one", "x" * 4001]) == 1
-    assert cd.main(["inbox", "one", "--done", "1"]) == 1
+    assert cd.main(["note", slug, " "]) == 1
+    assert cd.main(["note", slug, "x" * 4001]) == 1
+    assert cd.main(["inbox", slug, "--done", "1"]) == 1
     assert cli("inbox", "two") == []
-    assert cli("inbox", "one")[0]["state"] == "pending"
+    assert cli("inbox", slug)[0]["state"] == "pending"
     (work / "src").mkdir()
     monkeypatch.chdir(work / "src")
     assert [n["state"] for n in cli("inbox", "--mine")] == ["read", "cancelled"]
-    assert cli("note", "one", "third")["id"] == 3
+    assert cli("note", slug, "third")["id"] == 3
     assert cli("inbox", "--mine", "--done", "1")["state"] == "done"
     assert cd.main(["inbox", "--mine", "--done", "2"]) == 1
-    assert cd.main(["note", "one", "--cancel", "1"]) == 1
-    assert [n["state"] for n in cli("inbox", "one")] == ["done", "cancelled", "pending"]
+    assert cd.main(["note", slug, "--cancel", "1"]) == 1
+    assert [n["state"] for n in cli("inbox", slug)] == ["done", "cancelled", "pending"]
     assert cd.main(["inbox", "--mine"]) == 0
     assert capsys.readouterr().out == "#3 [read] third\n"
-    assert cli("note", "one", "--cancel", "3")["state"] == "cancelled"
+    assert cli("note", slug, "--cancel", "3")["state"] == "cancelled"
     assert cd.main(["inbox", "--mine", "--done", "3"]) == 1
     monkeypatch.chdir(tmp_path)
-    assert cli("inbox", "one") == []
+    assert cli("inbox", slug) == []
 
 
 def test_inbox_concurrent_writers_and_corruption(tmp_path):
@@ -2582,7 +2600,7 @@ def test_inbox_concurrent_writers_and_corruption(tmp_path):
 @pytest.fixture
 def inbox_dev(fake, tmp_path, monkeypatch):
     hc = fake([("idle", 3)])
-    hc.labels["claudex.instance"] = "launch"
+    hc.labels["director.instance"] = "launch"
     info = hc.info
     monkeypatch.setattr(hc, "info", lambda: dict(info(), created_ms=100, foreground={"pid": 42}))
     box = cd.Inbox(cd.SETTINGS_DIR, str(tmp_path), "x")
@@ -2602,7 +2620,7 @@ def test_inbox_reminder_once_without_ack_or_pasting(inbox_dev):
     send, = hc.sent("send")
     assert send[:4] == ["hc", "send", "--json", "t9"]
     assert send[4:6] == ["--if", "idle"]
-    assert len(send) == 7 and "inbox --mine" in send[6]
+    assert len(send) == 7 and send[6].startswith("Director: run director-dev inbox --mine")
     assert not any(word in send[6] for word in ("sensitive", "another", "withdrawn", "\n"))
     with box.edit() as data:
         assert [n["state"] for n in data["notes"]] == ["pending", "pending", "cancelled"]
@@ -2625,7 +2643,7 @@ def test_inbox_rechecks_identity_and_state(inbox_dev, change, monkeypatch):
     elif change in ("instance", "address"):
         target[change] = "other"
     elif change == "project":
-        hc.labels["claudex.project"] = "/foreign"
+        hc.labels["director.project"] = "/foreign"
     elif change in ("remote", "shell"):
         info = hc.info
         extra = {"machine": "remote"} if change == "remote" else {"program": {"shell": True}}
@@ -2648,7 +2666,7 @@ def test_inbox_rechecks_identity_and_state(inbox_dev, change, monkeypatch):
 
 def test_inbox_paused_waiting_or_older_launch(inbox_dev, tmp_path):
     box, target, hc = inbox_dev
-    folder = tmp_path / ".claudex"
+    folder = tmp_path / ".director"
     folder.mkdir()
     item = dict(id="T-1", dev="x", assignee="dev", status="doing")
     for patch in (dict(paused_at="today"), dict(depends_on=["T-2"]), dict(status="blocked"),
@@ -2729,7 +2747,7 @@ def test_away_admission_requires_current_selected_dev_and_both_limits(started, s
     assert cd.main([*args, "--mandate", "M-2"]) == 1
     assert cd.main(["start", "other", "--cwd", root, "--mandate", "M-1"]) == 1
     args += ["--mandate", "M-1"]
-    hc.peers = {"cx-busy": peer(root, 1)}
+    hc.peers = {"dr-busy": peer(root, 1)}
     assert cd.main(args) == 75
     hc.peers = {}
     cd.ticket(root, "set", "T-1", "--paused", "yes")

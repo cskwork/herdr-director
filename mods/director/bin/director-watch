@@ -174,7 +174,7 @@ def scan(data, now, snapshot, full):
     root = Path(data["root"])
     meta = ticket.Folder.metadata(root, create=False)
     try:
-        path = str(root / ".claudex/tickets.json")
+        path = str(root / ".director/tickets.json")
         store = ticket.parse_tickets(meta.read("tickets.json") if meta else None, path)
         ticket.check_ids(store, path)
         observe_devs(data, now, meta, store["tickets"], devs, full)
@@ -339,7 +339,7 @@ def poll_ci(args, root):
         if not meta:
             return {}
         try:
-            path = str(Path(root) / ".claudex/tickets.json")
+            path = str(Path(root) / ".director/tickets.json")
             store = ticket.parse_tickets(meta.read("tickets.json"), path)
             ticket.check_ids(store, path)
         finally:
@@ -411,7 +411,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cmd", choices=("scan", "observe", "ack", "release", "ci"))
     parser.add_argument("--root", required=True, type=Path, help="main checkout")
-    parser.add_argument("--data", required=True, type=Path, help="private Claudex data directory")
+    parser.add_argument("--data", required=True, type=Path, help="private Director data directory")
     parser.add_argument("--devs", help="JSON snapshot of devs")
     parser.add_argument("--claim", action="store_true")
     parser.add_argument("--token")

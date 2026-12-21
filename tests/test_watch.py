@@ -22,11 +22,11 @@ def item(n=1, **fields):
 @pytest.fixture
 def project(tmp_path):
     root, data = tmp_path / "checkout", tmp_path / "private"
-    (root / ".claudex").mkdir(parents=True)
+    (root / ".director").mkdir(parents=True)
     data.mkdir()
 
     def save(*items):
-        (root / ".claudex/tickets.json").write_text(json.dumps(dict(version=1, next=100, tickets=items)))
+        (root / ".director/tickets.json").write_text(json.dumps(dict(version=1, next=100, tickets=items)))
 
     def run(*devs, cmd="scan", claim=False, token=None):
         args = [BIN / "director-watch", cmd, "--root", root, "--data", data]
@@ -63,7 +63,7 @@ def test_private_batch_concurrent_claim_crash_replay_and_exact_ack(project):
     assert board() == dict(enabled=True, pending=2, last_woken=None)
     assert path().stat().st_mode & 0o777 == 0o600
     assert "untrusted" not in path().read_text()
-    assert not list((root / ".claudex").glob("*event*"))
+    assert not list((root / ".director").glob("*event*"))
     queue = json.loads(path().read_text())
     queue["claim"]["until"] = 0
     path().write_text(json.dumps(queue))
@@ -97,7 +97,7 @@ def test_questions_gone_reuse_and_reports(project):
     assert run()["pending"] == 0
     second = dev(instance="new")
     run(second)
-    report = root / ".claudex/runs/one/report.json"
+    report = root / ".director/runs/one/report.json"
     report.parent.mkdir(parents=True)
     report.write_text("never send this")
     batch = run(second, claim=True)
@@ -177,9 +177,9 @@ def test_observed_dev_exit_does_not_duplicate_a_missing_ticket(project):
 def test_report_and_queue_symlinks_are_never_followed(project):
     root, data, save, run, board, path = project
     run(dev())
-    report = root / ".claudex/runs/one/report.json"
+    report = root / ".director/runs/one/report.json"
     report.parent.mkdir(parents=True)
-    report.symlink_to(root / ".claudex/tickets.json")
+    report.symlink_to(root / ".director/tickets.json")
     assert run(dev())["pending"] == 0
     external = root / "forged"
     queue = path()
