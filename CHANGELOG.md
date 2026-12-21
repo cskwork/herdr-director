@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.31] - 2026-12-21
+
+- Scope ticket progress to each handoff, exclude pauses and retain investigation reports (f712761)
+
 ## [0.1.30] - 2026-12-21
 
 - Files: create and open a new file in the selected worktree (ef91d82)
