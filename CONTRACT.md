@@ -93,7 +93,8 @@ fields into the current project and reports conflicting edits. A final expected-
 {
   "projects": {
     "/abs/root": {
-      "lead": { "engine": "claude", "model": "", "effort": "", "mode": "yolo", "account": "", "integration": "ask" },
+      "lead": { "engine": "claude", "model": "", "effort": "", "mode": "yolo", "account": "",
+                "integration": "ask", "decisions": { "product": true, "conflicts": false } },
       "dev":  { "engine": "codex",
                 "engines": ["codex", "opencode"],
                 "agents": {
@@ -113,11 +114,8 @@ fields into the current project and reports conflicting edits. A final expected-
   effort and mode even when the engines match. Dev permissions stay with the dev role.
 - `lead.integration` controls how the lead integrates reviewed work. `ask` waits for the user's go,
   `merge` permits a guarded merge into the task's base branch without pushing, and `push` also permits
-  pushing that branch after checks pass. `auto` (**Full auto**) adds recorded lead recommendations
-  for product choices to `push`. The playbook still requires a waiting decision for credentials,
-  money, data outside the repo, rewriting pushed history or deleting remote branches, and
-  outward/public actions. Repo file deletions, CI workflows, dependency manifests and lockfiles,
-  and new dependencies proceed with a flag. Review, conflict and combined test guards still apply.
+  pushing that branch after checks pass. `auto` (**Full auto**) follows `push` and defaults
+  `product` to true. Decisions below govern individual choices at every level.
   Integration is per project only (no `config.json` default). The bar's **Integration** menu saves
   this field immediately through the same guarded write as **Settings → Lead → Integration**.
   The lead reads it with `claudex-dev integration` before each integration without restarting.
@@ -160,6 +158,41 @@ fields into the current project and reports conflicting edits. A final expected-
   agent object disables legacy fallback for these three fields. Missing values use engine defaults.
   Without an agent object, use matching legacy dev settings on the default engine. Only without
   `dev.engines` can a distinct lead engine inherit the lead account through `lead_as_dev`.
+
+### Lead decisions per project
+
+`state.json` → `projects[<root>].lead.decisions` is an optional object of booleans. Like
+`integration`, it stays with the project through Swap and has no `config.json` default.
+Treat a missing or invalid object as empty. Missing keys default to false except `product`
+at `integration: "auto"`, which defaults to true. Explicit false and non-booleans always
+mean off. Ignore unknown keys. **Everything — 100% autonomous** sets every key to true.
+**None** sets every key to false, including `product`.
+
+| The lead decides alone | When on |
+|---|---|
+| `product` | Choose visible behaviour and trade-offs within the request. |
+| `conflicts` | Send a rebase round to the dev or rebase unpublished dev commits locally. |
+| `missing_checks` | Record unavailable local checks and integrate only if every runnable suite passes. |
+| `investigations` | Implement the lead's verified recommendation as a separate change. |
+| `closures` | On cancellation or closure before merge, stop the dev and keep the worktree and branch unmerged. Never discard work. |
+| `dependencies` | Remove a canceled dependency or adapt the waiting ticket within scope. |
+| `scope` | Choose the narrowest interpretation that satisfies the request. |
+| `followups` | Put the lead's own follow-ups in `todo` and dispatch when ready. Leave the user's backlog alone. |
+
+| Sensitive | When on |
+|---|---|
+| `secrets` | Create, change or use credentials, tokens, keys or accounts. |
+| `money` | Spend on paid APIs, cloud services or unusually long runs. |
+| `external_data` | Change or delete data outside the repo, including shared database migrations. |
+| `git_history` | Force push, rebase pushed commits or delete remote branches. |
+| `public` | Publish, deploy to production, post or open issues or PRs on other repositories. |
+
+The lead checks every applicable key before deciding. For enabled choices it records its
+recommendation with `--decided-by-lead`. For actions it adds a `Flagged:` ticket comment.
+Repo file deletions, CI workflows, dependency manifests, lockfiles and new dependencies
+keep their flags. Never include secret values. For disabled categories use a waiting Board
+decision and continue unrelated work. These settings never extend the request, change
+integration permissions or override explicit user actions, assignments, waits or away mandates.
 
 ### Concurrent devs per project
 
@@ -401,6 +434,12 @@ the data directory and replace the file atomically with mode 0600. A typical ent
 a linked worktree. It prints `ask`, `merge`, `push` or `auto` and exits 0. With `--json` it prints
 `{"integration": "merge", "source": "project"}`. Source is `project` when the project sets the key (even
 to an invalid value), otherwise `default`.
+
+`claudex-dev decisions [--json]` reads the same project's current settings without writing.
+Text prints the two group headings above and one line per key in order, e.g. `product  on`
+or `money  off`. JSON returns `{"decisions": {…}, "all": false, "source": "project"}` with
+every known key resolved to a boolean. `all` is true only when every key is on. Source is
+`project` when `lead.decisions` is present, otherwise `default`, even for the `auto` fallback.
 
 `claudex-accounts`, `claudex-status`, `claudex-statusline`, `claudex-open` and `claudex-restart-lead`
 accept `-h` and `--help` before reading settings, accounts or stdin or contacting Herdr.
@@ -795,7 +834,10 @@ a decision. Its revision starts at 1 and increases on every change.
   This command acts as the user and queues `implement` (before `comment`) through the private
   notification protocol below. Leave the
   ticket in review if the private queue cannot be written.
-  Only the delivered user action authorizes implementation. Neither the file nor the recommendation does.
+  Only the delivered user action conveys approval from this flow. Separately, an explicit
+  instruction or enabled `investigations` allows the lead to convert a ready review with
+  `set --kind change --status todo` as lead and preserve the report path in a comment.
+  A file or recommendation alone never grants approval. Away investigations remain report-only.
 - For the new brief, `claudex-dev ask <slug> --if-clean <original-base-oid> ...` requires the idle
   dev in the original worktree, on its own branch, with a clean index and working tree, and both
   HEADs (worktree and main checkout) still at the original base. Otherwise send nothing and restart

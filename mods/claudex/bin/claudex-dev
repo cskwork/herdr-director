@@ -19,6 +19,7 @@ is the source of truth for settings, commands and labels.
     claudex-dev engines [--json]            (known dev engines and project permissions)
     claudex-dev lead-sync [--ack] [--json] (check or acknowledge the installed lead playbook)
     claudex-dev integration [--json]        (lead integration level: ask, merge, push or auto)
+    claudex-dev decisions [--json]          (what the lead decides alone in this project)
     claudex-dev ls    [--all]               (devs of the current repository; --all: every project)
     claudex-dev name  <name>                (prints the terminal name: cx-..., <= 32 chars)
 
@@ -46,6 +47,7 @@ start --dry-run defaults to the current directory when --cwd is omitted. It prev
 Settings (precedence: permitted flags > state.json projects[<root>] > config.json > defaults), in
 $HERDR_APP_HOME/data/claudex/ (default ~/.config/herdr-app/data/claudex/):
     integration  state lead.integration (per project only), else ask. Invalid values mean ask.
+    decisions    state lead.decisions (per project only). Off by default except product at auto.
     max_concurrent  state dev.max_concurrent (per project only), empty = unlimited.
     engine  state dev.engine > config roles.dev > codex. The default is always allowed. dev.engines lists
             other permitted keys. Without it, "Lead can also be dev" (dev.lead_as_dev,
@@ -222,16 +224,39 @@ def _for_root(table: object, root: str) -> dict:
     return entry if isinstance(entry, dict) else {}
 
 
+def _project_lead(root: str) -> dict:
+    lead = _for_root(_read_json(STATE).get("projects"), root).get("lead")
+    return lead if isinstance(lead, dict) else {}
+
+
 def integration(root: str) -> tuple[str, str]:
     """Resolve the lead's current permission: per project only, as Settings shows it. Anything else means ask."""
-    state = _load_json(STATE)
-    projects = state.get("projects", {}) if state is not None else None
-    project = _root_entry(projects, root) if isinstance(projects, dict) else None
-    lead = project.get("lead", {}) if isinstance(project, dict) else None
-    if not isinstance(lead, dict) or "integration" not in lead:
+    lead = _project_lead(root)
+    if "integration" not in lead:
         return "ask", "default"
     level = lead["integration"]
     return (level if level in ("merge", "push", "auto") else "ask"), "project"
+
+
+DECISION_GROUPS = {
+    "The lead decides alone": ("product", "conflicts", "missing_checks", "investigations",
+                               "closures", "dependencies", "scope", "followups"),
+    "Sensitive": ("secrets", "money", "external_data", "git_history", "public"),
+}
+
+
+def decisions(root: str) -> tuple[dict[str, bool], str]:
+    """Resolve all known keys and the legacy product default from one snapshot."""
+    lead = _project_lead(root)
+    saved = lead.get("decisions")
+    if not isinstance(saved, dict):
+        saved = {}
+    effective = {}
+    for keys in DECISION_GROUPS.values():
+        for key in keys:
+            default = key == "product" and lead.get("integration") == "auto"
+            effective[key] = saved.get(key, default) is True
+    return effective, "project" if "decisions" in lead else "default"
 
 
 def project_root(cwd: str) -> str:
@@ -2297,7 +2322,9 @@ def parser() -> argparse.ArgumentParser:
     sync.add_argument("--ack", action="store_true", help="acknowledge it after reading in full")
     sync.add_argument("--json", action="store_true")
     sub.add_parser("integration", description="Print the lead's integration level (ask, merge, push or auto).").add_argument(
-        "--json", action="store_true", help="include the source (project, config or default) as JSON")
+        "--json", action="store_true", help="include the source (project or default) as JSON")
+    sub.add_parser("decisions", description="Print what the lead decides alone in this project.").add_argument(
+        "--json", action="store_true", help="print effective decisions, all and source as JSON")
     sub.add_parser("ls").add_argument("--all", action="store_true", help="devs of every project")
     sub.add_parser("name").add_argument("name")
     return ap
@@ -2365,6 +2392,16 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
         if a.cmd == "integration":
             level, source = integration(project_root(os.getcwd()))
             print(json.dumps({"integration": level, "source": source}) if a.json else level)
+            return 0
+        if a.cmd == "decisions":
+            effective, source = decisions(project_root(os.getcwd()))
+            if a.json:
+                print(json.dumps({"decisions": effective, "all": all(effective.values()), "source": source}))
+            else:
+                for title, keys in DECISION_GROUPS.items():
+                    print(title)
+                    for key in keys:
+                        print(f"{key}  {'on' if effective[key] else 'off'}")
             return 0
         if a.cmd == "engines":
             cwd = os.getcwd()

@@ -166,8 +166,9 @@ def test_integration(settings, monkeypatch, capsys, lead, roles, level, source):
     assert json.loads(capsys.readouterr().out) == {"integration": level, "source": source}
 
 
-def test_integration_from_dev_worktree(settings, monkeypatch, capsys):
-    """Read the main checkout's latest setting, even under a linked dev worktree."""
+@pytest.fixture
+def main_checkout(settings, monkeypatch):
+    """Run from a subdirectory of a linked dev worktree."""
     repo = settings.tmp / "repo"
     work = repo / ".claudex" / "worktrees" / "one"
     _git("init", "-q", "-b", "main", str(repo), cwd=settings.tmp)
@@ -175,17 +176,76 @@ def test_integration_from_dev_worktree(settings, monkeypatch, capsys):
     _git("worktree", "add", "-q", str(work), "-b", "claudex/one", cwd=repo)
     (work / "src").mkdir()
     monkeypatch.chdir(work / "src")
+    return str(repo.resolve())
+
+
+def test_integration_from_dev_worktree(settings, main_checkout, capsys):
+    """Read the main checkout's latest setting, even under a linked dev worktree."""
     assert cd.main(["integration", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"integration": "ask", "source": "default"}
     settings.write(config={"roles": {"integration": "push"}})
     assert cd.main(["integration"]) == 0
     assert capsys.readouterr().out == "ask\n"
-    settings.write(state={"projects": {str(repo.resolve()): {"lead": {"integration": "merge"}}}})
+    settings.write(state={"projects": {main_checkout: {"lead": {"integration": "merge"}}}})
     assert cd.main(["integration"]) == 0
     assert capsys.readouterr().out == "merge\n"
     cd.STATE.write_text("{bad")
     assert cd.main(["integration"]) == 0
     assert capsys.readouterr().out == "ask\n"
+
+
+ORDINARY = ("product", "conflicts", "missing_checks", "investigations", "closures", "dependencies", "scope", "followups")
+SENSITIVE = ("secrets", "money", "external_data", "git_history", "public")
+DECISIONS = ORDINARY + SENSITIVE
+
+
+@pytest.mark.parametrize("lead, enabled, source", [
+    ({}, (), "default"),
+    (None, (), "default"),
+    ({"integration": "push"}, (), "default"),
+    ({"integration": "auto"}, ("product",), "default"),
+    ({"integration": "auto", "decisions": {}}, ("product",), "project"),
+    ({"integration": "auto", "decisions": {"scope": True}}, ("product", "scope"), "project"),
+    ({"integration": "auto", "decisions": {"product": False}}, (), "project"),
+    ({"integration": "auto", "decisions": {"product": 1, "money": "true", "public": [True],
+                                           "secrets": {"on": True}, "external_data": None}}, (), "project"),
+    ({"decisions": ["public"]}, (), "project"),
+    ({"decisions": {"product": True, "unknown": True, "git_history": True}}, ("product", "git_history"), "project"),
+    ({"integration": "auto", "decisions": dict.fromkeys(DECISIONS, False)}, (), "project"),
+    ({"decisions": {**dict.fromkeys(DECISIONS, True), "unknown": False}}, DECISIONS, "project"),
+])
+def test_decisions(settings, monkeypatch, capsys, lead, enabled, source):
+    monkeypatch.chdir(settings.tmp)
+    root = str(settings.tmp.resolve())
+    other = {"lead": {"integration": "auto", "decisions": dict.fromkeys(DECISIONS, True)}}
+    settings.write(config={"projects": {root: other}, "roles": other},
+                   state={"projects": {root: {"lead": lead}, "/other": other}})
+    before = cd.STATE.read_bytes()
+    assert cd.main(["decisions", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == {"decisions": {key: key in enabled for key in DECISIONS},
+                      "all": enabled == DECISIONS, "source": source}
+    assert all(isinstance(value, bool) for value in result["decisions"].values())
+    assert cd.STATE.read_bytes() == before
+
+
+def test_decisions_from_dev_worktree(settings, main_checkout, capsys):
+    """Both formats read current project settings, including after a broken write."""
+    off = {"decisions": dict.fromkeys(DECISIONS, False), "all": False, "source": "default"}
+    assert cd.main(["decisions", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == off
+    assert not cd.STATE.exists()
+    lead = {"integration": "auto", "decisions": {"money": True}}
+    settings.write(state={"projects": {main_checkout: {"lead": lead}}})
+    assert cd.main(["decisions"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "The lead decides alone", "product  on", "conflicts  off", "missing_checks  off",
+        "investigations  off", "closures  off", "dependencies  off", "scope  off", "followups  off",
+        "Sensitive", "secrets  off", "money  on", "external_data  off", "git_history  off", "public  off",
+    ]
+    cd.STATE.write_text("{bad")
+    assert cd.main(["decisions", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == off
 
 
 def test_resolve_spec_precedence(settings):
