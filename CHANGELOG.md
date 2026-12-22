@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.57] - 2026-12-22
+
+- Move the upgrade guide for earlier installs to docs/UPGRADING.md (854248f)
+
 ## [0.1.56] - 2026-12-22
 
 - Customize the Director accent and label projects in Settings (7a3018a)
