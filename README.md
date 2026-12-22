@@ -7,11 +7,7 @@ Tell one lead what you want. It breaks the work into tickets, briefs dev agents 
 When a product question comes up, see the trade-offs behind each option and the lead’s recommendation.
 Make the call yourself or delegate it to the lead.
 
-[Quick start](#quick-start) · [See how decisions work](#to-decide) · [Update](#update) · [MIT license](LICENSE)
-
-[![Director: you direct, your AI team delivers. Watch the video on YouTube](assets/brand/Director-video.png)](https://youtu.be/hQsPNk3Fm7k)
-
-**[▶ Watch Director in 68 seconds](https://youtu.be/hQsPNk3Fm7k)** · [Project page](https://leok.dev/director/)
+[Quick start](#quick-start) · [See how decisions work](#to-decide) · [Update](#update) · [Watch the video](https://youtu.be/hQsPNk3Fm7k) · [MIT license](LICENSE)
 
 ![Director Overview in the acme-shop demo with a Claude Code lead, four devs and the Inspector showing changed files and plan usage](docs/screenshots/overview.png)
 
