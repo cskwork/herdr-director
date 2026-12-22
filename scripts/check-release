@@ -44,16 +44,16 @@ def main():
     # historical notes and the one migration section, never in the runtime.
     for path in index:
         require(previous not in path.lower(), f"previous mod ID in path {path}")
-    readme = Path("README.md").read_text().splitlines()
+    guide = Path("docs/UPGRADING.md").read_text().splitlines()
     heading = "### Upgrading from " + previous.title()
-    require(readme.count(heading) == 1, "expected one upgrade section")
-    first = readme.index(heading) + 1
-    end = next((i for i, line in enumerate(readme, 1) if i > first and line.startswith("#")), len(readme) + 1)
+    require(guide.count(heading) == 1, "expected one upgrade section")
+    first = guide.index(heading) + 1
+    end = next((i for i, line in enumerate(guide, 1) if i > first and line.startswith("#")), len(guide) + 1)
     hits = subprocess.check_output(["git", "grep", "-niIF", "-e", previous, "--"], text=True)
     for hit in hits.splitlines():
         path, number, _ = hit.split(":", 2)
         require(path == "CHANGELOG.md" or path.startswith(("migration/", "tests/migration/"))
-                or (path == "README.md" and first <= int(number) < end),
+                or (path == "docs/UPGRADING.md" and first <= int(number) < end),
                 f"previous mod ID in {path} line {number}")
     print("Director release tree verified.")
 
