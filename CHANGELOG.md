@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.65] - 2026-12-22
+
+- docs: shrink the README video to one line (d9f5cfb)
+
 ## [0.1.64] - 2026-12-22
 
 - Require Git 2.31 or later before installing, upgrading or migrating (7bdc1b2)
