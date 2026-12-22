@@ -149,6 +149,15 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 Director follows the project the lead works on. When the lead creates a ticket or starts a dev in another
 Git repository, the bar, devs, the side panel and Settings switch to that repository.
 
+**Sidebar activity.** The Dev team pane reports as **Director** in Herdr’s agent list. It keeps the
+space working while a project dev works, even with its terminal hidden. It also tracks work the lead
+reports in the background and commands it starts through `hc`. A detached job that the engine and
+Herdr cannot see has no activity signal. Herdr gives blocked agents and unseen completions priority
+over working agents. Each sidebar chooses how to display that status.
+
+After an upgrade, an existing Dev team pane keeps its old program. The indicator starts with the
+next new or recovered Dev team pane.
+
 ### Leave a note for a busy dev
 
 On a dev card, click **+ Note** or the note count. Type an instruction and click **Add note**.

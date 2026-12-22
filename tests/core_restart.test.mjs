@@ -180,7 +180,7 @@ test("after a reboot with empty storage the labelled login shells recover in pla
     }
     assert.equal(sends(h).length, 2);
     assert.match(sends(h).find((a) => a[1] === "t-lead")[2], /^bash -c .*source .*\/lead/);
-    assert.match(sends(h).find((a) => a[1] === "t-feed")[2], /^exec bash -c .*stty -echo .*sleep 3600/);
+    assert.match(sends(h).find((a) => a[1] === "t-feed")[2], /^exec bash -c .*stty -echo .*hc events --json .*activity\.py/);
     h.init(space);
     await h.drain();
   }

@@ -319,11 +319,20 @@ const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const ACCOUNT_ENV = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" }; // how a role's account (a config folder) is applied
 
 // The overview lives in the header. Keep the feed's own terminal blank at minimum height (exiting closes its pane).
-const IDLE = [
-  "trap : INT TERM HUP QUIT TSTP; stty -echo 2>/dev/null",
+const FEED_SETUP = "trap : INT TERM HUP QUIT TSTP; stty -echo 2>/dev/null";
+// Exact pre-monitor command for legacy pane adoption.
+const FEED_ARGV = ["bash", "-c", [FEED_SETUP,
   "printf '\\033[?25l'; while :; do sleep 3600 & wait $!; done",
-];
-const FEED_ARGV = ["bash", "-c", IDLE.join("\n")];
+].join("\n")];
+
+// Only the feed reports aggregate activity. Clear stale work if the stream fails and reconnect.
+function feedCommand(view) {
+  const helper = quote(modDir() + "/activity.py");
+  const args = quote(view.live.bar.tab) + " " + quote(view.spaceRoot || view.project || view.folder());
+  return `${FEED_SETUP}; printf '\\033[?25l'; while :; do `
+    + `hc events --json 2>/dev/null | python3 -I ${helper} ${args} 2>/dev/null; `
+    + "printf '\\033]7501;state=idle:app=director\\007'; sleep 5; done";
+}
 
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
 const tilde = (p) => (p === "~" || p?.startsWith("~/") ? `${home()}${p.slice(1)}` : p);
@@ -1924,7 +1933,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         id.recovered = current.pid;
         localStorage.setItem("director.panes", JSON.stringify(this.owned));
         // Send one line, clearing the login prompt and echoed command from inside the new Bash.
-        const idle = `printf "\\033[2J\\033[H"; ${IDLE.join("; ")}`;
+        const idle = `printf "\\033[2J\\033[H"; ${feedCommand(this)}`;
         await hcSend(id.terminal, `exec bash -c ${quote(idle)}`);
       } catch {} finally { this.recoveringFeed = false; }
     });
@@ -3213,7 +3222,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       steps.push(() => {
         const pane = anchor(), marker = `director-${slot}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         // An explicit Exit leaves the replacement shell waiting for Start lead.
-        const argv = slot === "feed" ? FEED_ARGV : this.afterExit?.folder === this.folder()
+        const argv = slot === "feed" ? ["bash", "-c", feedCommand(this)] : this.afterExit?.folder === this.folder()
           ? ["bash", "-c", 'exec "${SHELL:-bash}" -i'] : this.leadArgv();
         // bash -c takes the following argument as $0. It survives in the core's original argv.
         this.owned[slot] = { tab: me.tab, marker };

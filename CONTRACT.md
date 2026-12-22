@@ -863,6 +863,19 @@ identity checks except for the marker. If several panes match a slot, Director l
 repair and **Layout** until the ambiguity clears. A missing owned pane is rebuilt even if the user
 has opened other terminals.
 
+The Dev team pane runs `activity.py` on the local `hc events --json` stream. It replaces its in-memory
+inventory on each snapshot. Its own OSC 7501 report (`app=director`) is `working` while any of these hold.
+
+- A live local `director.role=dev` with the exact current `director.project` reports `working`.
+- The lead in the feed's tab reports `working` on its turn or a background record. The feed recognizes
+  the lead split by its Bash marker or marker label and follows its absolute project label.
+- A direct non-dev child of that lead reports `working` or runs a plain command without an agent report.
+
+Otherwise the feed reports `idle`. Stream loss clears activity before a retry. The feed writes no agent
+input, labels or turn counters. Wake-ups, restart checks and `director-dev wait` still read the individual
+terminals. Herdr computes the space status in the order blocked, done, working, idle. A completion outside
+the user's view can therefore show as done until seen.
+
 Before Start lead or restart sends the private script invocation, the pane must show a shell and
 `hc get` must confirm the same live local terminal and creation time with `status: null`. The foreground
 PID must match the terminal PID. Since a `bash -c` launcher can have that same PID, `foreground.argv`
