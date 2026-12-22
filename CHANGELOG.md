@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.55] - 2026-12-22
+
+- Refresh account model menus and effort choices from local engine catalogs (ed41505)
+- Require per-project consent for Auto issue (5a0895f)
+
 ## [0.1.54] - 2026-12-21
 
 - feat(layout): copy the active personal layout and preserve custom renderers (bbf3b9c)
