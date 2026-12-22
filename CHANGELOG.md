@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.62] - 2026-12-22
+
+- Give Tech lead, Dev team and Inspector distinct header icons (cbdfdbe)
+
 ## [0.1.61] - 2026-12-22
 
 - Keep the last dropdown option visible in short windows (91d24e6)
