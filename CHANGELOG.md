@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.56] - 2026-12-22
+
+- Customize the Director accent and label projects in Settings (7a3018a)
+- Select effort by model and combine model and effort in session headers (348d9b1)
+
 ## [0.1.55] - 2026-12-22
 
 - Refresh account model menus and effort choices from local engine catalogs (ed41505)
