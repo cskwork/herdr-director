@@ -5,22 +5,31 @@ name: Release
     branches: [main]
 
 permissions:
-  contents: write
-
-concurrency:
-  group: release
-  cancel-in-progress: false
+  contents: read
 
 jobs:
-  release:
+  tests:
     if: "${{ !startsWith(github.event.head_commit.message, 'release: v') }}"
+    uses: ./.github/workflows/tests.yml
+
+  release:
+    needs: tests
+    if: "${{ !startsWith(github.event.head_commit.message, 'release: v') }}"
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           fetch-tags: true
+
+      # scripts/release requires a local main branch at the tested commit.
+      - run: git switch -C main "$GITHUB_SHA"
 
       - name: Check Director distribution
         run: scripts/check-release

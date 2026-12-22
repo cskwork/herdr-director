@@ -1,0 +1,45 @@
+name: Tests
+
+'on':
+  workflow_call:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: "${{ !startsWith(github.event.head_commit.message, 'release: v') }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: tests-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Migration tests install earlier revisions from the local history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: '3.12'
+          enable-cache: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Configure Git for test repositories
+        run: |
+          git config --global user.name "Director Tests"
+          git config --global user.email "tests@example.org"
+
+      - name: Python tests
+        run: uv run --no-project --with pytest --with pytest-xdist python -m pytest -q -n 6 tests
+
+      - name: Node tests
+        run: node --test --test-concurrency=2 tests/*.mjs
