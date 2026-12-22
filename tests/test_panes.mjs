@@ -4260,6 +4260,8 @@ test("model dropdown keeps saved IDs, merges pins with live choices and follows 
   assert.deepEqual([0, 1, 2, 3, 4, 5].map(i => h.tips[`s-lead-model-${i}`].split(" · ")[0]),
     ["Default (Large)", "pinned", "Large", "Small", "Tiny", "retired"]);
   assert.equal(h.controls["s-lead-model-5"].aria_selected, true);
+  assert.equal(h.controls["s-lead-model-list"].h, 4 * h.controls["s-lead-model-5"].h);
+  assert.equal(h.controls["s-lead-model-5"].flex_none, true);
   assert.equal(h.controls["s-lead-model-6"], undefined);
   h.controls["s-lead-model-list"].on_key_down({ key: "up" }, h.cx);
   render();

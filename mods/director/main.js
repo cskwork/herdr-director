@@ -38,7 +38,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, modelPicker, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
-import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, effortSlider, emptyState, engineIcon, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
+import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, effortSlider, emptyState, engineIcon, hover, iconButton, initControls, menuList, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius, validDevSlug } from "./director.js";
 import { accentHex, accentHSV, accentKey, defaultAccent, parseAccent, presets } from "./accent.js";
 import { accentPicker } from "./picker.js";
@@ -4058,9 +4058,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const menu = Popover.new(id).anchor(id === "director-actions" ? "top_right" : "top_left")
       .trigger(trigger).open(open).on_open_change(setOpen);
     if (!open) return menu;
-    const panel = v_flex().w(208).gap(4).p(8).rounded(radius.panel).shadow_md().bg(t.panel)
+    const panel = v_flex().p(8).rounded(radius.panel).shadow_md().bg(t.panel)
       .font_family(t.type.ui).text_size(14).text_color(t.text).border_1().border_color(t.stroke);
-    return menu.content(content(panel, cx => setOpen(false, cx)));
+    const list = menuList(id + "-options").w(192).gap(4);
+    return menu.content(panel.child(content(list, cx => setOpen(false, cx))));
   }
 
   saveBarEdit(cx, folder, roles, lead) {
@@ -4133,12 +4134,11 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         this.actionButton(t, id + key, div().min_w(0).whitespace_normal().child(label), tip(help), preset(enabled))
           .min_w(0).max_w("100%").h_auto().min_h(buttonSize.height)
           .when(enabled, el => el.text_color(t.attention).border_color(t.attention));
-      panel.w(width).min_w(0).p(12).gap(8).text_size(13)
+      panel.w(Math.max(0, width - 16)).p(4).gap(8).text_size(13)
         .child(h_flex().gap(6).flex_none().min_w(0).flex_wrap()
           .child(presetButton("-all", "Everything — 100% autonomous", "Enable all decisions, including sensitive actions.", true))
           .child(presetButton("-none", "None", "Turn off all decisions.", false)));
-      const list = v_flex().id(id + "-list").min_w(0).gap(2)
-        .max_h(Math.max(120, (this.viewport?.height || 800) - 280)).overflow_y_scrollbar();
+      const list = v_flex().id(id + "-list").flex_none().min_w(0).gap(2);
       for (const sensitive of [false, true]) {
         list.child(div().flex_none().min_w(0).whitespace_normal().pt(6).pb(2)
           .font_semibold().text_color(sensitive ? t.attention : t.text)
@@ -4912,11 +4912,9 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       .child(div().flex_none().text_color(t.dim).child("▾"));
     const popup = Popup.new(`${id}-popup`, trigger).w_full().min_w(0).anchor("bottom_left");
     if (open) {
-      const list = v_flex().id(`${id}-list`).role("list_box").track_focus(menu.list)
-        .w(Math.min(340, (this.sw || 372) - 32)).max_h(228).p(8).rounded(radius.panel).shadow_md()
-        .bg(t.popover ?? t.background).border_1().border_color(t.border)
-        .track_scroll(menu.scroll).overflow_y_scrollbar().on_scroll_wheel((_e, cx) => cx.stop_propagation())
-        .on_mouse_down_out((_e, cx) => toggle(false, cx))
+      const rowHeight = 50;
+      const list = menuList(`${id}-list`, Math.min(choices.length, 4), rowHeight)
+        .w_full().role("list_box").track_focus(menu.list).track_scroll(menu.scroll)
         .on_key_down((e, cx) => {
           if (e.key !== "up" && e.key !== "down") return;
           cx.stop_propagation();
@@ -4930,14 +4928,18 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           cx.notify();
         });
       choices.forEach((a, i) => list.child(v_flex().id(`${id}-${i}`).role("list_box_option").aria_selected(i === selected)
-        .flex_none().px(8).py(5).rounded(5).disabled(blocked(a)).tooltip(blocked(a) ? tip : `${a.label} · ${a.tip}`)
+        .flex_none().h(rowHeight).px(8).justify_center().rounded(5).disabled(blocked(a)).tooltip(blocked(a) ? tip : `${a.label} · ${a.tip}`)
         .when(i === active, (el) => el.aria_active_descendant().bg(t.selected))
         .when(blocked(a), el => el.opacity(0.5))
         .when(!blocked(a), el => el.cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { cx.stop_propagation(); choose(a, cx); }))
         .child(div().truncate().text_color(i === selected ? t.accent : t.foreground).child(a.label))
         .child(div().truncate().text_size(11).text_color(t.dim).child(a.tip))));
-      popup.content(list);
+      const width = (this.sw || 372) / (settings().zoom || 1);
+      popup.content(v_flex().w(Math.min(340, width - 32)).p(8).rounded(radius.panel).shadow_md()
+        .bg(t.popover ?? t.background).border_1().border_color(t.border)
+        .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+        .on_mouse_down_out((_e, cx) => toggle(false, cx)).child(list));
     }
     const select = Select.new(id).accessibility_label(`${role} ${field}`).disabled(disabled).open(open)
       .track_focus(menu.trigger).content_focus_handle(menu.list)
@@ -5056,12 +5058,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       : this.pill(t, "Basic support", t.dim, "Activity only. No model, effort, detailed session status or usage.");
   }
   agentList(t, dev, stacked) {
-    const height = this.sh || 600;
+    const height = (this.sh || 600) / (settings().zoom || 1);
     const missing = this.engines.filter(row => !row.installed).length;
-    const list = v_flex().id("s-dev-list").gap(4).p(4).rounded(radius.card).bg(t.panel).border_1().border_color(t.stroke)
-      .max_h(stacked ? Math.max(112, height * 0.3) : Math.max(160, height - 220))
-      .overflow_y_scrollbar().on_scroll_wheel((_e, cx) => cx.stop_propagation())
-      .when(!stacked, el => el.w(216).flex_none());
+    const list = v_flex().id("s-dev-list").gap(4).overflow_y_scroll()
+      .max_h(stacked ? Math.max(112, height * 0.3) : Math.max(160, height - 220));
     // loadEngines sorts installed agents first.
     for (const [i, row] of this.engines.entries()) {
       if (i === this.engines.length - missing) {
@@ -5082,7 +5082,9 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
             .when(!fullEngine(key), el => el.child(this.supportPill(t, key))))
           .when(dev.engine === key, el => el.child(badge(t, "Default", t.action)))));
     }
-    return list;
+    return v_flex().p(4).rounded(radius.card).bg(t.panel).border_1().border_color(t.stroke)
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .when(!stacked, el => el.w(216).flex_none()).child(list);
   }
   agentDetail(t, dev, row, stacked, modeLine, line, fullSettings) {
     const { key, name, installed, yolo_flags } = row, agent = dev.agents[key];

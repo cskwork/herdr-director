@@ -9,11 +9,12 @@ function load(name, result, imports) {
   return Function(...Object.keys(imports), source + "\nreturn " + result)(...Object.values(imports));
 }
 
-export function directorHost(element, shared = () => null) {
+export function directorHost(element, shared = () => null, viewport = { height: 800, zoom: 1 }) {
   const directorTheme = load("theme", "directorTheme", {
     ...tokens, ...accent, shared, fonts: () => ["Helvetica Neue", "Menlo"], settings: () => ({}), theme: () => ({}),
   });
-  const components = load("components", "({ initControls, releaseControls, hover, focusRing, transition, button, smallButton, navTab, paneBanner, panelHeader, data, badge, iconButton, activitySignal, statusPill, engineIcon, agentTile, effortSlider, progressBar, statusPillColor, countPill, card, emptyState, chip, directorIcon, directorMark, directorMarkPath, popoverTrigger, sectionLabel, toggle, toast })",
-    { ...tokens, Switch: { new: element }, div: element, h_flex: element, v_flex: element, image: element, svg: element });
+  const components = load("components", "({ initControls, releaseControls, hover, focusRing, transition, menuList, button, smallButton, navTab, paneBanner, panelHeader, data, badge, iconButton, activitySignal, statusPill, engineIcon, agentTile, effortSlider, progressBar, statusPillColor, countPill, card, emptyState, chip, directorIcon, directorMark, directorMarkPath, popoverTrigger, sectionLabel, toggle, toast })",
+    { ...tokens, window: { viewport_size: () => viewport }, settings: () => ({ zoom: viewport.zoom }),
+      Switch: { new: element }, div: element, h_flex: element, v_flex: element, image: element, svg: element });
   return { ...tokens, ...accent, ...components, directorTheme, svg: element };
 }

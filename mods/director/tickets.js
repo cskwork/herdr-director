@@ -11,7 +11,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, NumberInput, Popup, Radio, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { exec, appHome, props, settings, terminals } from "herdr";
 import { agentIdentity, buttonSize, devEngine, devTerminalName, motionMs, radius, type, validDevSlug } from "./director.js";
-import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, emptyState, engineIcon, focusRing, iconButton, initControls, navTab, progressBar, releaseControls, sectionLabel, smallButton, statusPillColor, toast, transition } from "./components.js";
+import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, emptyState, engineIcon, focusRing, iconButton, initControls, menuList, navTab, progressBar, releaseControls, sectionLabel, smallButton, statusPillColor, toast, transition } from "./components.js";
 import { openEditor } from "./editor.js";
 
 const OWNERS = [["lead", "Lead"], ["dev", "Dev"], ["user", "You"]];
@@ -779,7 +779,7 @@ export class TicketsPart {
     const form = this.form = {
       kind: ticket?.kind ?? "change", ticket, assignee: ticket?.assignee ?? "dev", conflicts: new Map(),
       status: ticket?.status ?? status, focus: cx.focus_handle(),
-      trigger: cx.focus_handle(), menu: cx.focus_handle(), thread: ticket ? ScrollHandle.new() : null,
+      trigger: cx.focus_handle(), menu: cx.focus_handle(), statusScroll: ScrollHandle.new(), thread: ticket ? ScrollHandle.new() : null,
       title: InputState.new({ placeholder: "Title (required)", value: ticket?.title ?? "" }),
       detail: TextareaState.new({ placeholder: "Detail", value: ticket?.detail ?? "", rows: 3 }),
       estimate: InputState.new({ placeholder: "Optional", value: String(ticket?.estimate_min ?? "") }),
@@ -825,6 +825,7 @@ export class TicketsPart {
     this.form.comment?.release();
     this.form.trigger.release();
     this.form.menu.release();
+    this.form.statusScroll.release();
     this.form.thread?.release();
     this.form.focus.release();
     releaseControls(this.form);
@@ -958,6 +959,7 @@ export class TicketsPart {
     const toggle = (show, cx) => {
       form.menuOpen = show;
       form.index = STATUSES.indexOf(form.status);
+      if (show) form.statusScroll.scroll_to_item(form.index);
       (show ? form.menu : form.trigger).focus();
       cx.notify();
     };
@@ -976,20 +978,23 @@ export class TicketsPart {
       .child(div().flex_1().text_color(statusColor(t, form.status)).child(STATUS_LABEL[form.status])).child("▾");
     const popup = Popup.new("director-tickets-status-popup", trigger).w_full().anchor("bottom_left");
     if (open) {
-      popup.content(v_flex().id("director-tickets-status-options").track_focus(form.menu).role("list_box")
-        .w(124).p(4).rounded(6).shadow_md().bg(t.popover ?? t.background).border_1().border_color(t.border)
-        .on_mouse_down_out((_e, cx) => toggle(false, cx))
+      const rowHeight = buttonSize.height;
+      const list = menuList("director-tickets-status-options", STATUSES.length, rowHeight)
+        .track_focus(form.menu).role("list_box").track_scroll(form.statusScroll)
         .on_key_down((e, cx) => {
           if (e.key !== "up" && e.key !== "down") return;
           cx.stop_propagation();
           form.index = (form.index + (e.key === "up" ? -1 : 1) + STATUSES.length) % STATUSES.length;
+          form.statusScroll.scroll_to_item(form.index);
           cx.notify();
         })
         .children(STATUSES.map((status, i) => div().id(`director-tickets-form-${status}`).role("list_box_option")
-          .aria_selected(form.status === status).rounded(4).px(7).py(4).text_size(12)
+          .aria_selected(form.status === status).flex_none().h(rowHeight).rounded(4).px(7).py(4).text_size(12)
           .when(form.index === i, (el) => el.aria_active_descendant().bg(t.selected))
           .cursor_pointer().hover((s) => s.bg(t.hover)).text_color(statusColor(t, status))
-          .on_click((_e, cx) => { cx.stop_propagation(); choose(status, cx); }).child(STATUS_LABEL[status]))));
+          .on_click((_e, cx) => { cx.stop_propagation(); choose(status, cx); }).child(STATUS_LABEL[status])));
+      popup.content(v_flex().w(124).p(6).rounded(6).shadow_md().bg(t.popover ?? t.background).border_1().border_color(t.border)
+        .on_mouse_down_out((_e, cx) => toggle(false, cx)).child(list));
     }
     return Select.new("director-tickets-status").accessibility_label("Status").open(open).track_focus(form.trigger)
       .content_focus_handle(form.menu).on_open_change(toggle)
@@ -1669,8 +1674,7 @@ export class TicketsPart {
       this.directorFocus.get(key)?.focus();
     });
     const d = this.pendingDecision(ticket);
-    return popup.content(v_flex().p(4).rounded(radius.card).shadow_md().bg(t.panel).border_1().border_color(t.stroke)
-      .on_mouse_down_out((_, cx) => dismiss(cx))
+    const list = menuList(key + "-options")
       .child(action("edit", "Edit ticket", cx => this.startForm(ticket, cx)))
       .child(action("comment", "Add comment", cx => {
         this.startForm(ticket, cx);
@@ -1679,7 +1683,9 @@ export class TicketsPart {
       .when(Boolean(d), el => el.child(action("decision", "View decision", cx => {
         this.firstDecision = d.id;
         this.setView({ boardView: "decisions", showDecisions: this.view.showDecisions || d.status === "deferred" }, cx);
-      }))));
+      })));
+    return popup.content(v_flex().p(6).rounded(radius.card).shadow_md().bg(t.panel).border_1().border_color(t.stroke)
+      .on_mouse_down_out((_, cx) => dismiss(cx)).child(list));
   }
 
   // Board omits history. Only fetch it when multiple comments could obscure

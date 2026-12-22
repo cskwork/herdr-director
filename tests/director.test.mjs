@@ -123,6 +123,31 @@ test("dev marks and accents follow the engine in both appearances", () => {
   }
 });
 
+test("popup lists keep whole rows and frame margins in short and zoomed windows", () => {
+  function element() {
+    const attrs = {};
+    const el = new Proxy({ attrs }, { get: (node, key) => node[key] ?? (value => {
+      attrs[key] = value ?? true;
+      return el;
+    }) });
+    return el;
+  }
+  const viewport = { height: 320, zoom: 1 };
+  const { menuList } = directorHost(element, undefined, viewport);
+  assert.equal(menuList("models", 4, 50).attrs.h, 200);
+  assert.equal(menuList("accounts", 2, 50).attrs.h, 100);
+  viewport.zoom = 2;
+  for (const [rows, height] of [[4, 50], [7, 28]]) {
+    const list = menuList("options", rows, height).attrs;
+    assert.equal(list.overflow_y_scrollbar, true);
+    assert.equal(list.h % height, 0);
+    assert.ok(list.h >= height && list.h + 48 <= viewport.height / viewport.zoom);
+  }
+  const wrapping = menuList("decisions").attrs;
+  assert.equal(wrapping.overflow_y_scroll, true);
+  assert.equal(wrapping.max_h, 112);
+});
+
 test("compact buttons, tabs and popover triggers share desktop sizes and focus rings", () => {
   assert.deepEqual(buttonSize, { height: 28, small: 24, padding: 8, smallPadding: 5, gap: 4, icon: 16 });
   assert.equal(type.control, 13);

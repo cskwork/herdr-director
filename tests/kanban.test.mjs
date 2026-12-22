@@ -652,6 +652,11 @@ test("the status menu responds to arrows and Enter without submitting the ticket
   await h.open();
   await h.click("new");
   await h.click("status-trigger");
+  await h.statusKey("up");
+  assert.equal(h.jumps.at(-1), 6);
+  assert.equal(h.elements.get("director-tickets-status-options").track_scroll, h.part.form.statusScroll);
+  await h.statusKey("down");
+  assert.equal(h.jumps.at(-1), 0);
   await h.statusKey("down");
   assert.equal(h.part.form.status, "backlog");
   await h.statusKey("enter");

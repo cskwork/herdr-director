@@ -1,4 +1,5 @@
 // GPUI builders. The owning view holds hover and keyboard focus. See RECIPE.md.
+import { settings } from "herdr";
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Switch } from "gpui-base";
 import { agentIdentity, buttonSize, motionMs, paneHeader, radius, type } from "./director.js";
@@ -72,6 +73,18 @@ function control(t, view, id, click, variant, trigger = false) {
       cx.stop_propagation();
       if (!e.is_held) click(e, cx);
     });
+}
+
+// A popup clamps its position, but the list must fit inside the window at the current zoom.
+// Leave room for the frame and edge insets. Keep frame padding outside the scrolling children.
+export function menuList(id, rows, rowHeight) {
+  const available = Math.max(1, window.viewport_size().height / (settings().zoom || 1) - 48);
+  const list = v_flex().id(id).min_w(0);
+  // GPUI's scrollbar needs an explicit viewport height in an anchored surface. For wrapping
+  // menus let native overflow measure the children and cap their combined height instead.
+  if (!rowHeight) return list.max_h(available).overflow_y_scroll();
+  const visible = Math.min(rows, Math.floor(available / rowHeight));
+  return list.h(visible ? visible * rowHeight : available).overflow_y_scrollbar();
 }
 
 export function popoverTrigger(t, view, id, tip, toggle, icon, text) {
