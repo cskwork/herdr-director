@@ -5,7 +5,7 @@ import { agentIdentity, buttonSize, motionMs, paneHeader, radius, type } from ".
 
 const row = () => h_flex().items_center().gap(8).min_w(0);
 export const directorMarkPath = "mods/director/brand/Director.svg";
-export function directorMark({ compact = false, size = 28, tint } = {}) {
+export function directorMark(t, { compact = false, size = 28, tint = t.mark } = {}) {
   const mark = tint ? svg("mods/director/brand/Director-mono.svg").text_color(tint) : image(directorMarkPath);
   return mark.size(compact ? 16 : size).flex_none();
 }
@@ -177,13 +177,13 @@ export function paneBanner(t, id, stacked) {
 export function panelHeader(t, title, { icon, subtitle, actions = [], compact = false, branded = false } = {}) {
   // A single row for native pane headers with a separate line of metrics.
   if (compact) return row().h(paneHeader.title).gap(buttonSize.gap).flex_none().text_color(t.text).font_family(t.type.ui)
-    .when(branded, el => el.child(directorMark({ compact })))
+    .when(branded, el => el.child(directorMark(t, { compact })))
     .when(icon, el => el.child(icon))
     .child(label(t, title, type.body).flex_none().font_semibold())
     .when(subtitle, el => el.child(label(t, subtitle, type.code).min_w(0).truncate().text_color(t.secondary)))
     .children(actions);
   return row().flex_none().px(16).py(12).border_b_1().border_color(t.divider).text_color(t.text)
-    .when(branded, el => el.child(directorMark()))
+    .when(branded, el => el.child(directorMark(t)))
     .when(icon, el => el.child(icon))
     .child(v_flex().flex_1().min_w(0).gap(4).child(label(t, title, type.section).font_semibold().truncate())
       .when(subtitle, el => el.child(label(t, subtitle).text_color(t.secondary).truncate())))

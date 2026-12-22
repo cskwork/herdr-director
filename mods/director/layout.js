@@ -1,8 +1,25 @@
 // Herdr 0.1.21 shares a JS realm across mods. Keep identity data in this window only.
 // The two personal renderers call this hook solely at their picture lookups.
+import { div, svg } from "gpui-kit";
+import { accentKey, actionColor, dark, defaultAccent, parseAccent } from "./accent.js";
 import { appHome, exec, notify, setShared, shared, terminals } from "herdr";
 
-const mark = { icon: "mods/director/brand/Director-icon.svg", tint: false };
+// Keep the original icon as fallback for personal renderers with different image builders.
+// The tile has its own dark background even on light tabs and terminal-colored headers.
+let lastColor, tint;
+const mark = {
+  icon: "mods/director/brand/Director-icon.svg", tint: false,
+  directorIcon() {
+    const color = parseAccent(shared(accentKey));
+    if (!color || color === defaultAccent) return null;
+    if (lastColor !== color) {
+      tint = actionColor(color, dark);
+      lastColor = color;
+    }
+    return div().size(14).flex_none().rounded(3).bg(dark.backdrop).flex().items_center().justify_center()
+      .child(svg("mods/director/brand/Director-mono.svg").size(11).text_color(tint));
+  },
+};
 const registry = globalThis[Symbol.for("director.layout.owners.v1")] ??= { bars: new Map(), rows: [] };
 const redraw = () => setShared("director.rev", (Number(shared("director.rev")) || 0) + 1);
 

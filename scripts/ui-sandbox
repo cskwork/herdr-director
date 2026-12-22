@@ -9,7 +9,7 @@ Usage: scripts/ui-sandbox start [--no-devs] [--wide|--demo] [--up-to-date]
        scripts/ui-sandbox view files [--worktree SLUG] [--uncommitted] [--all-files]
        scripts/ui-sandbox view list|board [--done] [--columns a,b] [--owners a,b] [--only-now] [--hide-paused]
                                 [--hide-waiting]
-       scripts/ui-sandbox open gallery | open settings [--agent KEY] [--models lead|dev] [--changelog]
+       scripts/ui-sandbox open gallery | open settings [--accent HEX] [--agent KEY] [--models lead|dev] [--changelog]
        scripts/ui-sandbox open form T-n|new | open tickets|board [--board|--list] [--done] [--set JSON]
                               (board: [--form T-n | --decision T-n]; any open: [--width PX] [--height FRACTION])
        scripts/ui-sandbox restart                  quit and reopen the sandbox window (terminals keep running)
@@ -385,6 +385,7 @@ if what == "form":
 while rest:
     flag = rest.pop(0)
     if flag == "--agent": spec["agent"] = rest.pop(0)
+    elif flag == "--accent": spec["accent"] = rest.pop(0)
     elif flag == "--models": spec["models"] = rest.pop(0)
     elif flag == "--changelog": spec["changelog"] = True
     elif flag == "--width": spec["width"] = int(rest.pop(0))

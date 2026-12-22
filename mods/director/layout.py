@@ -23,6 +23,7 @@ UNSUPPORTED = "Unrecognized Herdr version or files. Director layout requires Her
 NO_TABS = "Cannot turn on Director layout. This tab renderer is missing, customised or unsupported."
 MISSING = "The original layout was deleted. Choose Turn off to main in Director Settings."
 EDITED = "The Director copy has changes. It was kept. Switch layouts in Herdr and review your copy."
+HELPERS = ("layout.js", "accent.js")
 PICTURE = 'globalThis[Symbol.for("director.picture")]?.'
 
 
@@ -73,13 +74,24 @@ def once(raw, old, new):
 
 
 def patch(kind, raw):
+    # Personal renderers can use different icon builders. Only wrap exact stock lookups.
+    def wrap(code, var, lookup):
+        if code.count(lookup.encode()) != 1:
+            return code
+        before, image = lookup.split(" : ")
+        return once(code, lookup, f"{before} : ({var}.directorIcon?.() ?? {image})")
+
     if kind == "pane":
+        raw = wrap(raw, "p", "p.tint ? svg(p.icon).size(size).flex_none().text_color(color)"
+                   " : image(p.icon).w(size).h(size).flex_none()")
         return once(raw, "const pic = icon(p.program, 14,",
                     f"const pic = icon({PICTURE}(all, p.tab, p) ?? p.program, 14,")
     raw = b'import { syncTabs } from "./layout.js";\n' + raw
     raw = once(raw, "const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();",
                "if (!checking()) syncTabs(cx, allPanes);\n    const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();")
-    for var, pad in [("tab", "\n        "), ("c", "\n      ")]:
+    for var, pad, color in [("tab", "\n        ", "t.muted"), ("c", "\n      ", "ink")]:
+        raw = wrap(raw, "program", f"program.tint ? svg(program.icon).size(14).text_color({color})"
+                   " : image(program.icon).size(14)")
         anchor = 'const program = lead?.program;'
         # Use the distinct finder at each site. label(), sheet colors and status still see the real lead.
         finder = f'?? allPanes.find(p => p.tab === {var}.id);'
@@ -190,7 +202,7 @@ class Layout:
                 stamp.append(digest(data))
                 if mod in installed or mod in ("sheet-tabs", "sheet-pane"):
                     require(mod == "sheet-" + kind and digest(data) == MODS[kind], UNSUPPORTED)
-                require("mod.json" in src and (kind != "tabs" or "layout.js" not in src), NO_TABS)
+                require("mod.json" in src and (kind != "tabs" or not set(HELPERS).intersection(src)), NO_TABS)
                 patch(kind, src["main.js"])  # Require every anchor before any clone switches the window.
                 sources[kind] = (mod, src)
             except (KeyError, ValueError, OSError):
@@ -292,10 +304,11 @@ class Layout:
                 require(files(dest) == src, EDITED)
                 patched = patch(kind, src["main.js"])
                 if kind == "tabs":
-                    helper = read(Path(__file__).with_name("layout.js"))
-                    with (dest / "layout.js").open("xb") as out:
-                        out.write(helper)
-                    record["files"][kind]["layout.js"] = digest(helper)
+                    for filename in HELPERS:
+                        helper = read(Path(__file__).with_name(filename))
+                        with (dest / filename).open("xb") as out:
+                            out.write(helper)
+                        record["files"][kind][filename] = digest(helper)
                 replace(dest / "main.js", src["main.js"], patched)
                 record["files"][kind]["main.js"] = digest(patched)
                 require(fingerprint(dest) == record["files"][kind], EDITED)
@@ -432,8 +445,9 @@ class Layout:
                 _, stamp = self.sources(original)
                 options = json.loads(read(self.settings) or b"{}").get("layouts", {})
                 stale = (old["version"] != VERSION or stamp != old.get("source") or
-                         options.get(original) != old["options"] or old["files"]["tabs"].get("layout.js") !=
-                         digest(read(Path(__file__).with_name("layout.js"))))
+                         options.get(original) != old["options"] or
+                         any(old["files"]["tabs"].get(f) != digest(read(Path(__file__).with_name(f)))
+                             for f in HELPERS))
             except (ValueError, OSError):
                 stale = True
             return dict(enabled=True, source=original, stale=stale, selected=active == old["name"],

@@ -29,6 +29,10 @@ Use `DIRECTOR_` with `CLAUDE`, `CODEX`, `AGY`, `BIN`, `DEBUG`, `USER_STATUSLINE`
 
 ## Settings: `$HERDR_APP_HOME/data/director/` (default `~/.config/herdr-app/data/director/`)
 
+Herdr's persistent shared key `director.accent` stores a single `#RRGGBB` string for all projects.
+Settings applies valid colors immediately, independently of project Save and Cancel. Missing or invalid
+storage uses the original orange (`#FF7952`). Only the displayed shades vary with appearance.
+
 The mod writes `agents.json` from Herdr's local `knownAgents()`. The CLI only reads it.
 
 ```json
@@ -98,6 +102,10 @@ the main checkout's settings, command overrides and dev list. Launch in the orig
 working in its repository. When following a different repository, launch in its main checkout.
 Outside Git, the folder is the project. Automatic launch and recovery there require an explicit
 **Start anyway** in the bar for this tab. The normal shell verification still applies.
+
+Settings → **Project tag** stores `projects[<root>].tag` in the same local `state.json`.
+Only `work` and `personal` show a label in the Overview and Board bars. Missing or unknown
+values show no label. Selecting **None** clears the tag. It has no effect on project behavior.
 
 The mod accepts missing settings files. An unreadable file, invalid JSON or invalid role settings pause lead
 launches and restarts and show an error. Start lead retries the read after a repair. Settings merges edited
@@ -809,7 +817,9 @@ until the replacement passes verification.
 `layout.js` registers local bar and Board owners in memory using exact space, tab, pane and mod props
 from the core’s `herdr-app` document. Closing the owner unregisters it. The renderer rechecks live panes,
 terminal addresses, creation times and pinned markers. It never uses displayed titles or changes program
-definitions. A missing owner falls back to the original engine picture for terminals and tabs.
+definitions. Where the cloned renderer has the standard icon lookups, it draws the D in the
+current accent on graphite. Older copies pick this up on confirmed Refresh. A missing owner
+falls back to the original engine picture for terminals and tabs.
 
 ### Local ownership
 

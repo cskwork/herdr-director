@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { agentIdentity, buttonSize, dark, light, palette, resolveType, type } from "../mods/director/director.js";
+import { mix, presets } from "../mods/director/accent.js";
 import { directorHost } from "./director-host.js";
 
 function contrast(first, second) {
@@ -47,6 +48,41 @@ test("AA ink on every reading surface, including hover and selection, with docum
     }
     assert.equal(contrast(t.ink, t.primary).toFixed(2), "7.36");
     assert.equal(contrast(t.ink, t.primaryHover).toFixed(2), "9.15");
+  }
+});
+
+test("custom accents preserve AA contrast, semantic colors and the original orange reset", () => {
+  const semantic = ["working", "attention", "doing", "review", "danger"];
+  for (const mode of ["dark", "light"]) {
+    const base = palette(mode);
+    for (const value of ["#ff7952", null, 123, ["#abcdef"], "invalid", "#bad", "#abcdefff"])
+      assert.equal(palette(mode, false, value), base);
+    const values = [...presets.slice(1).map(([, hex]) => hex), ...semantic.map(role => base[role])];
+    for (let i = 0; i < 512; i++) {
+      values.push("#" + [0, 3, 6].map(shift => Math.round(((i >> shift) & 7) * 255 / 7)
+        .toString(16).padStart(2, "0")).join("").toUpperCase());
+    }
+    for (const hex of values) {
+      const t = palette(mode, false, hex);
+      assert.equal(t.swatch, hex);
+      assert.equal(t.action, t.accent);
+      assert.equal(t.mark, t.action);
+      assert.equal(t.scrim, base.scrim);
+      assert.notEqual(t.primaryHover, t.primary);
+      assert.notEqual(t.hover, t.selected);
+      for (const role of semantic) {
+        assert.equal(t[role], base[role]);
+        assert.notEqual(t.action, t[role]);
+      }
+      for (const engine of ["claude", "codex", "agy", "other"])
+        assert.equal(agentIdentity(t, engine).color, agentIdentity(base, engine).color);
+      for (const fill of [t.primary, t.primaryHover]) assert.ok(contrast(fill, t.ink) >= 4.5);
+      for (const bg of [t.panel, t.tile, t.backdrop, t.hover, t.selected]) {
+        for (const role of ["action", "text", "secondary", "muted", ...semantic])
+          assert.ok(contrast(bg, t[role]) >= 4.5, [hex, mode, role, bg].join(" "));
+        assert.ok(contrast(mix(bg, t.action, 0x22 / 255), t.action) >= 4.5, [hex, mode, bg, t.action].join(" "));
+      }
+    }
   }
 });
 

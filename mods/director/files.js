@@ -740,7 +740,7 @@ export class FilesPart {
     // Herdr already labels the pane. Only a standalone overlay needs its own heading.
     const block = paneBanner(t, "director-files-header", false);
     const title = h_flex().flex_none().items_center().gap(4).h(buttonSize.height).min_w(0);
-    title.child(directorMark({ compact: true }));
+    title.child(directorMark(t, { compact: true }));
     if (props()?.overlay) title.child(div().font_semibold().child("Inspector"));
     if (!this.ready || editing || (!this.local && !w))
       return block.child(title.child(div().flex_1()).children(actions));

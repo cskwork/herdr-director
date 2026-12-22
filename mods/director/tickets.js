@@ -354,7 +354,7 @@ function ticketOwner(t, assignee, dev, showName = false, editor = false) {
   if (!editor && !(working && assignee === "dev")) {
     if (assignee === "dev" && (label || terminal)) row.child(ticketIdentity(t, dev));
     else {
-      row.child(assignee === "lead" ? directorMark({ compact: true, tint: t.action }) : div().size(8).rounded_full().flex_none().bg(color));
+      row.child(assignee === "lead" ? directorMark(t, { compact: true, tint: t.action }) : div().size(8).rounded_full().flex_none().bg(color));
       if (showName || dev.mismatch) row.child(owner);
     }
   }
@@ -1276,7 +1276,7 @@ export class TicketsPart {
         if (e.key === "escape") { cx.stop_propagation(); cancel(e, cx); }
       })
       .when(!tiny, el => el.child(head)).child(body).when(!tiny, el => el.child(actions));
-    return v_flex().absolute().inset_0().p(tiny ? 0 : compact ? 4 : 16).items_center().justify_center().bg(t.ink + "B0")
+    return v_flex().absolute().inset_0().p(tiny ? 0 : compact ? 4 : 16).items_center().justify_center().bg(t.scrim)
       .when(this.panelWidth < 144, el => el.id("director-tickets-answer-pan").items_start().overflow_x_scrollbar())
       .on_mouse_down("left", (_, cx) => cx.stop_propagation()).on_click((_, cx) => cx.stop_propagation())
       .on_scroll_wheel((_, cx) => cx.stop_propagation()).child(dialog);
@@ -1869,7 +1869,7 @@ export class TicketsPart {
       .child(seg(t, "director-tickets-done", showDone ? "✓ Show done" : "Show done", showDone, doneTip, toggleDone));
 
     header.p(16).gap(12)
-      .when(showTitle, el => el.child(h_flex().items_center().gap(8).flex_none().child(directorMark())
+      .when(showTitle, el => el.child(h_flex().items_center().gap(8).flex_none().child(directorMark(t))
         .child(div().text_size(type.title).font_bold().child("Director Board"))))
       .child(countLabel().text_size(type.control))
       .child(h_flex().flex_wrap().max_w("100%").bg(t.panel).rounded(radius.card).p(4)

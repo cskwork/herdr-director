@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import * as accent from "../mods/director/accent.js";
+import { palette } from "../mods/director/director.js";
 
 test("the D follows registered owners and pinned terminals only, even after renames or address reuse", async () => {
   const code = readFileSync(new URL("../mods/director/layout.js", import.meta.url), "utf8")
@@ -13,8 +15,14 @@ test("the D follows registered owners and pinned terminals only, even after rena
   const all = [bar, board, lead, feed, other, { ...bar, tab: "c", pane: "6" }];
   const owners = [{ ...bar, space: "s", part: "main" }, { ...board, space: "s", part: "board" }];
   const terms = [lead, feed].map(p => ({ address: p.terminal, created_ms: 10, state: "live", argv: ["pin"] }));
+  let color, tint;
+  const element = () => new Proxy({}, { get: (_, method) => value => {
+    if (method === "text_color") tint = value;
+    return element();
+  } });
   const { picture, registerBar, syncTabs } = vm.runInNewContext(code + "\n({ picture, registerBar, syncTabs })", {
-    appHome: () => "/app", shared() {}, setShared() {}, terminals: () => terms,
+    ...accent, div: element, svg: element, appHome: () => "/app",
+    shared: key => key === "director.accent" ? color : null, setShared() {}, terminals: () => terms,
     exec: async () => ({ code: 0, stdout: JSON.stringify(owners) }),
   });
   const pin = p => ({ ...p, marker: "pin", created: 10 });
@@ -27,6 +35,13 @@ test("the D follows registered owners and pinned terminals only, even after rena
   const icon = (tab, p) => picture(all, tab, p)?.icon;
   assert.ok(icon("a") && icon("b") && icon("a", lead) && icon("a", feed) && icon("a", bar));
   assert.equal(icon("c"), undefined);
+  for (const mark of [picture(all, "a"), picture(all, "b"), picture(all, "a", lead)]) {
+    for (color of [null, "#FF7952", "invalid"]) assert.equal(mark.directorIcon(), null);
+    for (color of ["#000000", "#FF8791", "#539BFF"]) {
+      mark.directorIcon();
+      assert.equal(tint, palette("dark", false, color).action);
+    }
+  }
   for (const p of [other, { ...lead, terminal: "t3" }, { ...lead, pane: "other" }, { ...lead, tab: "b" }])
     assert.equal(icon("a", p), undefined);
   terms[0].created_ms++;

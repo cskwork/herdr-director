@@ -1,4 +1,7 @@
 // Director tokens. Keep this module independent of the host so contrast and identity can be tested locally.
+import { actionColor, dark, defaultAccent, light, mix, parseAccent } from "./accent.js";
+export { dark, light };
+
 export const type = Object.freeze({
   ui: "Helvetica Neue,Helvetica,Arial,sans-serif", data: "Menlo,Consolas,monospace",
   title: 25, section: 19, body: 16, control: 13, code: 13,
@@ -10,44 +13,47 @@ export const radius = Object.freeze({ action: 8, card: 12, panel: 15, dialog: 20
 export const motionMs = Object.freeze({ hover: 120, view: 160, drawer: 220, move: 260, confirm: 320, activityCycle: 1650 });
 export const easing = Object.freeze([0.2, 0.8, 0.2, 1]);
 
-export const dark = Object.freeze({
-  backdrop: "#0E1013", panel: "#15181D", tile: "#1C2026", stroke: "#30343C", divider: "#272B32",
-  text: "#F4F4F2", secondary: "#AFB5C0", muted: "#979FAB", action: "#FF7952", attention: "#F4C36D",
-  working: "#66DBB0", doing: "#89B5FF", review: "#C5A3FF", danger: "#FF8791",
-});
-export const light = Object.freeze({
-  backdrop: "#E9EDF2", panel: "#FFFFFF", tile: "#F4F6F9", stroke: "#C6CDD7", divider: "#DBE0E7",
-  text: "#171C23", secondary: "#394351", muted: "#505B69", action: "#A53414", attention: "#795000",
-  working: "#076448", doing: "#2359A1", review: "#6937A4", danger: "#AD203B",
-});
-
-function tokens(c, reducedMotion) {
-  const isLight = c === light;
+function tokens(c, reducedMotion, swatch = defaultAccent) {
+  const isLight = c === light, custom = swatch !== defaultAccent;
+  const action = custom ? actionColor(swatch, c) : c.action;
+  const primary = custom ? action : defaultAccent;
+  const ink = custom && isLight ? light.panel : dark.backdrop;
+  const hover = custom ? mix(c.panel, action, 0.08) : isLight ? "#E3E8EF" : c.divider;
+  const selected = custom ? mix(c.panel, action, 0.14) : isLight ? "#DDE4ED" : c.stroke;
   // The dense surfaces still use the old role names. Keep the mapping here during their migration.
   return Object.freeze({
     ...c, type, reducedMotion, appearance: isLight ? "light" : "dark",
-    primary: dark.action, primaryHover: "#FF997A", ink: dark.backdrop,
-    hover: isLight ? "#E3E8EF" : c.divider, selected: isLight ? "#DDE4ED" : c.stroke,
+    swatch, action, primary, ink, hover, selected, mark: custom ? action : null, scrim: dark.backdrop + "B0",
+    primaryHover: custom ? mix(primary, isLight ? "#000000" : "#FFFFFF", 0.24) : "#FF997A",
     background: c.backdrop, foreground: c.text, chrome: c.panel, popover: c.panel,
-    border: c.stroke, input: c.stroke, dim: c.muted, accent: c.action, accent_foreground: c.backdrop,
+    border: c.stroke, input: c.stroke, dim: c.muted, accent: action, accent_foreground: custom ? ink : c.backdrop,
     ansi1: c.danger, ansi2: c.working, ansi3: c.attention, ansi4: c.doing, ansi5: c.review,
     ansi6: c.doing, ansi9: c.danger,
   });
 }
+let customSwatch;
+const variants = new Map();
 const palettes = {
   light: [tokens(light, false), tokens(light, true)],
   dark: [tokens(dark, false), tokens(dark, true)],
 };
 
 // GPUI's theme has an appearance. Older hosts expose just Herdr's terminal background.
-export function palette(appearance, reducedMotion = false) {
+export function palette(appearance, reducedMotion = false, accent) {
   const bg = appearance?.background;
   let mode = appearance?.appearance ?? appearance;
   if (mode !== "light" && mode !== "dark" && /^#[\da-f]{6}/i.test(bg)) {
     const [r, g, b] = [1, 3, 5].map(i => parseInt(bg.slice(i, i + 2), 16));
     mode = 0.299 * r + 0.587 * g + 0.114 * b >= 150 ? "light" : "dark";
   }
-  return palettes[mode === "light" ? "light" : "dark"][reducedMotion ? 1 : 0];
+  const key = mode === "light" ? "light" : "dark", index = reducedMotion ? 1 : 0;
+  const swatch = parseAccent(accent);
+  if (!swatch || swatch === defaultAccent) return palettes[key][index];
+  // Retain at most the four appearance/motion variants of the last custom color.
+  if (customSwatch !== swatch) { variants.clear(); customSwatch = swatch; }
+  const id = key + index;
+  if (!variants.has(id)) variants.set(id, tokens(key === "light" ? light : dark, Boolean(index), swatch));
+  return variants.get(id);
 }
 
 export const validDevSlug = slug => typeof slug === "string" && /^[a-z0-9_](?:[a-z0-9_-]{0,27}[a-z0-9_])?$/.test(slug);
@@ -57,7 +63,7 @@ export const devTerminalName = slug => `dr-${slug}`;
 export const devEngine = (dev, status) => status?.engine || dev.labels?.["director.engine"];
 
 export function agentIdentity(t, engine) {
-  if (engine === "claude") return { symbol: "asterisk", color: t.action, name: "Claude Code" };
+  if (engine === "claude") return { symbol: "asterisk", color: t.appearance === "light" ? light.action : dark.action, name: "Claude Code" };
   if (engine === "codex") return { symbol: "slashes", color: t.doing, name: "Codex" };
   if (engine === "agy" || engine === "antigravity") return { symbol: "sparkle", color: t.attention, name: "Antigravity" };
   return { symbol: "grid", color: t.review, name: engine || "Unknown engine" };

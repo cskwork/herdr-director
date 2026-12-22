@@ -40,6 +40,7 @@ import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset,
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
 import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, effortSlider, emptyState, engineIcon, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius, validDevSlug } from "./director.js";
+import { accentKey, defaultAccent, parseAccent, presets } from "./accent.js";
 import { directorTheme } from "./theme.js";
 import { layoutAction, registerBar } from "./layout.js";
 import { renderBrief } from "./brief.js";
@@ -454,6 +455,11 @@ function paneStatus(reported, st, ticket, terminal) {
   return ["idle", "done"].includes(reported) ? "idle" : "unknown";
 }
 
+const projectTags = { none: "None", work: "Work", personal: "Personal" };
+function projectTag(snapshot) {
+  const tag = snapshot?.stateFile?.projects?.[snapshot.stateKey]?.tag;
+  return tag === "work" || tag === "personal" ? tag : "none";
+}
 const validDevLimit = n => Number.isSafeInteger(n) && n > 0;
 const slotLabel = (used, limit) => `${used}/${limit} devs`;
 const freeSlots = (used, limit) => `${Math.max(0, limit - used)} free`;
@@ -600,7 +606,8 @@ export default class Director extends View {
           ...INTEGRATIONS.map(i => "integration-" + i.value)].map(key => "director-" + key)],
         head: P.slot === "lead" ? ["lead-brief", "lead-terminal", "lead-open", "lead-send", "lead-restore"] : null,
         board: tabs,
-        settings: ["s-lead-effort", "s-dev-effort", "s-settings", "s-changelog", "s-layout", "s-layout-off", "s-close", "s-cancel", "s-save", "s-apply", "director-check", "director-update"],
+        settings: [...presets.map(([name]) => "s-accent-" + name), ...Object.keys(projectTags).map(key => "s-tag-" + key),
+          "s-lead-effort", "s-dev-effort", "s-settings", "s-changelog", "s-layout", "s-layout-off", "s-close", "s-cancel", "s-save", "s-apply", "director-check", "director-update"],
         away: ["close", "start", "stop", "resume", "new", "1h", "4h", "tomorrow", "custom"].map(key => "away-" + key),
         exit: ["exit-cancel", "exit-confirm"],
       };
@@ -746,7 +753,14 @@ export default class Director extends View {
       });
       return;
     }
-    if (this.part === "settings") { layoutAction(this, cx, "status"); this.draft = null; this.loadAccounts(cx); return; }
+    if (this.part === "settings") {
+      this.accentInput = InputState.new({ placeholder: "#RRGGBB", value: parseAccent(shared(accentKey)) || defaultAccent });
+      this.accentInput.on("change", (_e, cx) => this.applyAccent(this.accentInput.value(), cx));
+      layoutAction(this, cx, "status");
+      this.draft = null;
+      this.loadAccounts(cx);
+      return;
+    }
     if (this.part === "head") {
       if (P.slot === "feed") cx.timer.every(2000, (cx) => this.pollDevCards(cx));
       else {
@@ -895,6 +909,7 @@ export default class Director extends View {
     if (this.launcherPane) launchers.delete(this.launcherPane);
     this.board?.close();
     for (const field of Object.values(this.awayFields || {})) field.release();
+    this.accentInput?.release();
     this.devLimitInput?.release();
     for (const input of this.commandInputs?.values() || []) input.release();
     this.closeLoader();
@@ -955,6 +970,7 @@ export default class Director extends View {
       if (!Array.isArray(rows) || !rows.some((e) => e.default)) throw new Error();
       if (this.closed) return;
       this.engines = rows.sort((a, b) => Number(b.installed) - Number(a.installed));
+      this.tagBase = this.tagDraft = projectTag(this);
       this.draftBase = this.roles();
       this.draft = JSON.parse(JSON.stringify(this.draftBase));
       const dev = this.draft.dev;
@@ -1188,6 +1204,13 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
     const latest = await this.readSettings(), current = this.roles(latest);
     const { stateFile, stateText, stateKey } = latest;
     const project = { ...stateFile.projects?.[stateKey] };
+    if (this.part === "settings" && this.tagDraft !== this.tagBase) {
+      const currentTag = projectTag(latest);
+      if (currentTag !== this.tagBase && currentTag !== this.tagDraft)
+        throw new Error("Project tag changed elsewhere. Reopen Settings.");
+      if (this.tagDraft === "none") delete project.tag;
+      else project.tag = this.tagDraft;
+    }
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     for (const name of Object.keys(roles)) {
       const before = original[name], now = current[name], edit = roles[name];
@@ -2024,7 +2047,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const error = this.noteError || this.loadNoteError;
     return v_flex().size_full().p(16).gap(10).bg(t.chrome).text_color(t.foreground).text_size(13)
       .child(h_flex().items_center().gap(10)
-        .child(directorMark({ size: 20 }))
+        .child(directorMark(t, { size: 20 }))
         .child(div().font_semibold().text_size(16).child("Dev notes"))
         .child(div().flex_1().truncate().text_color(t.dim).tooltip(slug).child(label || slug))
         .child(this.btn(t, "director-notes-close", "Close", "Close notes", () => closeOverlay(overlay))))
@@ -3324,7 +3347,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         const small = size.height < 140;
         if (small !== this.compactLoader) { this.compactLoader = small; cx.notify(); }
       })
-      .child(directorMark({ compact, size: 40 }))
+      .child(directorMark(t, { compact, size: 40 }))
       .child(div().text_size(compact ? 13 : 15).font_semibold().child(compact ? "Director" : "Setting up Director…"))
       .child(div().text_size(12).text_color(t.dim).child(phase))
       .child(track);
@@ -3531,6 +3554,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     cx.spawn(async cx => {
       const saved = await this.readSettings(board.root).catch(() => null);
       if (this.closed || board !== this.board || board.settingsRev !== rev) return;
+      board.tag = projectTag(saved);
       board.projectLimit = saved?.stateFile.projects?.[saved.stateKey]?.dev?.max_concurrent;
       cx.notify();
     });
@@ -3658,14 +3682,22 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   navigation(t, roles) {
     const width = this.barSpace(), compact = width < 960, small = width < 720;
     const folder = this.boardFolder || this.folder(), version = this.versionInfo();
+    const tag = this.board ? this.board.tag : roles && this.projectFolder === folder && projectTag(this);
+    const label = tag && tag !== "none" && projectTags[tag];
     const title = h_flex().id("director-title").gap(8).items_center().flex_none()
-      .tooltip(version?.tip || (this.board ? BOARD_TITLE : TAB_NAME))
-      .child(directorMark({ size: small ? 24 : 32 }))
+      .tooltip((version?.tip || (this.board ? BOARD_TITLE : TAB_NAME)) + (label && width < 560 ? " · " + label : ""))
+      .child(directorMark(t, { size: small ? 24 : 32 }))
       .when(!small, el => el.child(div().text_size(24).font_bold().child(this.board ? BOARD_TITLE : TAB_NAME)));
     const left = h_flex().flex_1().min_w(0).gap(12).items_center().overflow_hidden().child(title)
       .when(width >= 560, el => el.child(h_flex().id("director-project").min_w(0).gap(8).items_center()
         .border_l_1().border_color(t.stroke).pl(12).tooltip(folder)
         .child(directorIcon(t, "folder")).child(div().min_w(0).truncate().text_size(16).child(base(folder)))));
+    if (label && width >= 560) {
+      const color = tag === "work" ? t.doing : t.review;
+      left.child(div().id("director-project-tag").flex_none().rounded(6).px(6).py(3)
+        .text_size(12).font_semibold().bg(t.tile).text_color(color).border_1().border_color(color)
+        .tooltip("Project tag · " + label).accessibility_label(label).child(compact ? label[0] : label));
+    }
     const space = this.space(), overview = space && this.barIn(space);
     const tabs = h_flex().role("tab_list").flex_none().items_center()
       .child(navTab(t, this, "director-overview", "Overview", !this.board,
@@ -3800,7 +3832,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       .text_color(t.ansi3).text_size(12).child(this.unavailable);
     if (this.part === "launcher") {
       return h_flex().size_full().px(12).items_center().bg(t.background).text_color(t.dim).text_size(12)
-        .gap(8).child(directorMark({ compact: true }))
+        .gap(8).child(directorMark(t, { compact: true }))
         .child(this.lost ? "Director: open it from the palette or the New tab menu while a space is shown." : "Opening Director…");
     }
     if (this.part === "head") return this.renderHead(t, cx);
@@ -4955,6 +4987,37 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       .child(this.updateButton(t)));
     return root;
   }
+  applyAccent(value, cx) {
+    const color = parseAccent(value);
+    this.invalidAccent = !color;
+    if (color && color !== shared(accentKey)) setShared(accentKey, color);
+    cx.notify();
+  }
+
+  accentRow(t) {
+    const swatches = presets.map(([name, color]) => {
+      const selected = color === t.swatch, first = color === defaultAccent;
+      const label = name + (first ? " (default)" : "");
+      const dot = div().size(16).rounded_full().bg(color).flex_none();
+      return button(t, this, "s-accent-" + name, first ? "Default" : "", (_e, cx) => {
+        this.accentInput.set_value(color);
+        this.applyAccent(color, cx);
+      }, "ghost", dot).px(5).gap(first ? 5 : 0).aria_selected(selected).accessibility_label(label)
+        .tooltip(label + " · " + color).when(selected, el => el.bg(t.selected).border_color(t.action));
+    });
+    return h_flex().flex_wrap().items_center().gap(8)
+      .child(div().child("Accent color"))
+      .child(h_flex().items_center().gap(4).children(swatches))
+      .child(h_flex().id("s-accent-hex").w(112).h(32).px(8).items_center().gap(6).rounded(radius.action)
+        .border_1().border_color(this.invalidAccent ? t.danger : t.input).bg(t.tile).cursor_text()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(div().size(14).flex_none().rounded(4).bg(t.swatch).border_1().border_color(t.muted))
+        .child(Input.new(this.accentInput).h_full().flex_1().min_w(0).font_family(t.type.data)
+          .text_size(13).text_color(t.text).accessibility_label("Custom accent hex color")))
+      .child(div().text_size(12).text_color(this.invalidAccent ? t.danger : t.muted)
+        .child(this.invalidAccent ? "Use #RRGGBB. Kept " + t.swatch + "." : "Applies immediately to all projects."));
+  }
+
   renderSettings(t, cx) {
     const P = props() || {}, version = this.versionInfo();
     const root = v_flex().id("director-settings").size_full().min_h(0).overflow_hidden().bg(t.panel).text_color(t.text).text_size(t.type.control)
@@ -4964,7 +5027,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         }
       });
     root.child(h_flex().id("s-head").flex_none().h(56).px(16).gap(8).items_center().border_b_1().border_color(t.divider)
-      .child(directorMark())
+      .child(directorMark(t))
       .child(h_flex().role("tab_list").flex_none().gap(4)
         .child(navTab(t, this, "s-settings", "Settings", !this.showChangelog, (_e, cx) => {
           this.showChangelog = false;
@@ -4981,6 +5044,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (this.showChangelog) return this.renderChangelog(t, root);
     if (!this.ready) return root.child(div().p(16).text_color(t.dim).child("Loading…"));
     if (this.settingsError) return root.child(div().p(16).text_color(t.ansi1).child(this.settingsError));
+    const accentRow = this.accentRow(t);
     const D = this.draft, { dev, lead } = D, wide = this.sw >= 1040, stacked = (this.sw || 0) < 680;
     this.syncModelChoices(cx, D);
     const choice = (id, label, on, click, tip, caution = false) => h_flex().id(id).role("button").aria_selected(on).flex_none().max_w_full().items_center()
@@ -5093,11 +5157,13 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const layout = this.chrome || { busy: true };
     const layoutLabel = layout.confirm ? "Confirm switch" : layout.enabled ? "Refresh" : "Turn on";
     const source = `“${layout.source}”`;
-    const detail = layout.missing ? `${source} was deleted. Turn off to return to Herdr (main).`
-      : layout.message || (layout.busy ? "Checking…" : layout.confirm || !layout.enabled
-        ? `Herdr switches all spaces to a personal copy of ${source} with the Director mark. Later edits to the original require Refresh.`
-        : !layout.selected ? "Another layout is active. Turn off to remove the unused copy."
-        : `${layout.stale ? "Copy out of date. " : ""}Refresh to pick up changes to ${source}. Turn off to restore it.`);
+    const effect = "Adds the Director mark to Herdr tabs and pane headers.";
+    const detail = layout.missing ? `Your original layout ${source} was deleted. Turn off to switch to Herdr’s main layout.`
+      : layout.message || (layout.busy ? "Checking Herdr layout…"
+        : !layout.enabled ? `${effect} Herdr switches all spaces to a copy of your current layout ${source}. Turn off to restore it.`
+        : !layout.selected ? `Another layout is active. Turn off to remove the unused copy of ${source} without switching layouts.`
+        : layout.confirm ? `${effect} Herdr switches all spaces to a fresh copy of your original layout ${source}. Turn off to restore it.`
+        : `${effect} ${layout.stale ? "The copy is out of date. " : ""}Refresh to copy changes from ${source}. Turn off to restore the original.`);
     const layoutRow = h_flex().flex_wrap().gap(8).items_center()
       .child(div().child("Director layout"))
       .child(div().flex_1().min_w(210).child(note(detail))
@@ -5116,7 +5182,14 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     return root
       .child(div().id("s-body").flex_1().min_h(0).overflow_y_scrollbar()
         .child(v_flex().p(16).gap(12)
+          .child(h_flex().items_center().gap(8).flex_wrap()
+            .child(div().child("Project tag"))
+            .children(Object.entries(projectTags).map(([key, label]) =>
+              button(t, this, "s-tag-" + key, label, (_e, cx) => { this.tagDraft = key; cx.notify(); }, "ghost")
+                .aria_selected(this.tagDraft === key)
+                .when(this.tagDraft === key, el => el.bg(t.selected).border_color(t.action).text_color(t.action)))))
           .child(this.autoIssue(t))
+          .child(accentRow)
           .child(layoutRow)
           .child(wide ? h_flex().items_start().gap(12).child(leadPanel).child(devPanel)
             : v_flex().gap(12).child(devPanel).child(leadPanel))))

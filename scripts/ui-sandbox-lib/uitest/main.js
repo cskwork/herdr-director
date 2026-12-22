@@ -56,6 +56,11 @@ export default class UiTest extends Director {
   drive(cx) {
     const u = this.uitest;
     if (this.part === "settings") {
+      if (u.accent != null && this.accentInput && !this.accentSet) {
+        this.accentSet = true;
+        this.accentInput.set_value(u.accent);
+        this.applyAccent(u.accent, cx);
+      }
       if (u.changelog && !this.showChangelog) {
         this.showChangelog = true;
         if (!updates.releases && !this.loadingNotes) {

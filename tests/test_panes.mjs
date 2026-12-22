@@ -100,7 +100,7 @@ function host() {
     openOverlay(options) { h.overlay = options; },
     View: class {}, checking: () => h.checking ?? false, props: () => h.props,
     spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => h.focus,
-    ...directorHost(element), settings: () => ({ zoom: h.zoom }), window: () => ({ visible: h.visible ?? true }), Date: class extends Date { static now() { return h.now; } },
+    ...directorHost(element, k => shared[k]), settings: () => ({ zoom: h.zoom }), window: () => ({ visible: h.visible ?? true }), Date: class extends Date { static now() { return h.now; } },
     home: () => "/home/test", appHome: () => "/app",
     shared: (k) => shared[k], setShared(k, v) { published.push([k, v]); shared[k] = v; },
     localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
@@ -2436,6 +2436,99 @@ test("basic command overrides survive selection, clear to the redacted placehold
   assert.ok(first.released && second.released);
 });
 
+test("Settings applies a global accent live, ignores bad hex and restores orange without project writes", async () => {
+  const h = host(), { view } = await h.main();
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  const click = id => h.clicks["s-accent-" + id]({}, h.cx);
+  const input = popup.accentInput;
+  assert.equal(input.value(), "#FF7952");
+  const check = color => {
+    popup.render(h.cx);
+    assert.equal(h.shared["director.accent"], color);
+    h.props = space;
+    view.render(h.cx);
+    assert.equal(h.controls["director-new-ticket"].bg, palette("dark", false, color).primary);
+    h.props = { ...space, part: "settings" };
+  };
+  popup.render(h.cx);
+  assert.equal(h.controls["s-accent-Orange"].aria_selected, true);
+  click("Teal");
+  check("#15B8AB");
+  assert.equal(input.value(), "#15B8AB");
+  input.type(" 00afF1 ");
+  check("#00AFF1");
+  for (const bad of ["#abc", "#abcdef00", "#12FG34", "", "##123456"]) {
+    input.type(bad);
+    check("#00AFF1");
+    assert.equal(h.controls["s-accent-hex"].border_color, ui.danger);
+  }
+  h.clicks["s-cancel"]({}, h.cx);
+  await popup.close(h.cx);
+  assert.ok(input.released);
+  const next = h.init({ ...space, folder: "/other", part: "settings" });
+  await h.drain();
+  next.render(h.cx);
+  assert.equal(next.accentInput.value(), "#00AFF1");
+  click("Orange");
+  assert.equal(h.shared["director.accent"], "#FF7952");
+  assert.equal(h.files[state], undefined);
+  assert.equal(h.shared["director.restart"], undefined);
+});
+
+test("Project tag stays local to the main checkout, follows Settings save and fits both bars", async () => {
+  const h = host();
+  const other = { tag: "personal" };
+  h.files[state] = JSON.stringify({ projects: { "/other": other, "/project": { extra: true } } });
+  const { view } = await h.main();
+  const open = async () => {
+    const popup = h.init({ ...space, folder: "/linked", part: "settings" });
+    await h.drain();
+    popup.renderSettings(ui);
+    return popup;
+  };
+  const click = id => h.clicks["s-" + id]({}, h.cx);
+  for (const [before, after] of [["none", "work"], ["work", "personal"], ["personal", "none"]]) {
+    const popup = await open();
+    assert.equal(h.controls["s-tag-" + before].aria_selected, true);
+    const original = h.files[state];
+    click("tag-" + after);
+    assert.equal(h.files[state], original);
+    click("save");
+    await h.drain();
+    assert.ok(!popup.error, popup.error);
+    const projects = JSON.parse(h.files[state]).projects;
+    assert.equal(projects["/project"].tag, after === "none" ? undefined : after);
+    assert.equal(projects["/project"].extra, true);
+    assert.equal(projects["/linked"], undefined);
+    assert.deepEqual(projects["/other"], other);
+    await popup.close(h.cx);
+    h.props = space;
+    h.tick(200);
+    await h.drain();
+    const label = after === "work" ? "Work" : "Personal";
+    for (const width of [1440, 680, 500]) {
+      view.barWidth = width;
+      h.labels.length = 0;
+      view.renderBar(palette("light", false, "#FFFFFF"));
+      if (width < 560) assert.equal(h.tips["director-title"].includes(label), after !== "none");
+      else assert.equal(h.labels.includes(width < 960 ? label[0] : label), after !== "none");
+    }
+    assert.equal(h.shared["director.restart"], undefined);
+  }
+  const popup = await open();
+  click("tag-work");
+  h.files[state] = JSON.stringify({ projects: { "/project": { tag: "personal" } } });
+  await assert.rejects(popup.saveRoles(popup.draft), /Project tag changed elsewhere/);
+  h.git = () => ({ code: 0, stdout: "worktree /project\nbranch refs/heads/main\n\n" });
+  publishBoard(h);
+  const board = h.init({ ...space, part: "board" });
+  await h.drain();
+  assert.equal(board.board.tag, "personal");
+  board.render(h.cx);
+  assert.match(h.tips["director-project-tag"], /Personal/);
+});
+
 test("Settings validates, saves and clears the project dev limit without restarting", async () => {
   const h = host();
   const other = { dev: { max_concurrent: 7 } };
@@ -4014,10 +4107,10 @@ test("Director layout asks before cloning, cancels cleanly and offers refresh or
   await h.drain();
   const render = () => { h.labels.length = 0; popup.renderSettings(ui); return h.labels.join("\n"); };
   const click = id => h.clicks[id]({}, h.cx);
-  assert.match(render(), /personal copy/);
+  assert.match(render(), /Adds the Director mark to Herdr tabs and pane headers/);
   click("s-layout");
   assert.match(render(), /Confirm switch/);
-  assert.match(render(), /copy of “studio”.*require Refresh/);
+  assert.match(render(), /copy of your current layout “studio”.*Turn off to restore it/);
   assert.match(render(), /Tabs only: your pane header is customised/);
   click("s-layout-off");
   assert.deepEqual(actions, ["status"]);
@@ -4028,7 +4121,14 @@ test("Director layout asks before cloning, cancels cleanly and offers refresh or
   await h.drain();
   assert.deepEqual(actions, ["status", "enable"]);
   popup.chrome.stale = true;
-  assert.match(render(), /Refresh/);
+  assert.match(render(), /out of date.*Refresh.*“studio”/);
+  click("s-layout");
+  assert.match(render(), /fresh copy of your original layout “studio”/);
+  click("s-layout-off");
+  popup.chrome.selected = false;
+  assert.match(render(), /unused copy of “studio” without switching/);
+  popup.chrome.selected = true;
+  render();
   click("s-layout-off");
   await h.drain();
   assert.match(render(), /Switch failed/);

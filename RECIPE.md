@@ -14,14 +14,14 @@ bar on top shows the project, notices and controls.
 
 **You direct. Your AI team delivers.** Keep the lead terminal available from the first prompt.
 Use the open D at 16 px or larger with a quarter of its width clear on each side.
-Use `image("mods/director/brand/Director.svg")` for the coral mark, the mono SVG as a tinted mask
-on solid backgrounds and the graphite icon in New tab. Use the wordmark on dark backgrounds at
-136 px or wider. The banner, icon, wordmark and presentation-only motion SVG live in
+Use `directorMark(t)` for the in-app mark. It draws the original coral SVG by default and the mono
+mask with the current action color for custom accents. Keep the graphite icon in New tab.
+Use the wordmark on dark backgrounds at 136 px or wider. The banner, icon, wordmark and presentation-only motion SVG live in
 `assets/brand/`. Reserve the line pattern for the banner and decision card. Keep reading surfaces plain.
 
 ### Choosing colors
 
-`mods/director/director.js` exports the two palettes, `palette(appearance, reducedMotion)`,
+`mods/director/director.js` exports the two palettes, `palette(appearance, reducedMotion, accent)`,
 `agentIdentity`, `type`, `spacing`, `radius`, `motionMs` and `easing`. In a view, call
 `directorTheme(cx, reducedMotion)` from `theme.js` on every render and pass the result down as
 `t`. Most surfaces already receive it. Use the named roles below. The adapter follows
@@ -29,6 +29,11 @@ on solid backgrounds and the graphite icon in New tab. Use the wordmark on dark 
 Herdr draws native terminal contents and system controls. Director owns its panels and syntax colors.
 GPUI fixes syntax at editor creation, so a change of appearance rebuilds the code control from
 the current buffer and selection. Its native undo history and scroll position may reset.
+
+The table describes the default orange. For custom swatches `accent.js` adjusts sRGB brightness
+to keep the action readable on tinted surfaces and distinct from engine and status colors.
+Use `t.ink` on primary fills and `t.action` for selected borders, focus rings and action text.
+Herdr persists the swatch and repaints all views when it changes.
 
 Light contrast ratios use WCAG relative luminance. For foregrounds these are the minimums
 across backdrop, panel, tile, hover and selected. For backgrounds the comparison is with
@@ -57,7 +62,7 @@ across backdrop, panel, tile, hover and selected. For backgrounds the comparison
 | ink | #0E1013 | #0E1013 | 7.36:1 against primary | Text on bright coral |
 
 Always pair status color with an icon and a text label. Say who or what is blocking work.
-Keep failures distinct from usage warnings and idle or disconnected sessions. Reserve coral
+Keep failures distinct from usage warnings and idle or disconnected sessions. Reserve the accent
 for direction and decisions. Keep permission settings separate from integration and merge approval.
 The older dense views use aliases from the same palette. In order, `ansi1…6` map to danger,
 working, attention, doing, review and doing. `ansi9` maps to danger.
@@ -335,6 +340,10 @@ settings independently for each project.
 **Settings** opens a dialog covering 90% of the window width up to 1100px and 86% of its height. The
 header shows the installed version and highlights the active tab in the accent color. **Changelog** lists
 releases newest first. Expand **Older releases** for versions before the installed one.
+
+**Project tag** is saved with the project. Its Work or Personal badge follows the project name in
+Overview and Board. Compact bars show the initial and the narrowest move the label into the title tooltip.
+**Accent color** applies immediately across projects. Invalid hex keeps the last valid swatch.
 
 **Auto issue** sits above both panels and defaults off for each project. Hover for the project
 scope, public destination, posting identity and report contents. **Save** applies the checkbox

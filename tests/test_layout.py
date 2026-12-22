@@ -80,6 +80,17 @@ def host(tmp_path, monkeypatch):
     return h
 
 
+def test_color_hooks_wrap_only_exact_stock_image_builders():
+    pane = (b"p.tint ? svg(p.icon).size(size).flex_none().text_color(color)"
+            b" : image(p.icon).w(size).h(size).flex_none()")
+    tabs = b"program.tint ? svg(program.icon).size(14).text_color(%s) : image(program.icon).size(14)"
+    assert b"p.directorIcon?.() ?? image(p.icon)" in layout.patch("pane", pane + PANE)
+    patched = layout.patch("tabs", TABS + tabs % b"ink" + tabs % b"t.muted")
+    assert patched.count(b"program.directorIcon?.() ?? image(program.icon)") == 2
+    for kind, raw in [("pane", PANE + pane * 2), ("tabs", TABS + tabs % b"custom")]:
+        assert b".directorIcon" not in layout.patch(kind, raw)
+
+
 def test_round_trip_restart_and_uninstall(host):
     original = host.settings.read_bytes()
     assert not host.run("status")["enabled"] and not host.commands
@@ -87,6 +98,7 @@ def test_round_trip_restart_and_uninstall(host):
     record = json.loads(host.manifest.read_text())
     paths = host.paths(record)
     assert record["name"] == host.active
+    assert (paths["tabs"] / "accent.js").read_bytes() == Path(layout.__file__).with_name("accent.js").read_bytes()
     assert paths["tabs"].joinpath("main.js").read_text().count("director.picture") == 2
     assert "label(tab, lead)" in paths["tabs"].joinpath("main.js").read_text()
     assert "const st = p.status;" in paths["pane"].joinpath("main.js").read_text()

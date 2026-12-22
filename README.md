@@ -365,19 +365,31 @@ to resume it with the same engine and account. A failed resume starts a new conv
 ### Settings
 
 Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Agent settings and
-[Auto issue](#auto-issue) apply to the current project. **Director layout** applies to all projects.
+[Auto issue](#auto-issue) apply to the current project. **Accent color** and **Director layout** apply to all projects.
 
-**Director layout** is off by default. To show the D on Director tabs, the overflow list and pane headers,
-choose **Turn on**, check the active layout’s name, then **Confirm switch**. Herdr switches all spaces
-to a copy of that layout, including its options and clicks. Agent icons and status indicators stay in place.
-Director supports Herdr 0.1.21 and compatible personal layouts. If the pane header is too customised,
-Settings shows **Tabs only**. If the tab renderer is incompatible, Director explains why and stays off.
+**Project tag** adds a **Work** or **Personal** label to the project bar. Choose **None** (the default)
+to hide it. Save stores the label locally for this project and its Git worktrees. It has no effect on
+accounts or Auto issue.
 
-The choice survives a restart. Exiting a project releases its pane associations. Edits to the original
-reach the copy only after **Refresh** and confirmation. Settings flags an outdated copy after a renderer
-change or Herdr update. **Turn off** restores the original layout. If it was deleted, Settings offers
-**Turn off to main**. Turning off or uninstalling Director removes only unchanged copies. If you edited
-the copy, Director keeps it. Switch back in Herdr’s layout picker and review your edits.
+**Accent color** changes Director immediately, even if you cancel other edits. Pick a swatch or type a
+six-digit hex value such as `#539BFF`. An invalid entry keeps the last valid color. Director remembers
+your choice across restarts and adjusts the displayed shades for light and dark themes. Choose
+**Default** to restore orange. Engine and status colors stay the same.
+
+**Director layout** adds the Director mark to Herdr tabs, the overflow list and pane headers.
+Herdr switches all spaces to a copy of your current layout, including its options and clicks.
+Choose **Turn on**, check the name of your current layout, then **Confirm switch**. **Turn off**
+restores the original. If it was deleted, choose **Turn off to main**. If another layout is active,
+turning off removes the unused copy without switching layouts.
+
+This option is off by default and survives a restart. It supports Herdr 0.1.21 and compatible personal
+layouts. Settings shows **Tabs only** for an incompatible pane header. An incompatible tab renderer
+keeps the option off. Exiting a project releases its pane associations. Status indicators stay in place.
+
+Settings flags an outdated copy after a renderer change or Herdr update. Choose **Refresh** and
+confirm to pick up changes to the original or enable accent colors on an older copy. Custom icon
+builders may keep the orange mark. Turning off or uninstalling Director removes only unchanged
+copies. If you edited the copy, Director keeps it. Switch back in Herdr’s layout picker and review your edits.
 
 ![Director Settings in light mode with lead and dev engines, permissions and integration controls](docs/screenshots/settings.png)
 
