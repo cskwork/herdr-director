@@ -194,11 +194,18 @@ test("the team header shows every allowed agent, the default first, then the Set
   const names = header.filter(el => el.attrs.font_semibold && el.attrs.border_1).map(el => labels(tree(el))[0]);
   assert.deepEqual(names, ["Codex", "Claude", "Pi", "Antigravity"]);
   const codex = badge(header, "Codex");
-  assert.match(codex.attrs.tooltip, /^Codex · Default for new devs\nRunning now: 1 dev \(A long task title A lon…\)\nAccount: c@example\.org \(\/codex-c\)\nModel: Default · Reasoning: Default\nMode: Full access\n\nPlan usage\nWeek ▓▓▓░{7} 30% used · resets .+\nPlenty left$/);
+  const accountLine = ({ account }) => `Account: ${account.label} (${account.dir})`;
+  assert.ok(codex.attrs.tooltip.startsWith([
+    "Codex · Default for new devs", "Running now: 1 dev (A long task title A lon…)", accountLine(codexProfile),
+    "Model and reasoning: Default · Default", "Mode: Full access", "", "Plan usage", "",
+  ].join("\n")));
+  assert.match(codex.attrs.tooltip, /\nWeek ▓▓▓░{7} 30% used · resets .+\nPlenty left$/);
   assert.deepEqual(labels(tree(codex)), ["Codex", "1"]);
   assert.notEqual(codex.attrs.border_color, badge(header, "Claude").attrs.border_color);
-  assert.match(badge(header, "Claude").attrs.tooltip,
-    /^Claude · Allowed for new devs\nNo dev running on it\nAccount: b@example\.org \(\/claude-b\)\nModel: Default · Effort: Default\nMode: Default permissions\n/);
+  assert.ok(badge(header, "Claude").attrs.tooltip.startsWith([
+    "Claude · Allowed for new devs", "No dev running on it", accountLine(claudeProfile),
+    "Model and effort: Default · Default", "Mode: Default permissions", "",
+  ].join("\n")));
   const agy = badge(header, "Antigravity");
   assert.equal(agy.attrs.opacity, 0.45);
   assert.match(agy.attrs.tooltip, /Not installed/);
@@ -374,7 +381,7 @@ test("an Antigravity dev and its team badge tooltip show its weekly limit, effor
     effort: "low", mode: "yolo", limits: [agyWeek], account: { label: "user@example.org", dir: "/home/u/.gemini/antigravity-cli", default: true } };
   const card = render("feed", 900, true, { opened: true, session })("director-dev-t2");
   const text = labels(card);
-  for (const label of ["Model A (Low)", "effort: low", "Skip permissions", "week"]) assert.ok(text.includes(label), label);
+  for (const label of ["Model A · low", "Skip permissions", "week"]) assert.ok(text.includes(label), label);
   const chip = card.find(el => el.attrs.tooltip?.startsWith("Weekly usage limit · 40% used"));
   assert.ok(chip);
   assert.ok(labels(render("feed", 400, true, { opened: true, session })("director-dev-t2")).includes("wk 40%"));
@@ -445,10 +452,27 @@ test("engine filters toggle without changing the configured default or terminal 
   assert.equal(feed.view.teamFilter, null);
 });
 
+test("one session tag attributes both values and retains the tooltip at narrow widths", () => {
+  for (const [slot, id, label, tip] of [
+    ["lead", "director-head-lead", "Opus · high", "Model: Opus · Session status\nEffort: high · Session status"],
+    ["feed", "director-dev-t2", "GPT · high", "Model: GPT · Session status\nReasoning: high · Session status"],
+  ]) {
+    const wide = render(slot, 900, true)(id);
+    assert.deepEqual(labels(wide.filter(node => node.attrs.truncate)).filter(text => text.includes("high")), [label]);
+    assert.equal(wide.filter(node => node.attrs.tooltip === tip).length, 1);
+  }
+  const preview = render("lead", 800, true, { status: { engine: "claude", model_label: "New" } })("director-head-lead");
+  assert.ok(preview.some(node => node.attrs.tooltip === "Model: New · Session status\nEffort: high · Director settings"));
+  const compact = render("lead", 230, true)("director-head-lead");
+  assert.ok(labels(compact).includes("Opus"));
+  assert.ok(compact.some(node => node.attrs.tooltip?.includes("Effort: high")));
+  assert.ok(labels(compact).includes("wk 54%"));
+});
+
 test("zoomed headers use logical pixels for account, effort, skill and usage", () => {
   for (const zoom of [0.56, 1, 1.5]) {
     const wide = render("lead", 840, true, { zoom })("director-head-lead");
-    for (const label of [lead.account.label, "effort: high", "skill: director", "week"])
+    for (const label of [lead.account.label, "Opus · high", "skill: director", "week"])
       assert.ok(labels(wide).includes(label), label);
     assert.ok(labels(render("lead", 380, true, { zoom })("director-head-lead")).includes("wk 54%"));
   }

@@ -864,6 +864,34 @@ def statusline_command() -> str:
     return shutil.which("director-statusline") or ""
 
 
+def _agy_variant(model: str, argv: list[str]) -> bool:
+    """A variant sets its own effort. Never ask agy for a catalog during launch."""
+    if not model:
+        for i, arg in enumerate(argv):
+            if arg == "--model" and i + 1 < len(argv):
+                model = argv[i + 1]
+            elif arg.startswith("--model="):
+                model = arg.split("=", 1)[1]
+    stem, _, level = model.rpartition("-")
+    if not stem or not level:
+        return False
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "director" / "agy-models.json"
+    try:
+        regular = stat.S_ISREG(cache.lstat().st_mode)
+    except OSError:
+        regular = False
+    data = _read_json(cache) if regular else {}
+    rows, efforts = data.get("models"), data.get("efforts")
+    known = level in ("low", "medium", "high", "xhigh")
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict) and row.get("id") == model:
+                supported = known or (isinstance(efforts, list) and level in efforts)
+                return supported and _text(row.get("label")).lower().endswith(f" ({level})")
+    # Saved variants also work before the first refresh (or after a cache eviction).
+    return known
+
+
 def build_argv(spec: DevSpec) -> list[str]:
     """The dev's full argv: the base command plus Director's flags (rules in the module docstring)."""
     argv = list(spec.base)
@@ -902,9 +930,11 @@ def build_argv(spec: DevSpec) -> list[str]:
     if spec.engine == "agy":
         # Through a launcher only agy's own arguments change: the launcher's stay as they are.
         head, argv = (argv[:offset], argv[offset:]) if plain else ([], argv)
+        has_effort = spec.effort or any(arg.split("=", 1)[0] == "--effort" for arg in argv)
+        variant = has_effort and _agy_variant(spec.model, argv)
         if spec.model:
             argv = _drop_option(argv, ("--model",))
-        if spec.effort:
+        if variant or spec.effort:
             argv = _drop_option(argv, ("--effort",))
         if plain:
             argv = [t for t in argv if t != AGY_YOLO]
@@ -913,7 +943,7 @@ def build_argv(spec: DevSpec) -> list[str]:
         argv = head + argv
         if spec.model:
             argv += ["--model", spec.model]
-        if spec.effort:
+        if spec.effort and not variant:
             argv += ["--effort", spec.effort]
         return argv
     # claude

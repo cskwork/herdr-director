@@ -384,9 +384,13 @@ the copy, Director keeps it. Switch back in Herdr’s layout picker and review y
 - Under **Tech lead**, choose Claude Code or Codex and set the account, model, effort and permissions.
 - For the lead and fully supported devs, **Model** opens a list for the selected account.
   Director refreshes it in the background when Settings opens and when you switch engines or accounts.
-  **Default** shows the engine’s choice when known. **Effort** or **Reasoning** follows the selected model.
-  Changing models clears an incompatible effort choice. A saved model stays selected if it disappears.
+  **Default** shows the engine’s choice when known. Click or drag the **Effort** slider (**Reasoning** in
+  Codex), or focus it and use the arrow keys. Home selects **Default** and End selects the highest level.
+  Switching models keeps a supported level and resets an incompatible one. A saved model stays selected
+  if it disappears. Hover over the **Model · effort** tag in a lead or dev header to see each value’s source.
 - Claude Code and Codex use their local catalogs. Antigravity runs `agy models` again, which contacts Google.
+  Antigravity lists each model once. Choosing a level selects its matching variant. When the CLI offers
+  only variants, **Default** on the slider restores both the engine’s model and its effort.
   The note below **Model** tells you when Director is using fallback choices. To pin IDs after **Default**,
   add them to `models` in `config.json`. Director keeps the rest of the catalog visible.
 - **Tech lead → Wake on events** is on by default for each project. Each wake can use your agent plan.

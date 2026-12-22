@@ -2457,6 +2457,24 @@ def test_agy_argv_yolo_and_safe(settings):
         "/opt/bin/antigravity", "--model", "old", cd.AGY_YOLO, "--effort", "max"]
 
 
+def test_agy_variant_owns_effort(settings, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    base = ["mise", "x", "--effort", "keep", "--", "agy", "--effort=high", "--model", "old"]
+    for effort in ("", "high", "low"):
+        assert cd.build_argv(_spec("agy", base, model="sample-low", effort=effort)) == [
+            *base[:6], cd.AGY_YOLO, "--model", "sample-low"]
+    assert cd.build_argv(_spec("agy", ["agy", "--model=sample-high"], effort="low")) == [
+        "agy", "--model=sample-high", cd.AGY_YOLO]
+    cache = tmp_path / "director" / "agy-models.json"
+    cache.parent.mkdir(exist_ok=True)
+    cache.write_text(json.dumps({"efforts": ["high", "low", "extra"], "models": [
+        {"id": "sample-high", "label": "Plain"}, {"id": "sample-extra", "label": "Sample (Extra)"},
+        {"id": "sample-pro", "label": "Sample (Pro)"}]}))
+    assert cd.build_argv(_spec("agy", model="sample-pro", effort="high"))[-2:] == ["--effort", "high"]
+    assert cd.build_argv(_spec("agy", model="sample-high", effort="low"))[-2:] == ["--effort", "low"]
+    assert cd.build_argv(_spec("agy", model="sample-extra", effort="low"))[-2:] == ["--model", "sample-extra"]
+
+
 def test_agy_known_launchers_count_as_agy(settings):
     """`mise x -- agy` and friends run agy itself: yolo, model and effort apply to agy's own arguments only."""
     for launcher in (["mise", "x", "--", "agy"], ["mise", "exec", "agy", "--", "agy"],

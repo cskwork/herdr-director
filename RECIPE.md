@@ -201,7 +201,7 @@ The tab has four regions; every pane is a copy of the `director` mod except the 
    - The first line shows the Director mark, **Tech lead**, engine, session status, account pill from 700px
      wide, repository and branch with a worktree tag when applicable, and the Settings gear.
      Hover over the heading for the account and over the repository for its path.
-   - The second line shows the model, `effort: high` (Claude) or `reasoning: high` (Codex) pill, the
+   - The second line shows one model and effort tag (e.g. `Opus 5.5 · high`), the
      access pill (`Bypass permissions`, `Full access`… with an `ansi1` border when nothing is asked), a 46×6px
      context meter (`ansi2` up to 60%, `ansi3` to 85%, `ansi1` above) with its percent, the session cost
      (`$1.60`, Claude only), up to two usage bars for reported windows with 38×7px tracks showing what is
@@ -366,7 +366,9 @@ of allowed agents and copies the original default's settings to its entry in `de
   use the same dropdown, at most 360px wide. Opening Settings or switching engines or accounts
   refreshes models in the background. The note below Model identifies the catalog or fallback.
   Configured IDs come after Default and before the remaining models. Saved IDs stay selectable.
-  Effort follows the selected model, with the engine’s choices as a fallback. Model and effort
+  Effort follows the selected model, with the engine’s choices as a fallback. The slider starts at
+  **Default** and fills through the named level. Click a step, drag, or use the arrow keys, Home and End.
+  A single level appears beside **Default**. An empty list reads **Not adjustable**. Model and effort
   show the selected account's defaults, for example
   **Default (Opus 5.5)** and **Default (high)**. They read **Default** while loading or when unknown.
   On the lead’s engine, Account reads **Same as lead · <label>** and is read-only while multiple accounts
@@ -376,7 +378,8 @@ of allowed agents and copies the original default's settings to its entry in `de
   Expand **Multiple account devs** below Account to read the warning. Tick **I have read and understood**
   before enabling the switch.
 - **Antigravity** (`agy`, devs only) is a full agent too. Its Model choices are the labels of `agy models`
-  (from **Loading agy models…** to **Models from agy models.**). Effort comes from `agy --help`.
+  (from **Loading agy models…** to **Models from agy models.**). Matching ID and label variants share
+  one entry. The slider shows their levels in `agy --help` order and selects the exact model ID.
   Hovering **Auto-approve** / **Ask first** shows **Skip permissions** / **Agent mode**. Account is
   a read-only line, the signed-in account and **· one account**, plus a **Sign-in** line (e.g. **Signed in with
   Google**) when Director can verify it. No Multiple account devs section. It cannot lead.
@@ -395,7 +398,8 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Agent states**, for the lead dot, dev cards and ticket rows: working = a mint dot pulsing opacity 0.4 → 1 every 1.2 s; blocked = an `ansi3` dot
   with **Needs lead** on dev cards; idle and done = dim dot, `idle`. Headers refresh every 4 s from `director-status`.
 - **Model and effort** in the lead header and live dev cards preview the role's settings until the terminal
-  reports its own values. The **Start lead** tooltip also previews the selected model. Director looks up
+  reports its own values. The tag’s tooltip names the source of each value even when the visible
+  tag shrinks to the model alone. The **Start lead** tooltip also previews the selected model. Director looks up
   defaults in the background with `director-status defaults` and reuses them for three minutes per engine and account.
   Settings requests fresh defaults when opened and when the effective engine or account changes.
 - **Opening**: palette → **Director**, or New tab → **Director**. One Director tab per space: opening it again

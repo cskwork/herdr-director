@@ -150,6 +150,10 @@ fields into the current project and reports conflicting edits. A final expected-
 - Empty `model` or `effort` leaves that choice to the engine. Settings takes effort levels from
   the selected model or the engine catalog. Full engines pass new values through to Codex
   (`model_reasoning_effort`), Claude Code or Antigravity (`--effort`).
+- For Antigravity, Settings groups matching ID and label variants in the order of the engine’s
+  effort levels. It saves the selected variant’s actual ID in `model` and clears `effort`.
+  A variant already sets the effort, so it takes precedence over a separate effort in old
+  settings or the base command. Plain models still accept an independent `--effort`.
 - `mode` for devs resolves in order from `--mode`, the agent's mode, `dev.mode`, then `yolo`.
   Full engines use `yolo` for unattended operation or `safe` for the engine's default approvals.
   The lead answers approval prompts (exit 3 of `ask`). See the flags below for basic engines.

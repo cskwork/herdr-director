@@ -189,6 +189,52 @@ export function panelHeader(t, title, { icon, subtitle, actions = [], compact = 
       .when(subtitle, el => el.child(label(t, subtitle).text_color(t.secondary).truncate())))
     .children(actions);
 }
+// Each full-height hit area owns half of the track on either side of its tick.
+// This keeps the pointer, fill and thumb aligned at any width or zoom.
+export function effortSlider(t, view, role, name, levels, value, fallback, change, defaultTip) {
+  const id = `s-${role}-effort`, focus = view.directorFocus.get(id);
+  const steps = ["", ...levels], index = steps.indexOf(value);
+  const current = index < 0 ? `Saved: ${value}` : value || fallback;
+  const choose = (i, cx) => {
+    focus.focus();
+    change(steps[i]);
+    cx.notify();
+  };
+  if (!levels.length && !value) return row().h(buttonSize.height).text_color(t.muted).child(fallback);
+  const slider = levels.length > 1;
+  const track = h_flex().id(id).role(slider ? "slider" : "group").track_focus(focus).tab_stop(true)
+    .accessibility_label(`${role} ${name}, ${current}`).h(buttonSize.height).items_center().min_w(0)
+    .rounded(radius.action).border_1().border_color("#00000000").focus(s => s.border_color(t.action))
+    .on_key_down((e, cx) => {
+      const next = { left: index - 1, down: index - 1, right: index + 1, up: index + 1, home: 0, end: levels.length }[e.key];
+      if (!Number.isInteger(next)) return;
+      cx.stop_propagation();
+      choose(Math.max(0, Math.min(levels.length, next)), cx);
+    });
+  if (slider) track.flex_1()
+    .on_mouse_down("left", () => { view.dragEffort = id; })
+    .on_window_mouse_up("left", () => { view.dragEffort = null; });
+  else track.gap(4);
+  steps.forEach((level, i) => {
+    const active = i === index, label = level || fallback;
+    const step = h_flex().id(`s-${role}-f-${level || "def"}`).h_full().items_center()
+      .cursor_pointer().rounded(5).hover(s => s.bg(t.hover)).tooltip(level || `${label} · ${defaultTip}`)
+      .on_click((_e, cx) => choose(i, cx));
+    if (slider) {
+      const half = (visible, filled) => div().flex_1().h(4).when(visible, el => el.bg(filled ? t.action : t.stroke));
+      step.flex_1().min_w(0).on_mouse_move((e, cx) => {
+        if (view.dragEffort === id && e.pressed_button === "left" && !active) choose(i, cx);
+      }).child(half(i > 0, i <= index))
+        .child(div().size(active ? 14 : 8).flex_none().rounded_full().bg(i <= index ? t.action : t.muted))
+        .child(half(i < levels.length, i < index));
+    } else step.role("button").aria_selected(active).child(chip(t, label, active));
+    track.child(step);
+  });
+  return row().w_full().max_w(360).child(track)
+    .when(slider || index < 0, el => el.child(div().w(106).min_w(0).truncate().tooltip(current)
+      .font_semibold().text_color(index < 0 ? t.attention : t.action).child(current)));
+}
+
 export function progressBar(t, percent, color = t.working) {
   const value = Math.min(100, Math.max(0, Number(percent) || 0));
   return div().w_full().h(5).rounded(3).bg(t.stroke).overflow_hidden().tooltip(value + "%")

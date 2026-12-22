@@ -72,7 +72,7 @@ function host() {
   const labels = h.labels = [], clicks = h.clicks = {}, tips = h.tips = {};
   function element(id) {
     const el = new Proxy({}, { get: (_, method) => (...args) => {
-      if (["checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h", "max_w", "border_color", "bg",
+      if (["role", "accessibility_label", "checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h", "max_w", "border_color", "bg",
         "aria_selected", "text_color", "on_open_change", "on_size_change", "h", "min_w", "hover"].includes(method)) (controls[id] ??= {})[method] = args[0];
       if (["border_1", "flex_none", "truncate", "h_auto", "whitespace_normal"].includes(method)) (controls[id] ??= {})[method] = true;
       if (method === "id") id = args[0];
@@ -2255,21 +2255,18 @@ test("lead summary and headers share cached defaults until live model and effort
     else copy.renderHead(palette("dark"), h.cx);
     return h.labels;
   };
-  assert.ok(render(header).includes("Default"));
+  assert.ok(render(header).includes("Default · Default"));
   render(view);
   await h.drain();
   render(view);
   assert.match(h.tips["director-start"], /model Opus 5\.5$/);
-  assert.ok(render(header).includes("Opus 5.5"));
-  assert.ok(h.labels.includes("effort: high"));
+  assert.ok(render(header).includes("Opus 5.5 · high"));
   assert.deepEqual(calls, [["claude", "default"]]);
   const status = { engine: "claude", model_default: "Sonnet 5", effort: "default" };
   view.live.batch = { lead: pane.terminal, status: { [pane.terminal]: status } };
-  assert.ok(render(header).includes("Sonnet 5"));
-  assert.ok(h.labels.includes("effort: high"));
+  assert.ok(render(header).includes("Sonnet 5 · high"));
   Object.assign(status, { model_label: "Haiku", effort: "max" });
-  assert.ok(render(header).includes("Haiku"));
-  assert.ok(h.labels.includes("effort: max"));
+  assert.ok(render(header).includes("Haiku · max"));
 
   h.terms.push({ address: "t2", state: "live", labels: {
     "director.project": "/project", "director.role": "dev", "director.engine": "codex",
@@ -2278,13 +2275,11 @@ test("lead summary and headers share cached defaults until live model and effort
   await h.drain();
   render(feed);
   await h.drain();
-  assert.ok(render(feed).includes("GPT Agent"));
-  assert.ok(h.labels.includes("reasoning: high"));
+  assert.ok(render(feed).includes("GPT Agent · high"));
   view.live.batch.status.t2 = { engine: "codex", account: { dir: "/live" }, model_default: "GPT Live" };
-  assert.ok(render(feed).includes("GPT Live"));
-  assert.ok(!h.labels.includes("reasoning: high"));
+  assert.ok(render(feed).includes("GPT Live · Default"));
   await h.drain();
-  assert.ok(render(feed).includes("reasoning: low"));
+  assert.ok(render(feed).includes("GPT Live · low"));
   assert.deepEqual(calls, [["claude", "default"], ["codex", "/agent"], ["codex", "/live"]]);
 });
 
@@ -3149,10 +3144,14 @@ test("Antigravity: the catalog alias is agy, with agy models, its efforts and mo
   render();
   click("s-dev-model-trigger");
   const labels = render();
-  for (const label of ["Default (Model A (High))", "Model A (High)", "Model A (Low)", "Default (low)", "none", "max",
+  for (const label of ["Default (Model A (High))", "Model A", "low",
     "user@example.com", "· one account", "Signed in with Google", "Models from agy models."])
     assert.ok(labels.includes(label), label);
-  assert.equal(h.controls["s-dev-model-2"].aria_selected, true);
+  assert.equal(h.controls["s-dev-model-1"].aria_selected, true);
+  assert.equal(h.controls["s-dev-model-2"], undefined);
+  assert.equal(h.controls["s-dev-effort"].role, "slider");
+  assert.equal(h.clicks["s-dev-f-none"], undefined);
+  assert.equal(h.clicks["s-dev-f-max"], undefined);
   assert.ok(!labels.some(l => l.startsWith("Multiple account devs")));
   assert.equal(h.clicks["s-dev-account-trigger"], undefined);
   assert.match(h.tips["s-dev-o-yolo"], /^Skip permissions · --dangerously-skip-permissions/);
@@ -3160,14 +3159,19 @@ test("Antigravity: the catalog alias is agy, with agy models, its efforts and mo
   assert.deepEqual(calls.filter(c => c[0] === "models" && c[2] === "agy").map(c => [...c]), [["models", "--engine", "agy"]]);
   assert.equal(h.clicks["s-lead-e-agy"], undefined, "Antigravity cannot lead");
   click("s-dev-model-1");
-  click("s-dev-f-none");
+  h.controls["s-dev-effort"].on_key_down({ key: "right" }, h.cx);
+  assert.ok(render().includes("high"));
+  assert.equal(popup.draft.dev.agents.agy.model, "model-a-high");
+  click("s-dev-f-low");
+  assert.equal(popup.draft.dev.agents.agy.model, "model-a-low");
+  click("s-dev-f-high");
   click("s-dev-o-yolo");
   render();
   click("s-save");
   await h.drain();
   assert.ok(h.closed, popup.error);
   const dev = JSON.parse(h.files[state]).projects["/project"].dev;
-  assert.deepEqual(dev.agents.agy, { model: "model-a-high", effort: "none", mode: "yolo", account: "" });
+  assert.deepEqual(dev.agents.agy, { model: "model-a-high", effort: "", mode: "yolo", account: "" });
   assert.equal(dev.engine, "codex");
 });
 
@@ -4039,6 +4043,86 @@ test("Director layout asks before cloning, cancels cleanly and offers refresh or
   assert.equal(actions.at(-1), "disable-main");
 });
 
+test("lead and dev sliders follow each model's order and keep only supported choices", async () => {
+  const h = host();
+  h.files[state] = JSON.stringify({ projects: { "/project": {
+    lead: { engine: "claude", model: "large" }, dev: { engine: "codex", model: "small" },
+  } } });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  h.exec = (_, args) => args[1] !== "models" ? { code: 1 } : { code: 0, stdout: JSON.stringify({
+    source: args[3], efforts: ["fallback"], models: args[3] === "claude" ? [
+      { id: "large", efforts: ["quick", "deep", "deep", "max"] },
+      { id: "medium", efforts: ["deep", "max"] }, { id: "tiny", efforts: [] },
+    ] : [{ id: "small", efforts: ["minimal", "xhigh"] }],
+  }) };
+  const render = () => { h.labels.length = 0; popup.render(h.cx); };
+  const key = (role, key) => { h.controls[`s-${role}-effort`].on_key_down({ key }, h.cx); render(); };
+  const click = id => { h.clicks[id]({}, h.cx); render(); };
+  render();
+  await h.drain();
+  render();
+  assert.ok(h.labels.indexOf("Model") < h.labels.indexOf("Effort"));
+  assert.equal(h.controls["s-lead-effort"].role, "slider");
+  assert.match(h.controls["s-dev-effort"].accessibility_label, /Reasoning/);
+  assert.equal(h.clicks["s-dev-f-max"], undefined);
+  assert.equal(h.clicks["s-lead-f-fallback"], undefined);
+  key("lead", "right");
+  assert.ok(h.labels.includes("quick"));
+  key("lead", "end");
+  key("lead", "up");
+  assert.equal(popup.draft.lead.effort, "max");
+  key("lead", "left");
+  assert.equal(popup.draft.lead.effort, "deep");
+  click("s-lead-model-trigger");
+  click("s-lead-model-2");
+  assert.equal(popup.draft.lead.effort, "deep");
+  key("lead", "home");
+  assert.equal(popup.draft.lead.effort, "");
+  click("s-lead-f-max");
+  key("dev", "end");
+  assert.equal(popup.draft.dev.agents.codex.effort, "xhigh");
+  click("s-lead-model-trigger");
+  click("s-lead-model-3");
+  assert.equal(popup.draft.lead.effort, "");
+  assert.ok(h.labels.includes("Not adjustable"));
+});
+
+test("Antigravity matches stems and labels, preserves plain IDs and never invents a model", () => {
+  const catalog = { efforts: ["none", "low", "high", "xhigh"], models: [
+    { id: "a-xhigh", label: "A (XHigh)" }, { id: "a-low", label: "A (Low)" },
+    { id: "b-high", label: "B (High)" }, { id: "b-low", label: "B (Low)" },
+    { id: "b", label: "B" }, { id: "other-high", label: "A (High)" },
+    { id: "plain", label: "Plain" }, { id: "a-high", label: "A (Low)" },
+    { id: "a-pro", label: "A (Pro)" },
+  ] };
+  const draft = { model: "a-low", effort: "high" };
+  const picker = () => terms.modelPicker("agy", draft, catalog, { model: "A (Low)" }, ["a-xhigh", "a-low"]);
+  assert.deepEqual([...picker().ids], ["a-xhigh", "b", "other-high", "plain", "a-high", "a-pro"]);
+  assert.deepEqual(picker().levels, ["low", "xhigh"]);
+  assert.equal(picker().level, "low");
+  assert.equal(draft.effort, "high", "reading legacy settings leaves them untouched");
+  picker().chooseModel("b");
+  assert.deepEqual(draft, { model: "b-low", effort: "" });
+  picker().chooseEffort("");
+  assert.equal(draft.model, "b");
+  picker().chooseEffort("high");
+  assert.equal(draft.model, "b-high");
+  picker().chooseModel("a-xhigh");
+  assert.deepEqual(draft, { model: "a-xhigh", effort: "" });
+  picker().chooseEffort("");
+  assert.deepEqual(draft, { model: "", effort: "" });
+  assert.deepEqual(picker().levels, ["low", "xhigh"]);
+  picker().chooseEffort("low");
+  assert.equal(draft.model, "a-low");
+  picker().chooseModel("plain");
+  picker().chooseEffort("none");
+  assert.deepEqual(draft, { model: "plain", effort: "none" });
+  picker().chooseModel("other-high");
+  assert.deepEqual(picker().levels, ["high"]);
+  assert.equal(picker().selected.label, "A (High)");
+});
+
 test("model dropdown keeps saved IDs, merges pins with live choices and follows keyboard selection", async () => {
   const h = host();
   h.files[config] = JSON.stringify({ models: { codex: ["pinned", "large", "pinned"] } });
@@ -4081,6 +4165,7 @@ test("model dropdown keeps saved IDs, merges pins with live choices and follows 
   assert.equal(popup.draft.lead.effort, "");
   const small = render();
   assert.ok(small.includes("Default (fast)") && small.includes("fast"));
+  assert.equal(h.controls["s-lead-effort"].role, "group");
   assert.equal(popup.draft.dev.agents.codex.model, "large");
   click("s-lead-model-trigger");
   render();

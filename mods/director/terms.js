@@ -12,6 +12,77 @@ export function engineReview(engine) {
   return { label: "Engine review", tip, danger: false };
 }
 
+// Keep every real ID addressable, including saved values and pins. Only collapse rows
+// when both the ID stem and the visible name agree, and the CLI knows the level.
+function groupVariants(rows, order, defaultId, pinned) {
+  const groups = new Map();
+  for (const { id, label } of rows.values()) {
+    const match = /^(.+) \(([^()]+)\)$/.exec(label);
+    const level = match?.[2].toLowerCase();
+    if (!order.includes(level) || !id.endsWith("-" + level)) continue;
+    const stem = id.slice(0, -level.length - 1);
+    if (!stem) continue;
+    const key = JSON.stringify([stem, match[1]]);
+    const group = groups.get(key) || { stem, label: match[1], variants: new Map() };
+    group.variants.set(level, id);
+    groups.set(key, group);
+  }
+  for (const { stem, label, variants } of groups.values()) {
+    const ids = [...variants.values()];
+    const efforts = order.filter(e => variants.has(e));
+    const bare = rows.get(stem)?.label === label ? stem : "";
+    const id = bare || pinned.find(p => ids.includes(p)) || (ids.includes(defaultId) && defaultId) || ids[0];
+    const row = { id, label, variants, efforts, bare };
+    if (bare) rows.set(bare, row);
+    for (const [level, value] of variants) {
+      // A single fixed variant keeps its original name in the menu.
+      rows.set(value, { ...row, label: !bare && ids.length === 1 ? rows.get(value).label : label, level });
+    }
+  }
+}
+
+// Settings reads a projection of the draft. Only an explicit choice writes back to it.
+export function modelPicker(engine, draft, catalog, defaults, pinned) {
+  const agy = engine === "agy", rows = new Map(catalog.models.map(m => [m.id, m]));
+  // The defaults lookup can precede the first agy catalog refresh and only know a label.
+  const defaultId = agy && !rows.has(defaults.modelId)
+    ? catalog.models.find(m => m.label === defaults.model)?.id : defaults.modelId;
+  if (agy) groupVariants(rows, catalog.efforts, defaultId, pinned);
+  const menuId = id => rows.get(id)?.id || id;
+  const ids = new Set([...pinned, ...rows.keys(), draft.model].filter(Boolean).map(menuId));
+  const current = menuId(draft.model);
+  const selected = rows.get(draft.model || defaultId);
+  const levelsFor = row => Array.isArray(row?.efforts) ? row.efforts : catalog.efforts;
+  const levels = levelsFor(selected);
+  const level = (draft.model && selected?.level) || draft.effort;
+  let fallback = defaults.effort;
+  if (agy && draft.model) {
+    if (!selected?.variants || selected.bare) fallback = "";
+  } else if (defaults.effortSource !== "config") {
+    if (draft.model && draft.model !== defaultId && defaults.effortSource === "last_session") fallback = "";
+    fallback = selected?.default_effort || fallback;
+  }
+  if (selected && !levels.includes(fallback)) fallback = "";
+
+  function chooseModel(value) {
+    if (current === value) return;
+    const next = rows.get(value || defaultId);
+    const keep = catalog.loading || levelsFor(next).includes(level);
+    draft.model = (value && keep && next?.variants?.get(level)) || value;
+    draft.effort = keep && !(value && next?.variants) ? level : "";
+  }
+  function chooseEffort(value) {
+    if (!selected?.variants) {
+      draft.effort = value;
+      return;
+    }
+    // Never invent a bare ID. Without one, Default hands both choices back to agy.
+    draft.model = value ? selected.variants.get(value) : draft.model && selected.bare;
+    draft.effort = "";
+  }
+  return { rows, ids, current, selected, levels, level, fallback, chooseModel, chooseEffort };
+}
+
 // Claude Code permission modes (`permissionMode` in its transcript): [label, tooltip].
 export const PERMISSION = {
   default: ["Default permissions", "Asks before edits and commands"],

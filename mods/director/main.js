@@ -36,9 +36,9 @@
 // missing panes are split off their neighbour and swapped into place; nothing is done to a tab that is not on screen.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
-import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
+import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, modelPicker, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
-import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, emptyState, engineIcon, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
+import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, effortSlider, emptyState, engineIcon, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius, validDevSlug } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { layoutAction, registerBar } from "./layout.js";
@@ -348,6 +348,15 @@ const devShort = (t, cards) => {
 
 const concrete = value => validText(value) && !/^default( model)?$/i.test(value.trim()) ? value : "";
 const defaultChoice = value => value ? `Default (${value})` : "Default";
+const variantLevel = (engine, model) => engine === "agy" && model?.match(/-(low|medium|high|xhigh)$/)?.[1];
+function modelTag(engine, model, effort, compact = false) {
+  if (engine === "agy" && effort) {
+    // A session label already includes the level. Before the first report we may have only the ID.
+    if (model.toLowerCase().endsWith(` (${effort})`)) model = model.slice(0, -effort.length - 3);
+    else if (variantLevel(engine, model) === effort) model = model.slice(0, -effort.length - 1);
+  }
+  return effort && !compact ? `${model} · ${effort}` : model;
+}
 // Account defaults are shared by the dialog, bar and headers. Publish only a redraw, never account data.
 const defaultsCache = new Map();
 function accountDefaults(cx, engine, account, refresh = false) {
@@ -368,6 +377,7 @@ function accountDefaults(cx, engine, account, refresh = false) {
       const result = JSON.parse(r.stdout);
       entry.modelId = concrete(result.model);
       entry.model = concrete(result.model_label) || entry.modelId;
+      entry.modelSource = result.source?.model;
       entry.effortSource = result.source?.effort;
       entry.effort = concrete(result.effort);
       // Antigravity: one account and how it signed in (director-status shows only verified methods).
@@ -590,7 +600,7 @@ export default class Director extends View {
           ...INTEGRATIONS.map(i => "integration-" + i.value)].map(key => "director-" + key)],
         head: P.slot === "lead" ? ["lead-brief", "lead-terminal", "lead-open", "lead-send", "lead-restore"] : null,
         board: tabs,
-        settings: ["s-settings", "s-changelog", "s-layout", "s-layout-off", "s-close", "s-cancel", "s-save", "s-apply", "director-check", "director-update"],
+        settings: ["s-lead-effort", "s-dev-effort", "s-settings", "s-changelog", "s-layout", "s-layout-off", "s-close", "s-cancel", "s-save", "s-apply", "director-check", "director-update"],
         away: ["close", "start", "stop", "resume", "new", "1h", "4h", "tomorrow", "custom"].map(key => "away-" + key),
         exit: ["exit-cancel", "exit-confirm"],
       };
@@ -1314,32 +1324,26 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           const data = r.code === 0 && JSON.parse(r.stdout);
           if (!Array.isArray(data?.models)) throw new Error();
           entry.models = data.models.filter(m => validText(m?.id));
+          for (const m of entry.models) if (Array.isArray(m.efforts)) m.efforts = [...new Set(m.efforts.filter(validText))];
           entry.source = data.source;
           entry.effortFallback = data.effort_fallback === true;
-          entry.efforts = Array.isArray(data.efforts) ? data.efforts.filter(validText) : [];
+          entry.efforts = Array.isArray(data.efforts) ? [...new Set(data.efforts.filter(validText))] : [];
         } catch { entry.failed = true; }
         entry.loading = false;
         cx.notify();
       });
     }
   }
-  modelSelect(t, role, R, engine, defaults, catalog) {
-    const rows = new Map(catalog.models.map(m => [m.id, m]));
-    const pinned = this.config.models?.[engine] || [];
-    const ids = new Set([...pinned, ...rows.keys(), R.model].filter(validText));
+  modelSelect(t, role, picker, defaults, pinned) {
     const choices = [{ value: "", label: defaultChoice(defaults.model), tip: "Use the engine default" }];
-    for (const value of ids) {
-      const m = rows.get(value);
+    for (const value of picker.ids) {
+      const m = picker.rows.get(value);
       const label = validText(m?.label) ? m.label : value;
+      const tip = m?.variants ? m.efforts.join(" · ") : m?.target || value;
       choices.push({ value, label: m?.target ? `${value} · ${label}` : label,
-        tip: m?.target || (pinned.includes(value) ? `${value} · config.json` : value) });
+        tip: pinned.includes(value) ? `${tip} · config.json` : tip });
     }
-    return this.settingsSelect(t, role, "model", R, choices, value => {
-      if (R.model === value) return;
-      R.model = value;
-      const levels = rows.get(value || defaults.modelId)?.efforts ?? catalog.efforts;
-      if (!catalog.loading && Array.isArray(levels) && !levels.includes(R.effort)) R.effort = "";
-    });
+    return this.settingsSelect(t, role, "model", { model: picker.current }, choices, picker.chooseModel);
   }
   // withAccount has removed the env prefix. Follow known launchers only in command position:
   // an opaque script can take "claude" or "codex" as data and owns its own permission flags.
@@ -4403,12 +4407,13 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       return `${this.project}/${account}`;
     return account;
   }
-  // "Model: Default (gpt-x) · Reasoning: high": the settings a new dev on this engine starts with.
+  // Preview the settings a new dev on this engine starts with.
   teamModel(key, roles, account, cx) {
     const agent = roles.dev.agents?.[key] || {};
-    const model = concrete(agent.model), effort = concrete(agent.effort);
+    const model = concrete(agent.model), effort = variantLevel(key, model) || concrete(agent.effort);
     const defaults = !model || !effort ? accountDefaults(cx, key, account) : {};
-    return `Model: ${model || defaultChoice(defaults.model)} · ${this.termsFor(key).effort}: ${effort || defaultChoice(defaults.effort)}`;
+    const tag = modelTag(key, model || defaultChoice(defaults.model), effort || defaultChoice(defaults.effort));
+    return `Model and ${this.termsFor(key).effort.toLowerCase()}: ${tag}`;
   }
   // Everything about one agent on hover, from what the header already polls: no process is started for it.
   teamTip(a) {
@@ -4500,12 +4505,20 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   // Live fields win. Before the first report, preview this role's settings for the terminal's engine.
   sessionLabels(cx, engine, st, settings) {
     const preview = st?.account ? null : settings;
-    const model = concrete(st?.model_label) || concrete(st?.model) || concrete(st?.model_default) || concrete(preview?.model);
-    const effort = concrete(st?.effort) || concrete(preview?.effort);
+    const reported = concrete(st?.model_label) || concrete(st?.model);
+    const model = reported || concrete(st?.model_default) || concrete(preview?.model);
+    const variant = variantLevel(engine, model);
+    const effort = concrete(st?.effort) || variant || concrete(preview?.effort);
     const account = st?.account?.default ? "" : st?.account?.dir ?? preview?.account;
     const defaults = (!model || !effort) && account != null ? accountDefaults(cx, engine, account) : {};
+    const origin = source => ({ config: "Account config", settings: "Account settings",
+      last_session: "Last session" })[source] || "Engine default";
+    const modelSource = concrete(st?.model) || (reported && reported !== st?.model_default) ? "Session status"
+      : concrete(st?.model_default) ? "Account default" : model ? "Director settings" : origin(defaults.modelSource);
+    const effortSource = concrete(st?.effort) ? "Session status" : variant ? "Model variant"
+      : effort ? "Director settings" : origin(defaults.effortSource);
     return { ...(st ?? { limits: [] }), engine, model_label: model || defaults.model || "Default",
-      effort: effort || defaults.effort || "Default" };
+      effort: effort || defaults.effort || "Default", modelSource, effortSource };
   }
 
   devBanner(t, dev, st, roles, opened, { ticket, progress } = {}, cx, taken = false) {
@@ -4628,10 +4641,13 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const w = budget - limitWidth;
     const tk = st.tokens;
     const model = st.model_label || st.model;
-    figures.when(Boolean(model) && w >= 80, el => el.child(this.pill(t, model, t.secondary, model)))
-      .when(fullEngine(engine) && Boolean(st.effort) && w >= 360, (el) => el.child(codex
-        ? this.pill(t, `reasoning: ${st.effort}`, null, "Reasoning effort (model_reasoning_effort)")
-        : this.pill(t, `effort: ${st.effort}`, null, engine === "agy" ? "Effort (--effort)" : "Effort (/effort)")));
+    if (model && w >= 80) {
+      const effort = fullEngine(engine) && st.effort;
+      const label = modelTag(engine, model, effort, w < 150);
+      const tip = [`Model: ${model} · ${st.modelSource}`];
+      if (effort) tip.push(`${this.termsFor(engine).effort}: ${effort} · ${st.effortSource}`);
+      figures.child(this.pill(t, label, t.secondary, tip.join("\n")));
+    }
     figures.when(Boolean(access) && w >= 240, (el) => el.child(this.pill(t, cut(access.label, 34), access.danger ? t.ansi1 : null, access.tip)))
       .when(pct != null && w >= 150, (el) => el.child(h_flex().flex_none().gap(4).items_center().tooltip(`Context: ${tok(ctx.used)} / ${tok(ctx.window)} tokens`)
         .child(this.meter(t, pct)).child(div().text_color(t.dim).child(`${Math.round(pct)}%`))))
@@ -5003,21 +5019,15 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       const account = role === "dev" ? this.teamAccount(engine, D) : this.leadAccountDir(R);
       const defaults = accountDefaults(cx, engine, account);
       const catalog = this.catalogs.get(catalogKey(engine, account)) || { loading: true, models: [], efforts: [] };
-      const selected = catalog.models.find(m => m.id === (R.model || defaults.modelId));
-      const levels = Array.isArray(selected?.efforts) ? selected.efforts.filter(validText) : catalog.efforts;
-      const efforts = new Set(["", ...levels, R.effort || ""]);
-      let effort = defaults.effort;
-      if (agy && R.model) effort = levels.find(e => selected?.label?.toLowerCase().endsWith(`(${e})`));
-      else if (defaults.effortSource !== "config") {
-        if (R.model && R.model !== defaults.modelId && defaults.effortSource === "last_session") effort = "";
-        effort = selected?.default_effort || effort;
-      }
-      if (selected && !levels.includes(effort)) effort = "";
+      const pinned = (this.config.models?.[engine] || []).filter(validText);
+      const picker = modelPicker(engine, R, catalog, defaults, pinned);
+      const { selected, levels, level, fallback, chooseEffort } = picker;
+      const reset = selected?.variants && !selected.bare ? "Use the default Antigravity model and effort" : "Use the engine default";
       panel
-        .child(line("Model", [this.modelSelect(t, role, R, engine, defaults, catalog)]))
+        .child(line("Model", [this.modelSelect(t, role, picker, defaults, pinned)]))
         .child(note(modelNote(engine, catalog, selected)))
-        .child(line(terms.effort, [...efforts].map(e => choice(`s-${role}-f-${e || "def"}`,
-          e || defaultChoice(effort), R.effort === e, () => { R.effort = e; }))))
+        .child(line(terms.effort, [effortSlider(t, this, role, terms.effort, levels, level,
+          selected && !levels.length ? "Not adjustable" : defaultChoice(fallback), chooseEffort, reset)]))
         .child(modeLine(role, R, engine, terms.mode, selected));
       // Antigravity signs in through the OS keyring, not a config folder: one account, nothing to choose.
       if (!agy) return panel.child(line("Account", [this.accountSelect(t, role, R, engine, defaults)]));
