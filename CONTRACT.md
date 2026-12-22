@@ -857,11 +857,23 @@ Director starts the lead there once per
 relaunched shell PID, recorded as `recovered`, with the same checks as Start lead. A failed start is not
 retried. The shell the lead's own launcher leaves when the agent quits still carries the marker and
 waits for Start lead. For a slot without a saved identity, it adopts a single matching local terminal in its
-own tab. The feed must have the feed command or name. The lead must match the guarded Bash script or
+own tab. It recognizes the feed by its marker label or exact legacy idle command. A name alone
+cannot identify a terminal. The lead must match the guarded Bash script or
 the older launcher for Claude, Codex or the exact configured wrapper. Adopted panes keep the same
 identity checks except for the marker. If several panes match a slot, Director lists them and pauses
 repair and **Layout** until the ambiguity clears. A missing owned pane is rebuilt even if the user
 has opened other terminals.
+
+On a visible, complete tab, Director upgrades a verified idle feed or stale monitor after setup
+and lead restarts finish. New feed commands carry a fingerprint of `activity.py`. Director saves
+the exact monitor command with the split identity to recognize later launcher changes. The first
+monitor had no fingerprint. For that version Director reconstructs the command for this tab and root.
+
+Before splitting and again before closing the old feed, Director checks its pinned identity and
+requires `hc get` to show the same launch and foreground argv, with the terminal PID in front.
+It saves the replacement marker before requesting one split inside the old pane. Only a matching
+local split reporting as Director can take over. A delayed split can complete after a reload without
+a second request. No layout rebuild or terminal input is needed.
 
 The Dev team pane runs `activity.py` on the local `hc events --json` stream. It replaces its in-memory
 inventory on each snapshot. Its own OSC 7501 report (`app=director`) is `working` while any of these hold.

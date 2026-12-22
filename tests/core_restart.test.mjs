@@ -1,5 +1,4 @@
-// node --test tests/core_restart.test.mjs: after a herdr-core restart the lead and feed terminals keep their address,
-// creation time and labels but run a plain shell. Real mod callbacks, a fake clock, no Herdr or hc process.
+// Terminal recovery and feed upgrades. Real mod callbacks, a fake clock, no Herdr or hc process.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -21,7 +20,7 @@ const anonHc = (args, hc) => {
 
 function host() {
   const timers = [], tasks = [], calls = [], keys = [], execs = [], storage = {}, shared = {};
-  const files = { "/app/mods/director/lead/LEAD.md": "playbook" };
+  const files = { "/app/mods/director/lead/LEAD.md": "playbook", "/app/mods/director/activity.py": "monitor" };
   const h = {
     now: 10000, calls, keys, execs, storage, timers, files, writes: [],
     spaces: [{ id: "s", active: true, folder: space.folder, tabs: [{ id: "tab", active: true }] }],
@@ -90,14 +89,14 @@ function host() {
     spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
     async sleep(ms) { h.now += ms; },
   };
-  const { Director } = vm.runInNewContext(source + "\n({ Director })", {
+  const { Director, FEED_ARGV, feedCommand } = vm.runInNewContext(source + "\n({ Director, FEED_ARGV, feedCommand })", {
     paneHeader, View: class {}, checking: () => false, props: () => h.props,
-    spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => ({ pane: "bar", tab: "tab" }),
+    spaces: () => h.spaces, terminals: () => h.terms, panes: () => h.panes, focused: () => ({ pane: h.focus || "bar", tab: "tab" }),
     window: () => ({ visible: true }), Date: { now: () => h.now },
     home: () => "/home/test", appHome: () => "/app",
     shared: (k) => shared[k], setShared(k, v) { shared[k] = v; },
     localStorage: { getItem: (k) => storage[k] ?? null, setItem(k, v) { storage[k] = v; } },
-    run(name, args) { calls.push([name, args]); },
+    run(name, args) { calls.push([name, args]); h.run?.(name, args); },
     async hc(args) { keys.push(args); return { code: 0 }; },
     async exec(cmd, args) {
       if (cmd === "env" && args[4] === "hc") return anonHc(args, (a) => { keys.push(a); return { code: 0 }; });
@@ -131,6 +130,8 @@ function host() {
       files[path] = text;
     },
   });
+  h.idle = FEED_ARGV;
+  h.monitor = feedCommand;
   h.init = (props) => {
     for (const t of timers) t.done = true; // a reload replaces the previous copy
     h.props = props;
@@ -449,4 +450,185 @@ test("only explicit Exit transfers a session to Start lead in a new tab in the s
     else if (change === "codex") assert.match(h.files[script], /'resume' 'last-session'/);
     else assert.doesNotMatch(h.files[script], /last-session/);
   }
+});
+
+async function oldFeed(kind = "idle") {
+  const h = host(), { view, feed, lead } = await h.built();
+  const marker = view.owned.feed.marker;
+  if (kind === "legacy") {
+    delete view.owned.feed;
+    feed.term.argv = h.idle;
+  } else if (kind === "monitor") {
+    feed.term.argv = ["bash", "-c", h.monitor(view, null), marker];
+    feed.term.status = { state: "working", app: "director" };
+  } else feed.term.argv = [...h.idle, marker];
+  feed.term.foreground.argv = [...feed.term.argv];
+  h.focus = lead.pane.pane;
+  h.install = argv => {
+    const fresh = h.add("new-" + splits(h).length, shell, argv);
+    fresh.term.foreground.argv = [...argv];
+    fresh.term.report = fresh.term.status = { state: "working", app: "director" };
+    h.focus = fresh.pane.pane;
+    return fresh;
+  };
+  h.run = (name, args) => {
+    if (name === "pane.split") h.install(args.argv);
+    if (name === "pane.focus") h.focus = args.pane;
+    if (name === "pane.close") {
+      const pane = h.panes.find(p => p.pane === args.pane);
+      h.panes = h.panes.filter(p => p !== pane);
+      h.terms = h.terms.filter(t => t.address !== pane.terminal);
+    }
+  };
+  h.repair = async () => { h.tick(1500); await h.drain(); };
+  h.closed = () => h.calls.filter(([cmd]) => cmd === "pane.close").map(([, a]) => a.pane);
+  return { h, view, feed, lead };
+}
+
+test("upgrade only the old feed, once per monitor change, without a layout build", async () => {
+  for (const kind of ["legacy", "idle", "monitor"]) {
+    const { h, view, feed, lead } = await oldFeed(kind);
+    const user = h.add("user", shell, ["bash"]);
+    user.pane.name = "Director";
+    view.feedPane = feed.pane.pane;
+    view.feedSize = "overview";
+    h.tick(1500); // overlapping repair callbacks
+    await h.repair();
+    const [split] = splits(h);
+    assert.equal(split[1].pane, feed.pane.pane);
+    assert.equal(split[1].direction, "right");
+    assert.equal(split[1].argv[2], h.monitor(view));
+    assert.match(split[1].argv[2], /activity\.py.*director-activity-[a-f0-9]+$/);
+    assert.match(split[1].argv[3], /^director-feed-/);
+    assert.deepEqual(h.closed(), [feed.pane.pane]);
+    assert.equal(view.feedSize, "overview");
+    assert.equal(h.focus, lead.pane.pane);
+    assert.equal(view.feedOf(view.inTab()).terminal, "t-new-1");
+    assert.equal(JSON.parse(h.storage["director.panes"]).feed.terminal, "t-new-1");
+    h.init(space);
+    await h.drain();
+    await h.repair();
+    assert.equal(splits(h).length, 1);
+    h.files["/app/mods/director/activity.py"] += " changed";
+    h.init(space);
+    await h.drain();
+    await h.repair();
+    await h.repair();
+    assert.equal(splits(h).length, 2);
+    assert.notEqual(splits(h)[1][1].argv[2], split[1].argv[2]);
+    assert.deepEqual(h.closed(), [feed.pane.pane, "p-new-1"]);
+    assert.ok(!h.calls.some(([cmd]) => ["pane.resize", "pane.swap"].includes(cmd)));
+    assert.equal(h.keys.length, 0);
+  }
+});
+
+test("feed upgrade rejects conflicting identities, shell and dev processes, and lookalike commands", async () => {
+  for (const change of [
+    t => { t.labels["director.role"] = "dev"; },
+    t => { t.labels["director.marker"] = "director-lead-2"; },
+    t => { t.labels["herdr.tab"] = "other"; },
+    t => { t.created_ms++; },
+    t => { t.machine = "remote"; },
+    t => { t.foreground.argv = ["bash", "-i"]; },
+    t => { t.foreground.pid++; },
+    t => { t.status = { state: "working", app: "codex" }; },
+    t => { t.argv = t.foreground.argv = ["bash", "-c", "idle", t.argv[3]]; },
+    t => { t.argv = t.foreground.argv = [...t.argv, "extra"]; },
+    t => { t.argv = t.foreground.argv = ["bash", "-c", t.argv[2] + " # director-activity-1", t.argv[3]]; },
+  ]) {
+    const { h, feed } = await oldFeed();
+    change(feed.term);
+    await h.repair();
+    await h.repair();
+    assert.deepEqual(splits(h), [], String(change));
+    assert.deepEqual(h.closed(), []);
+    assert.deepEqual(h.keys, []);
+  }
+});
+
+test("build, restart or ownership changes during verification defer the upgrade", async () => {
+  for (const key of ["building", "restarting", "restartPending", "launching"]) {
+    const { h, view } = await oldFeed();
+    h.tick(1500);
+    view[key] = {};
+    await h.drain();
+    await h.repair();
+    assert.equal(splits(h).length, 0);
+    view[key] = null;
+    await h.repair();
+    assert.equal(splits(h).length, 1);
+  }
+  const { h, feed } = await oldFeed();
+  h.tick(1500);
+  feed.pane.terminal = h.add("other", shell, ["bash"]).term.address;
+  await h.drain();
+  assert.equal(splits(h).length, 0);
+  assert.deepEqual(h.closed(), []);
+});
+
+test("a missing or delayed replacement never causes another split, even after reload", async () => {
+  const { h, feed } = await oldFeed();
+  h.run = () => {};
+  await h.repair();
+  h.init(space);
+  await h.drain();
+  await h.repair();
+  const argv = splits(h)[0][1].argv;
+  h.install(["bash", "-c", "something else", argv[3]]);
+  await h.repair();
+  assert.equal(splits(h).length, 1);
+  assert.deepEqual(h.closed(), []);
+  const fresh = h.install(argv);
+  fresh.term.report = null;
+  await h.repair();
+  assert.deepEqual(h.closed(), []);
+  fresh.term.report = { app: "director" };
+  await h.repair();
+  await h.repair();
+  assert.equal(splits(h).length, 1);
+  assert.deepEqual(h.closed(), [feed.pane.pane]);
+});
+
+test("recheck the live foreground after splitting and leave a newer focus choice alone", async () => {
+  const { h, feed } = await oldFeed();
+  h.run = (cmd, args) => {
+    if (cmd !== "pane.split") return;
+    h.install(args.argv);
+    h.focus = "hl";
+    feed.term.foreground.argv = ["bash"];
+  };
+  await h.repair();
+  await h.repair();
+  assert.equal(splits(h).length, 1);
+  assert.deepEqual(h.closed(), []);
+  assert.ok(!h.calls.some(([cmd]) => cmd === "pane.focus"));
+});
+
+test("an exact saved launcher also upgrades when only its wrapper changes", async () => {
+  const { h, view, feed } = await oldFeed();
+  const id = view.owned.feed;
+  id.monitor = h.monitor(view).replace("sleep 5", "sleep 10");
+  feed.term.argv = feed.term.foreground.argv = ["bash", "-c", id.monitor, id.marker];
+  await h.repair();
+  assert.equal(splits(h)[0][1].argv[2], h.monitor(view));
+  assert.equal(JSON.parse(h.storage["director.panes"]).feed.monitor, h.monitor(view));
+});
+
+test("a selected dev stays in the same size feed after upgrade", async () => {
+  const { h, view, feed } = await oldFeed();
+  const dev = h.add("dev", engine, ["agent"]);
+  h.panes.pop(); // a dev shown in the feed has no pane of its own
+  dev.term.labels = { "director.role": "dev", "director.project": "/project" };
+  view.pick = view.feedShows = dev.term.address;
+  view.feedPane = feed.pane.pane;
+  view.feedSize = "detail";
+  view.live.shown = { pane: feed.pane.pane, terminal: feed.term.address, address: dev.term.address };
+  await h.repair();
+  view.syncFeed(h.cx);
+  await h.drain();
+  assert.equal(view.shownDev(), dev.term.address);
+  assert.equal(view.live.shown.pane, view.owned.feed.pane);
+  assert.deepEqual(h.closed(), [feed.pane.pane]);
+  assert.ok(!h.calls.some(([cmd]) => cmd === "pane.resize"));
+  assert.deepEqual(h.keys, []);
 });

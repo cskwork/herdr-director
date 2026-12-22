@@ -155,8 +155,9 @@ reports in the background and commands it starts through `hc`. A detached job th
 Herdr cannot see has no activity signal. Herdr gives blocked agents and unseen completions priority
 over working agents. Each sidebar chooses how to display that status.
 
-After an upgrade, an existing Dev team pane keeps its old program. The indicator starts with the
-next new or recovered Dev team pane.
+After an update, Director refreshes an older Dev team monitor or blank feed automatically when the
+tab is visible and setup and lead restarts have finished. The lead and devs keep running in place.
+If Director cannot verify the old feed and its running program, it leaves the pane open.
 
 ### Leave a note for a busy dev
 

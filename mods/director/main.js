@@ -324,14 +324,31 @@ const FEED_SETUP = "trap : INT TERM HUP QUIT TSTP; stty -echo 2>/dev/null";
 const FEED_ARGV = ["bash", "-c", [FEED_SETUP,
   "printf '\\033[?25l'; while :; do sleep 3600 & wait $!; done",
 ].join("\n")];
+const splitMarker = slot => `director-${slot}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const sameArgv = (argv, expected) => Array.isArray(argv) && argv.length === expected.length
+  && expected.every((word, i) => argv[i] === word);
+const feedLabels = (term, tab, marker) => !term.labels?.[ROLE]
+  && (!term.labels?.["herdr.tab"] || term.labels["herdr.tab"] === tab)
+  && (!term.labels?.[MARKER] || term.labels[MARKER] === marker);
+
+// The Python process can outlive a mod reload. Stamp its source in the launch command once per load.
+// This is a change detector only. Ownership still requires the exact launcher and pinned terminal.
+async function activityRevision() {
+  const source = await readTextFile(modDir() + "/activity.py");
+  if (!source) return null;
+  let hash = 2166136261;
+  for (let i = 0; i < source.length; i++) hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(16);
+}
 
 // Only the feed reports aggregate activity. Clear stale work if the stream fails and reconnect.
-function feedCommand(view) {
+function feedCommand(view, revision = view.activityRevision) {
   const helper = quote(modDir() + "/activity.py");
   const args = quote(view.live.bar.tab) + " " + quote(view.spaceRoot || view.project || view.folder());
   return `${FEED_SETUP}; printf '\\033[?25l'; while :; do `
     + `hc events --json 2>/dev/null | python3 -I ${helper} ${args} 2>/dev/null; `
-    + "printf '\\033]7501;state=idle:app=director\\007'; sleep 5; done";
+    + "printf '\\033]7501;state=idle:app=director\\007'; sleep 5; done"
+    + (revision ? ` # director-activity-${revision}` : "");
 }
 
 const norm = (p) => (p ?? "").replace(/\/+$/, "");
@@ -720,6 +737,7 @@ export default class Director extends View {
       }
       if (this.part === "main") {
         this.spaceRoot = this.project;
+        this.activityRevision = await activityRevision().catch(() => null);
         try {
           const saved = JSON.parse(await readTextFile(this.sessionPath()));
           if (saved?.reopen === true && saved.folder === this.folder()) this.afterExit = saved;
@@ -866,6 +884,7 @@ export default class Director extends View {
       if (!broken) {
         this.recoverLead(cx);
         this.recoverFeed(cx);
+        this.upgradeFeed(cx);
         if (files && files.name !== FILES_NAME) run("pane.rename", { pane: files.pane, name: FILES_NAME });
         else {
           const bar = t.find(p => p.pane === this.live.bar?.pane);
@@ -1829,7 +1848,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       const marker = t.labels?.[MARKER];
       const labelled = typeof marker === "string" && marker.match(/^director-(lead|feed)-.+$/)?.[1];
       if (labelled && t.labels["herdr.tab"] && t.labels["herdr.tab"] !== p.tab) { incomplete = true; continue; }
-      const feed = argv.length === FEED_ARGV.length && FEED_ARGV.every((word, i) => argv[i] === word);
+      const feed = sameArgv(argv, FEED_ARGV);
       const slot = labelled || (feed ? "feed" : "lead");
       if (this.owned[slot] || (!labelled && !feed && !this.legacyLead(argv))) continue;
       candidates[slot].push({ tab: p.tab, pane: p.pane, terminal: p.terminal, created: t.created_ms,
@@ -1886,6 +1905,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       const id = this.owned[slot], pane = this.ownedPane(tab, slot);
       const t = pane && id?.marker && all.find((t) => t.address === pane.terminal);
       if (!t || t.labels?.[MARKER] === id.marker || !Array.isArray(t.argv) || !t.argv.includes(id.marker)) continue;
+      if (slot === "feed" && !feedLabels(t, id.tab, id.marker)) continue;
       const key = `${t.address} ${id.marker}`;
       if ((this.labelling ??= new Set()).has(key)) continue;
       this.labelling.add(key);
@@ -1936,6 +1956,95 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         const idle = `printf "\\033[2J\\033[H"; ${feedCommand(this)}`;
         await hcSend(id.terminal, `exec bash -c ${quote(idle)}`);
       } catch {} finally { this.recoveringFeed = false; }
+    });
+  }
+  // Only retire known launchers. A pinned label alone can also belong to a recovered login shell.
+  staleFeed(id, term) {
+    if (!localTerminal(term) || term.address !== id.terminal || !Number.isFinite(id.created)
+        || term.created_ms !== id.created || !feedLabels(term, id.tab, id.marker)) return false;
+    if (id.marker === null) return sameArgv(term.argv, FEED_ARGV);
+    const command = term.argv?.[2];
+    if (!/^director-feed-.+$/.test(id.marker) || typeof command !== "string"
+        || !sameArgv(term.argv, ["bash", "-c", command, id.marker])) return false;
+    if (command === FEED_ARGV[2]) return true;
+    if (command === feedCommand(this)) return false;
+    // Keep the exact script we launched for future wrapper changes. For the original unversioned
+    // monitor or an adopted pane, reconstruct the complete command including this tab and root.
+    const revision = command.match(/ # director-activity-([a-f0-9]{1,8})$/)?.[1] || null;
+    return command === feedCommand(this, revision) || (revision !== null && command === id.monitor);
+  }
+  upgradeFeed(cx) {
+    const id = this.owned.feed;
+    if (!id?.pane || !this.activityRevision || this.upgradingFeed || this.failedUpgrade === id) return;
+    const old = terminals().find(t => t.address === id.terminal);
+    if (!this.staleFeed(id, old)) return;
+    const eligible = () => {
+      if (!this.ready || this.building || this.restarting || this.restartPending || this.launching
+          || this.recovering || this.recoveringFeed || this.exiting || id !== this.owned.feed || !this.onScreen()) return;
+      const tab = this.inTab(), pane = this.feedOf(tab), lead = this.leadOf(tab);
+      if (!pane || pane.mod || !lead || lead.pane === id.pane || lead.terminal === id.terminal
+          || !this.headOf(tab, "feed") || tab.some(p => p.zoomed)) return;
+      const term = terminals().find(t => t.address === id.terminal);
+      return this.staleFeed(id, term) && sameArgv(term.argv, old.argv);
+    };
+    if (!eligible()) return;
+    const marker = id.upgrade || splitMarker("feed");
+    const argv = ["bash", "-c", feedCommand(this), marker];
+    const replacement = () => {
+      const matches = terminals().filter(t => localTerminal(t) && sameArgv(t.argv, argv));
+      const t = matches[0];
+      if (matches.length !== 1 || !Number.isFinite(t.created_ms) || !feedLabels(t, id.tab, marker)
+          || t.address === id.terminal || t.address === this.owned.lead?.terminal) return;
+      const pane = this.inTab().find(p => !p.mod && p.terminal === t.address);
+      if (pane && pane.pane !== id.pane && (t.report?.app || pane.app) === "director")
+        return { tab: id.tab, marker, monitor: argv[2], pane: pane.pane, terminal: t.address, created: t.created_ms };
+    };
+    // A split may be published late, even after a reload. Never issue it twice for this identity.
+    if (id.upgrade && !replacement()) return;
+    this.upgradingFeed = true;
+    cx.spawn(async (cx) => {
+      const verified = async () => {
+        const r = await exec("hc", ["get", id.terminal, "--json"], { timeout: 500 });
+        const t = r.code === 0 && JSON.parse(r.stdout);
+        return this.staleFeed(id, t) && sameArgv(t.argv, old.argv)
+          && Number.isSafeInteger(t.pid) && t.pid > 0 && (old.pid == null || old.pid === t.pid)
+          && t.foreground?.pid === t.pid && sameArgv(t.foreground.argv, t.argv)
+          && (t.status === null || t.status?.app === "director");
+      };
+      try {
+        if (!id.upgrade) {
+          if (!await verified()) { this.failedUpgrade = id; return; }
+          if (!eligible()) return;
+          id.upgrade = marker;
+          localStorage.setItem("director.panes", JSON.stringify(this.owned));
+          // Split within the old pane, so removing that pane leaves its neighbours and borders intact.
+          const was = focused()?.pane;
+          run("pane.split", { pane: id.pane, direction: "right", argv });
+          // Herdr focuses the split before publishing its terminal. Wait at most one repair interval.
+          let fresh;
+          for (let i = 0; i < 15 && !fresh; i++) {
+            await cx.sleep(100);
+            fresh = replacement();
+          }
+          if (!fresh || !eligible()) return;
+          if (was && was !== id.pane && focused()?.pane === fresh.pane && this.inTab().some(p => p.pane === was))
+            run("pane.focus", { pane: was });
+        }
+        if (!await verified()) { this.failedUpgrade = id; return; }
+        const fresh = replacement();
+        if (!fresh || !eligible()) return;
+        this.owned.feed = fresh;
+        localStorage.setItem("director.panes", JSON.stringify(this.owned));
+        run("pane.close", { pane: id.pane });
+        // Keep the existing size. syncFeed will restore the selected dev and title on its next turn.
+        if (this.feedPane === id.pane) {
+          this.feedPane = fresh.pane;
+          this.feedShows = null;
+          delete this.live.shown;
+        }
+        this.feedCheck = 0;
+      } catch { this.failedUpgrade = id; }
+      finally { this.upgradingFeed = false; }
     });
   }
   headOf(tab, slot) { return tab.find((p) => p.mod === MOD && (p.name === HEAD[slot] || OLD_HEAD[slot].includes(p.name))); }
@@ -3220,12 +3329,13 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (!want && files()) steps.push(() => { const f = files(); if (f) run("pane.close", { pane: f.pane }); }, () => !files());
     const split = (slot, anchor, direction) => {
       steps.push(() => {
-        const pane = anchor(), marker = `director-${slot}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const pane = anchor(), marker = splitMarker(slot);
         // An explicit Exit leaves the replacement shell waiting for Start lead.
         const argv = slot === "feed" ? ["bash", "-c", feedCommand(this)] : this.afterExit?.folder === this.folder()
           ? ["bash", "-c", 'exec "${SHELL:-bash}" -i'] : this.leadArgv();
         // bash -c takes the following argument as $0. It survives in the core's original argv.
         this.owned[slot] = { tab: me.tab, marker };
+        if (slot === "feed") this.owned.feed.monitor = argv[2];
         localStorage.setItem("director.panes", JSON.stringify(this.owned));
         run("pane.split", { direction, pane: pane.pane, argv: [...argv, marker] });
       }, () => {
