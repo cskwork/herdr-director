@@ -1,0 +1,48 @@
+name: 한국어판 동기화
+
+'on':
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ko-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'cskwork/herdr-director'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ko
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 원본 최신 릴리스 반영
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          before=$(git rev-parse HEAD)
+          ko/sync.sh | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ $(git rev-parse HEAD) != "$before" ]]; then echo "changed=1" >> "$GITHUB_ENV"; fi
+      - name: 원본 화면 테스트
+        if: env.changed
+        run: node --test --test-concurrency=2 tests/*.mjs
+      - name: 푸시
+        # 태그가 있어야 Director의 업데이트 버튼이 새 버전을 알아본다. ko만 직접 올린 경우에는 빠진 태그를 채운다.
+        run: |
+          tag="v$(cat VERSION)"
+          if [[ -n "${changed:-}" ]]; then
+            git push --atomic origin HEAD:ko "refs/tags/$tag"
+          elif [[ -z $(git ls-remote --tags origin "refs/tags/$tag") ]]; then
+            git push origin "HEAD:refs/tags/$tag"
+          fi

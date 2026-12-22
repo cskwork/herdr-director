@@ -1,5 +1,5 @@
-import { Background, PathBuilder, div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { Background, PathBuilder } from "gpui-kit"; import { div } from "./ko.js";
+import { h_flex, v_flex } from "./ko.js";
 import { accentHex } from "./accent.js";
 import { radius } from "./director.js";
 

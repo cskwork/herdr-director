@@ -11,8 +11,8 @@
 import { agentTile, badge, button, smallButton, data, engineIcon, hover, iconButton, initControls, navTab, paneBanner, paneIcon, progressBar, releaseControls, transition } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius } from "./director.js";
 import { directorTheme } from "./theme.js";
-import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input, InputState } from "gpui-base";
+import { svg } from "gpui-kit"; import { div } from "./ko.js";
+import { v_virtual_list, Scrollbar, VirtualListScrollHandle, Input } from "gpui-base"; import { h_flex, v_flex, InputState } from "./ko.js";
 import { exec, openOverlay, props, run, settings, terminals, watchFolder } from "herdr";
 import { READ, EMPTY_TREE, RANK, parseWorktrees, parseNumstatZ, parseNameStatusZ, parseStatusZ, parseCounts, totals, devWorktree, stateOf as fileState } from "./gitstat.js";
 import { openEditor } from "./editor.js";

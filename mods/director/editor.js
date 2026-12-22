@@ -10,8 +10,8 @@
 import { badge, button, smallButton, data, directorMark, initControls, releaseControls } from "./components.js";
 import { radius } from "./director.js";
 import { directorTheme } from "./theme.js";
-import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, Input, InputState } from "gpui-base";
+import { svg } from "gpui-kit"; import { div } from "./ko.js";
+import { Editor, EditorState, Input } from "gpui-base"; import { v_flex, h_flex, InputState } from "./ko.js";
 import { exec, props, readTextFile, writeTextFile, watchFolder, settings, shared, setShared, terminals, home, appHome, nextCommand, openOverlay, closeOverlay, window } from "herdr";
 import { READ, parseWorktrees, devWorktree } from "./gitstat.js";
 

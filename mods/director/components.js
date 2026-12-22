@@ -1,7 +1,7 @@
 // GPUI builders. The owning view holds hover and keyboard focus. See RECIPE.md.
 import { settings } from "herdr";
-import { div, image, svg } from "gpui-kit";
-import { h_flex, v_flex, Switch } from "gpui-base";
+import { image, svg } from "gpui-kit"; import { div, translate } from "./ko.js";
+import { Switch } from "gpui-base"; import { h_flex, v_flex } from "./ko.js";
 import { agentIdentity, buttonSize, motionMs, paneHeader, radius, type } from "./director.js";
 
 const row = () => h_flex().items_center().gap(8).min_w(0);
@@ -16,6 +16,7 @@ export const paneIcon = (t, name) => directorIcon(t, name, t.secondary, 18);
 const label = (t, text, size = type.control) => div().font_family(t.type.ui).text_size(size).child(String(text));
 export const data = (t, text, size = type.code) => label(t, text, size).font_family(t.type.data);
 export function sectionLabel(t, text) {
+  text = typeof translate === "function" ? translate(text) : text;
   // GPUI has no tracking, and Menlo renders even a thin space at full width.
   // Keep the spoken label intact and use a 1px gap only inside each word.
   return h_flex().gap(7).font_family(t.type.data).text_size(12).font_semibold().text_color(t.muted)

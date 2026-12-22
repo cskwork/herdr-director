@@ -7,8 +7,8 @@
  * Call poll(cx) on mount and every 500 ms while visible (reads at most every 2 s).
  * Notify on dev changes, defer project switches during edits and call close() on Board teardown.
  */
-import { div } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState, NumberInput, Popup, Radio, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
+import { div } from "./ko.js";
+import { Input, NumberInput, Popup, Radio, ScrollHandle, Select, Textarea } from "gpui-base"; import { h_flex, v_flex, InputState, TextareaState } from "./ko.js";
 import { exec, appHome, props, settings, terminals } from "herdr";
 import { agentIdentity, buttonSize, devEngine, devTerminalName, motionMs, radius, type, validDevSlug } from "./director.js";
 import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, emptyState, engineIcon, focusRing, iconButton, initControls, menuList, navTab, progressBar, releaseControls, sectionLabel, smallButton, statusPillColor, toast, transition } from "./components.js";

@@ -1,7 +1,7 @@
 // The lead header grows into this view. Only the composer can request a terminal send.
 import { settings } from "herdr";
-import { div } from "gpui-kit";
-import { h_flex, v_flex, Input } from "gpui-base";
+import { div } from "./ko.js";
+import { Input } from "gpui-base"; import { h_flex, v_flex } from "./ko.js";
 import { button, smallButton, card, emptyState, engineIcon, sectionLabel, statusPill } from "./components.js";
 import { TicketsPart } from "./tickets.js";
 import { buttonSize, radius, type } from "./director.js";
