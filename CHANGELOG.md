@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.61] - 2026-12-22
+
+- Keep the last dropdown option visible in short windows (91d24e6)
+- Add a mouse and keyboard accent picker to Settings (55f7831)
+
 ## [0.1.60] - 2026-12-22
 
 - Refresh verified Dev team feeds after monitor updates (5327e97)
