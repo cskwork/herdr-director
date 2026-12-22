@@ -2860,3 +2860,14 @@ def test_away_checks_inbox_delivery_only(inbox_dev, tmp_path_factory, monkeypatc
     assert cd.main(["note", "x", "Save for later"]) == 0
     assert cd.main(deliver) == 1
     assert len(hc.sent("send")) == 1
+
+
+@pytest.mark.parametrize("engine", ["claude", "codex", "agy"])
+def test_new_catalog_values_pass_through_dry_run(settings, monkeypatch, capsys, engine):
+    settings.write(state={"projects": {settings.root: {"dev": {"engine": engine}}}})
+    monkeypatch.setattr(cd, "project_root", lambda cwd: settings.root)
+    assert cd.main(["start", "probe", "--cwd", str(settings.tmp), "--engine", engine, "--dry-run",
+                    "--model", "next-model", "--effort", "deep-v2"]) == 0
+    args = _dev_argv(shlex.split(capsys.readouterr().out), engine)
+    assert "next-model" in args
+    assert ('model_reasoning_effort="deep-v2"' if engine == "codex" else "deep-v2") in args

@@ -86,11 +86,10 @@ with Codex 0.178), hence off by default.
   matching `rules[].prefix` with that key, the top-level `<key>`, `engines.<key>.command`, then
   Herdr's `run`. Command strings use
   shell word splitting (`shlex`) and the same leading environment assignment expansion as Claude and Codex.
-- `models`: per-engine lists of the model names Settings offers as choices (after `default`, the engine's own
-  default model). Each key is optional and must be an array of strings; when absent, Claude offers `opus`,
-  `sonnet`, `haiku`, Codex offers only `default` and Antigravity offers the ids `agy models` lists
-  (`director-status models --engine agy`, labels shown). Any other value pauses the lead with
-  `Invalid model list in config.json`. The chosen name is passed as is (`--model <m>` / `-m <m>`).
+- `models` optionally pins model IDs per full engine. After **Default**, Settings shows those IDs in
+  config order, then the remaining live choices, then any unlisted saved ID. Duplicates appear once.
+  Each entry must be an array of strings. Invalid lists pause the lead with
+  `Invalid model list in config.json`. Director passes the ID unchanged (`--model <m>` / `-m <m>`).
 - `accounts`: extra account folders per engine, see Accounts.
 - `shared_instructions` optionally replaces the instruction paths in `director-dev context` (see Shared lead context).
 
@@ -148,9 +147,9 @@ fields into the current project and reports conflicting edits. A final expected-
   An environment override, where supported, wins over the agent command. A nonempty basic command
   uses the same shell word splitting and assignment expansion as config and overrides all config
   commands. An empty command falls back to config, then Herdr's `run`.
-- `model`: empty = the engine's default. `effort`: `""|low|medium|high|xhigh`, plus `max` for Claude (Codex
-  `model_reasoning_effort`; Claude: Claude Code's own `--effort`), and `none|low|medium|high|xhigh|max` for
-  Antigravity (`agy --effort`).
+- Empty `model` or `effort` leaves that choice to the engine. Settings takes effort levels from
+  the selected model or the engine catalog. Full engines pass new values through to Codex
+  (`model_reasoning_effort`), Claude Code or Antigravity (`--effort`).
 - `mode` for devs resolves in order from `--mode`, the agent's mode, `dev.mode`, then `yolo`.
   Full engines use `yolo` for unattended operation or `safe` for the engine's default approvals.
   The lead answers approval prompts (exit 3 of `ask`). See the flags below for basic engines.
@@ -249,7 +248,8 @@ unverified CLI versions, Antigravity and basic engines cannot launch with `auto`
 
 For Claude and Codex, `director-dev engines --json` adds `auto_flags` (the native argv above when
 verified, otherwise `[]`) and `auto_error` (empty or a reason). Settings offers Engine review only
-when verified. An unavailable saved choice stays visible as a warning until changed. Both launch
+when verified. It also checks the selected Claude model for an explicit `auto_permission_mode`
+of `unavailable`. An unavailable saved choice stays visible as a warning until changed. Both launch
 and dry run pin the CLI path checked with local help and refuse an unsupported mode with exit 2
 before contacting Herdr. There is no automatic retry with another profile.
 
@@ -1343,7 +1343,7 @@ Only a numeric redraw revision (`director.rev`) is published for these changes. 
 clears the old `director.status.*` and `director.shown` records in Herdr's persistent shared store.
 
 The lead header and dev cards show the session's plan limits. The Devs header shows each allowed
-full engine's account usage (Claude Code 5h and week, Codex week, Antigravity day and week) and omits it in
+full engine's reported account usage and omits it in
 multi-account mode. On both one-line and two-line banners,
 usage takes priority over other figures. Narrow banners replace remaining-usage bars with rounded
 percentages used (`5h`, `wk`). Both forms keep the reported percentage and available reset time on hover.
@@ -1426,13 +1426,14 @@ Status cache and snapshot writes use private, unique files in the destination di
   (`{"dir": "~/.gemini/antigravity-cli" resolved, "label": <email of the newest applyAuthResult line of
   log/cli-*.log, else "default">, "default": true}`). `limits` as in `--profile agy`.
 
-### `director-status defaults --engine claude|codex|agy [--account DIR|default] [--json]`
+### `director-status defaults --engine claude|codex|agy [--account DIR|default] [--no-identity] [--json]`
 
 Predict the model and effort of a new session without model or effort flags. Prints JSON with or
 without `--json`, exits 0 and writes no cache. `account` has the same shape as in Status. Without
 `--account`, use `CLAUDE_CONFIG_DIR` or `CODEX_HOME` if set. Pass `--account default` for the
 Director default account (`~/.claude` or `~/.codex`), even when the caller uses a different account.
 An explicit `--account DIR` with a missing folder also uses this default.
+With `--no-identity`, Claude and Codex return only `account.dir` and skip account label lookup.
 
 ```json
 {
@@ -1444,9 +1445,9 @@ An explicit `--account DIR` with a missing folder also uses this default.
 ```
 
 - Claude uses the account's `settings.json` model, then inherited `ANTHROPIC_MODEL` (both
-  `settings`). For a family alias such as `opus`, keep the configured alias in `model`. If the
-  latest account session reports a matching version, use it for the display label and as a
-  second model key for effort. Model-specific effort precedes top-level `effortLevel`.
+  `settings`). For a family alias such as `opus`, keep the configured alias in `model`. Use its
+  catalog target for the display label and as a second model key for effort.
+  Fall back to the latest matching session when no target is known. Model-specific effort precedes top-level `effortLevel`.
 - Codex uses `model` and `model_reasoning_effort` in the account's `config.toml` (`config`),
   with overrides from the selected profile.
 - Antigravity ignores `--account` (one account). `model_label` = `settings.json`'s `model` (a label) as the CLI
@@ -1468,7 +1469,7 @@ What a role would run on before any of its sessions exists (the Devs banner with
 `account` = resolved DIR (omitted, missing or `default` uses `~/.claude` / `~/.codex`), labelled as in Status. `limits` = the account's last known usage:
 Codex uses the most recently modified rollout with usable limits across all date folders in `<home>/sessions`,
 caching results by file identity, size and modification time. Claude uses the newest `director-statusline`
-snapshot whose `transcript_path` lies in DIR (5h and week). A window whose `resets_at` has passed reads 0 % with
+snapshot whose `transcript_path` lies in DIR. A window whose `resets_at` has passed reads 0 % with
 `resets_at` null. Unknown engine: every field null.
 
 `--profile agy` (`--account` ignored): its one account and the limits of `agy usage --json`: each
@@ -1480,11 +1481,27 @@ form "<group>\t<limit>\t<N>% remaining\t<reset>" is the fallback). They come fro
 never waits for agy. The agy executable is `$DIRECTOR_AGY`, else config.json's top-level `"agy"` command cut after
 its `agy`/`antigravity` word (a launcher such as `mise x -- agy` stays), else `agy` on PATH; none → limits null.
 
-### `director-status models --engine agy [--refresh] [--json]`
+### `director-status models --engine claude|codex|agy [--account DIR|default] [--refresh] [--details] [--json]`
 
-Prints `[{"id": "…", "label": "…"}]`, the rows of `agy models` ("id<TAB>label"), cached a day in
-`$XDG_CACHE_HOME/director/agy-models.json` (`--refresh` asks again; a failure keeps the cache; none → `[]`). Settings
-calls it in the background for Antigravity's Model choices (ids passed as `--model`, labels shown).
+Prints `[{"id": "…", "label": "…"}]`. With `--details`, prints an object with `models`, engine-wide
+`efforts`, `effort_fallback` and `source`. A model can supply its own `efforts` (empty means Default only),
+`default_effort`, `window` in tokens, `auto_unavailable` and alias `target`. This lookup needs no credentials.
+Account selection follows
+`defaults`, except a missing explicit folder yields fallback choices only. Settings rereads lists
+asynchronously on open and on engine or effective account changes.
+
+- Codex uses entries with visibility `list` in the account's `models_cache.json`, including
+  `supported_reasoning_levels`, display names and context windows.
+- Claude uses the newest usable `cache/model-catalog/*.json` under that account, including
+  `catalog.config.models`, alias targets, runtime metadata and the effort vocabulary. A companion
+  with the same fetch timestamp can supply missing details. Extra options come from
+  `additionalModelOptionsCache` in the account's `.claude.json` (also `~/.claude.json` for the default).
+  Without a catalog, Settings offers family aliases. Session labels and window sizes take precedence
+  over catalog metadata for both engines.
+- Antigravity uses the rows of `agy models` ("id<TAB>label"), cached a day in
+  `$XDG_CACHE_HOME/director/agy-models.json`. Settings passes `--refresh` to ask again and reads
+  effort choices from `agy --help`. A failed refresh keeps the last list and identifies it as cached.
+  Engines without known aliases still offer Default and configured or saved IDs.
 
 ## `director-open [--menu] [--home DIR]`
 

@@ -68,6 +68,11 @@ export default class UiTest extends Director {
         }
         cx.notify();
       }
+      if (u.models && this.ready && !this.modelSet && (!u.agent || this.agentSet)) {
+        this.modelSet = true;
+        this.openSelect = `s-${u.models}-model`;
+        cx.notify();
+      }
       if (u.agent && this.engines && !this.agentSet) {
         this.agentSet = true;
         this.selectedAgent = u.agent;

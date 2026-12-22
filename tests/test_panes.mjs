@@ -2165,6 +2165,7 @@ test("Settings resolves defaults asynchronously per engine and effective account
   const popup = h.init({ ...space, part: "settings" });
   await h.drain();
   h.exec = (cmd, args) => {
+    if (args[1] === "models") return { code: 0, stdout: '{"models":[]}' };
     if (cmd === "test") return { code: 0 };
     calls.push([...args]);
     const model_label = args[3] === "claude" ? "Opus 5.5" : args[5] === "/lead" ? "GPT Lead"
@@ -2179,7 +2180,7 @@ test("Settings resolves defaults asynchronously per engine and effective account
   await h.drain();
   assert.ok(h.labels.includes("Same as lead · lead"));
   assert.deepEqual(calls, [
-    ["/app/mods/director/bin/director-status", "defaults", "--engine", "codex", "--account", "/lead", "--json"]]);
+    ["/app/mods/director/bin/director-status", "defaults", "--engine", "codex", "--account", "/lead", "--json", "--no-identity"]]);
   assert.deepEqual(render(), ["Default (GPT Lead)", "Default (high)", "Default (GPT Lead)", "Default (high)"]);
   click("s-dev-multi");
   render();
@@ -2196,7 +2197,7 @@ test("Settings resolves defaults asynchronously per engine and effective account
   click("s-lead-e-claude");
   assert.ok(render().includes("Default (Opus 5.5)"));
   await h.drain();
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 5);
   assert.equal(popup.draft.dev.agents.codex.model, "");
   assert.equal(popup.draft.lead.effort, "");
   assert.doesNotMatch(JSON.stringify(h.published), /GPT|Opus|\/extra/);
@@ -2208,6 +2209,7 @@ test("missing account folders use the engine default and failed lookups retry wi
   const popup = h.init({ ...space, part: "settings" });
   await h.drain();
   h.exec = (cmd, args) => {
+    if (args[1] === "models") return { code: 0, stdout: '{"models":[]}' };
     if (cmd === "test") return { code: 1 };
     if (args[3] === "codex") return { code: 0, stdout: '{"model_label":null,"effort":"default"}' };
     calls.push(args[5]);
@@ -2327,15 +2329,21 @@ test("full agents retain separate choices and enforce the account gate in both t
   await h.drain();
   const accounts = ["default", "lead", "other"].map(label => ({ label, dir: "/" + label, default: label === "default" }));
   popup.accounts = { claude: accounts };
-  const render = () => popup.renderSettings(ui);
+  h.exec = (_, args) => args[1] === "models" ? { code: 0, stdout: JSON.stringify(args[3] === "codex"
+    ? { models: [], efforts: ["medium", "xhigh"] }
+    : { models: [{ id: "sonnet" }], efforts: ["low", "max"] }) } : { code: 1 };
+  const render = () => popup.renderSettings(ui, h.cx);
   const click = id => h.clicks[id]({}, h.cx);
   render();
+  await h.drain();
   const resize = (width, height) => h.controls["director-settings"].on_size_change({ width, height }, h.cx);
   resize(1100, 900);
   render();
   assert.equal(h.controls["s-dev-list"].max_h, 680);
   for (const role of ["lead", "dev"]) assert.equal(h.controls[`s-${role}-account-field`].max_w, 360);
-  click("s-dev-m-small");
+  click("s-dev-model-trigger");
+  render();
+  click("s-dev-model-2");
   click("s-dev-f-xhigh");
   click("s-dev-agent-claude");
   resize(540, 500);
@@ -2343,7 +2351,10 @@ test("full agents retain separate choices and enforce the account gate in both t
   assert.equal(h.controls["s-dev-list"].max_h, 150);
   assert.equal(popup.draft.dev.agents.claude.model, "haiku");
   h.controls["s-dev-allowed"].on_change(true, h.cx);
-  click("s-dev-m-sonnet");
+  await h.drain();
+  click("s-dev-model-trigger");
+  render();
+  click("s-dev-model-1");
   click("s-dev-f-max");
   click("s-dev-o-safe");
   assert.ok(h.labels.includes("Same as lead · lead"));
@@ -2841,7 +2852,10 @@ test("agent edits merge by field, preserve unknowns and reject competing edits",
   save({ effort: "low" });
   const popup = h.init({ ...space, part: "settings" });
   await h.drain();
-  popup.renderSettings(ui);
+  h.exec = (_, args) => args[1] === "models" ? { code: 0, stdout: '{"models":[],"efforts":["high"]}' } : { code: 1 };
+  popup.renderSettings(ui, h.cx);
+  await h.drain();
+  popup.renderSettings(ui, h.cx);
   const agent = popup.draft.dev.agents.codex;
   assert.equal(agent.model, "");
   assert.equal(agent.account, "");
@@ -3114,8 +3128,11 @@ test("Antigravity: the catalog alias is agy, with agy models, its efforts and mo
   h.exec = (cmd, args) => {
     if (cmd === "test") return { code: 0 };
     calls.push(args.slice(1, 4));
-    if (args[1] === "models") return { code: 0, stdout: JSON.stringify([{ id: "model-a-high", label: "Model A (High)" },
-      { id: "model-a-low", label: "Model A (Low)" }]) };
+    if (args[1] === "models") {
+      assert.ok(args.includes("--refresh") && args.includes("--details"));
+      return { code: 0, stdout: JSON.stringify({ source: "agy", efforts: ["none", "low", "high", "max"],
+        models: [{ id: "model-a-high", label: "Model A (High)" }, { id: "model-a-low", label: "Model A (Low)" }] }) };
+    }
     return { code: 0, stdout: JSON.stringify({ model_label: "Model A (High)", effort: "high", auth: "Signed in with Google",
       account: { dir: "/home/test/.gemini/antigravity-cli", label: "user@example.com", default: true } }) };
   };
@@ -3129,18 +3146,20 @@ test("Antigravity: the catalog alias is agy, with agy models, its efforts and mo
   assert.ok(render().includes("model-a-low"));
   assert.ok(h.labels.includes("Loading agy models…"));
   await h.drain();
+  render();
+  click("s-dev-model-trigger");
   const labels = render();
-  for (const label of ["Default (Model A (High))", "Model A (High)", "Model A (Low)", "Default (high)", "none", "max",
-    "user@example.com", "· one account", "Signed in with Google", "Models from agy models (refreshed daily)."])
+  for (const label of ["Default (Model A (High))", "Model A (High)", "Model A (Low)", "Default (low)", "none", "max",
+    "user@example.com", "· one account", "Signed in with Google", "Models from agy models."])
     assert.ok(labels.includes(label), label);
-  assert.ok(!labels.includes("model-a-low"));
+  assert.equal(h.controls["s-dev-model-2"].aria_selected, true);
   assert.ok(!labels.some(l => l.startsWith("Multiple account devs")));
   assert.equal(h.clicks["s-dev-account-trigger"], undefined);
   assert.match(h.tips["s-dev-o-yolo"], /^Skip permissions · --dangerously-skip-permissions/);
   assert.match(h.tips["s-dev-o-safe"], /^Agent mode · /);
-  assert.deepEqual(calls.filter(c => c[0] === "models").map(c => [...c]), [["models", "--engine", "agy"]]);
+  assert.deepEqual(calls.filter(c => c[0] === "models" && c[2] === "agy").map(c => [...c]), [["models", "--engine", "agy"]]);
   assert.equal(h.clicks["s-lead-e-agy"], undefined, "Antigravity cannot lead");
-  click("s-dev-m-model-a-high");
+  click("s-dev-model-1");
   click("s-dev-f-none");
   click("s-dev-o-yolo");
   render();
@@ -3186,7 +3205,7 @@ test("Antigravity model list settles on failure, empty output and timeout instea
   const rejected = await runCase(() => { throw new Error("timeout"); });
   assert.ok(rejected.includes("Could not load agy models."));
   assert.ok(!rejected.includes("Loading agy models…"));
-  const empty = await runCase(() => ({ code: 0, stdout: "[]" }));
+  const empty = await runCase(() => ({ code: 0, stdout: '{"models":[]}' }));
   assert.ok(empty.includes("No models returned by agy models."));
   assert.ok(!empty.includes("Loading agy models…"));
 });
@@ -4018,4 +4037,120 @@ test("Director layout asks before cloning, cancels cleanly and offers refresh or
   click("s-layout-off");
   await h.drain();
   assert.equal(actions.at(-1), "disable-main");
+});
+
+test("model dropdown keeps saved IDs, merges pins with live choices and follows keyboard selection", async () => {
+  const h = host();
+  h.files[config] = JSON.stringify({ models: { codex: ["pinned", "large", "pinned"] } });
+  h.files[state] = JSON.stringify({ projects: { "/project": {
+    lead: { engine: "codex", model: "retired", effort: "deep" },
+    dev: { engine: "codex", agents: { codex: { model: "large" } } },
+  } } });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  const render = () => { h.labels.length = 0; popup.render(h.cx); return [...h.labels]; };
+  const click = id => h.clicks[id]({}, h.cx);
+  const calls = [];
+  h.exec = (_, args) => {
+    if (args[1] === "defaults") return { code: 0, stdout: '{"model":"large","model_label":"Large"}' };
+    calls.push(args.slice(1));
+    return { code: 0, stdout: JSON.stringify({ source: args[3], efforts: ["deep", "fast"], models: [
+      { id: "large", label: "Large", efforts: ["deep"], default_effort: "deep" },
+      { id: "small", label: "Small", efforts: ["fast"], default_effort: "fast" },
+      { id: "tiny", label: "Tiny", efforts: [] },
+    ] }) };
+  };
+  assert.ok(render().includes("retired"));
+  click("s-lead-model-trigger");
+  render();
+  await h.drain();
+  const all = render();
+  assert.equal(calls.filter(a => a[2] === "codex").length, 1);
+  assert.equal(h.controls["s-lead-model-field"].max_w, 360);
+  assert.ok(all.includes("Default (Large)") && all.includes("Default (deep)"));
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map(i => h.tips[`s-lead-model-${i}`].split(" · ")[0]),
+    ["Default (Large)", "pinned", "Large", "Small", "Tiny", "retired"]);
+  assert.equal(h.controls["s-lead-model-5"].aria_selected, true);
+  assert.equal(h.controls["s-lead-model-6"], undefined);
+  h.controls["s-lead-model-list"].on_key_down({ key: "up" }, h.cx);
+  render();
+  h.controls["s-lead-model-list"].on_key_down({ key: "up" }, h.cx);
+  render();
+  h.controls["s-lead-model"].on_confirm({}, h.cx);
+  assert.equal(popup.draft.lead.model, "small");
+  assert.equal(popup.draft.lead.effort, "");
+  const small = render();
+  assert.ok(small.includes("Default (fast)") && small.includes("fast"));
+  assert.equal(popup.draft.dev.agents.codex.model, "large");
+  click("s-lead-model-trigger");
+  render();
+  click("s-lead-model-4");
+  assert.ok(!render().includes("fast"));
+  await popup.saveRoles(popup.draft);
+  assert.equal(JSON.parse(h.files[state]).projects["/project"].lead.model, "tiny");
+});
+
+test("reopening Settings and switching accounts reread catalogs and ignore a late reply", async () => {
+  const h = host(), calls = [];
+  h.files[state] = JSON.stringify({ projects: { "/project": {
+    lead: { engine: "claude", account: "/one", model: "saved" }, dev: { engine: "claude", model: "saved" },
+  } } });
+  h.engines = [{ key: "claude", name: "Claude", support: "full", installed: true, allowed: true, default: true }];
+  const open = async () => {
+    const popup = h.init({ ...space, part: "settings" });
+    await h.drain();
+    popup.accounts = { claude: ["default", "one", "two"].map(label => ({ dir: "/" + label, label, default: label === "default" })) };
+    return popup;
+  };
+  let popup = await open(), resolve;
+  const render = () => { h.labels.length = 0; popup.render(h.cx); return [...h.labels]; };
+  const click = id => h.clicks[id]({}, h.cx);
+  const result = name => ({ code: 0, stdout: JSON.stringify({ source: "claude", models: [{ id: "saved", label: name }] }) });
+  h.exec = (_, args) => {
+    if (args[1] !== "models" || args[3] !== "claude") return { code: 0, stdout: "{}" };
+    calls.push(args[5]);
+    if (calls.length === 1) return new Promise(done => { resolve = done; });
+    return result(args[5] === "/two" ? "Second" : "Fresh");
+  };
+  render();
+  click("s-lead-account-trigger");
+  render();
+  click("s-lead-account-2");
+  render();
+  await new Promise(done => setImmediate(done));
+  assert.equal(render().filter(x => x === "Second").length, 2);
+  click("s-lead-account-trigger");
+  render();
+  click("s-lead-account-1");
+  assert.ok(!render().includes("Second"));
+  await new Promise(done => setImmediate(done));
+  resolve(result("Obsolete"));
+  await h.drain();
+  assert.equal(render().filter(x => x === "Fresh").length, 2);
+  popup = await open();
+  render();
+  await h.drain();
+  assert.deepEqual(calls, ["/one", "/two", "/one", "/one"]);
+  assert.doesNotMatch(JSON.stringify(h.published), /Fresh|Second|Obsolete/);
+});
+
+test("model capabilities can rule out Engine review without silently changing dev permissions", async () => {
+  const h = host();
+  h.engines = [{ key: "claude", name: "Claude", installed: true, allowed: true, default: true,
+    auto_flags: ["--permission-mode", "auto"] }];
+  h.files[state] = JSON.stringify({ projects: { "/project": { dev: { engine: "claude",
+    agents: { claude: { model: "lite", mode: "auto" } } } } } });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  h.exec = (_, args) => args[1] === "models" ? { code: 0, stdout: JSON.stringify({ source: "claude",
+    models: [{ id: "lite", auto_unavailable: true, efforts: [] }], efforts: ["extra"] }) } : { code: 1 };
+  popup.render(h.cx);
+  await h.drain();
+  h.labels.length = 0;
+  delete h.clicks["s-dev-o-auto"];
+  popup.render(h.cx);
+  assert.ok(h.labels.includes("Engine review unavailable for this model."));
+  assert.equal(h.clicks["s-dev-o-auto"], undefined);
+  assert.equal(h.clicks["s-dev-f-extra"], undefined);
+  assert.equal(popup.draft.dev.agents.claude.mode, "auto");
 });

@@ -204,7 +204,7 @@ The tab has four regions; every pane is a copy of the `director` mod except the 
    - The second line shows the model, `effort: high` (Claude) or `reasoning: high` (Codex) pill, the
      access pill (`Bypass permissions`, `Full access`… with an `ansi1` border when nothing is asked), a 46×6px
      context meter (`ansi2` up to 60%, `ansi3` to 85%, `ansi1` above) with its percent, the session cost
-     (`$1.60`, Claude only), usage bars `5h` and `week` (Claude) or `week` (Codex; Antigravity, which can add `day`): 38×7px tracks showing what is
+     (`$1.60`, Claude only), up to two usage bars for reported windows with 38×7px tracks showing what is
      left, then the token total (Codex) or a `skill: <name>` pill (Claude). Narrow banners prioritize usage
      and show percentages used instead of bars. Limits stay dim below 70% usage and turn amber at 70% and red at 90%.
 3. **Dev team** (right half, balanced with the lead in terminal columns). The `Dev team` header
@@ -362,8 +362,12 @@ an icon and an **Allowed** checkbox. **Use by default** also allows the agent. T
 the current choice. Choose another default before disallowing it. The first save records the explicit list
 of allowed agents and copies the original default's settings to its entry in `dev.agents`.
 
-- **Full support** includes Model, Effort/Reasoning, Permissions/Approvals and Account. Account selectors
-  are at most 360px wide. Model and effort choices show the selected account's defaults, for example
+- **Full support** includes Model, Effort/Reasoning, Permissions/Approvals and Account. Model and Account
+  use the same dropdown, at most 360px wide. Opening Settings or switching engines or accounts
+  refreshes models in the background. The note below Model identifies the catalog or fallback.
+  Configured IDs come after Default and before the remaining models. Saved IDs stay selectable.
+  Effort follows the selected model, with the engine’s choices as a fallback. Model and effort
+  show the selected account's defaults, for example
   **Default (Opus 5.5)** and **Default (high)**. They read **Default** while loading or when unknown.
   On the lead’s engine, Account reads **Same as lead · <label>** and is read-only while multiple accounts
   are off. The label, model and effort defaults, Dev Team tooltip and Plan usage follow the lead’s effective
@@ -372,8 +376,8 @@ of allowed agents and copies the original default's settings to its entry in `de
   Expand **Multiple account devs** below Account to read the warning. Tick **I have read and understood**
   before enabling the switch.
 - **Antigravity** (`agy`, devs only) is a full agent too. Its Model choices are the labels of `agy models`
-  (loaded in the background: **Loading agy models…**, then **Models from agy models (refreshed daily).**), Effort
-  adds `none`, and hovering **Auto-approve** / **Ask first** shows **Skip permissions** / **Agent mode**. Account is
+  (from **Loading agy models…** to **Models from agy models.**). Effort comes from `agy --help`.
+  Hovering **Auto-approve** / **Ask first** shows **Skip permissions** / **Agent mode**. Account is
   a read-only line, the signed-in account and **· one account**, plus a **Sign-in** line (e.g. **Signed in with
   Google**) when Director can verify it. No Multiple account devs section. It cannot lead.
 - **Basic support** offers Mode and an optional Command. An empty field uses the configured or catalog
@@ -393,6 +397,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Model and effort** in the lead header and live dev cards preview the role's settings until the terminal
   reports its own values. The **Start lead** tooltip also previews the selected model. Director looks up
   defaults in the background with `director-status defaults` and reuses them for three minutes per engine and account.
+  Settings requests fresh defaults when opened and when the effective engine or account changes.
 - **Opening**: palette → **Director**, or New tab → **Director**. One Director tab per space: opening it again
   selects the existing tab. In a remote space it shows "Director needs a local space. Remote spaces are not
   supported." The first open builds the layout (one pane action per 150 ms step) and focuses the lead.

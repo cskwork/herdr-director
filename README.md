@@ -382,6 +382,13 @@ the copy, Director keeps it. Switch back in Herdr’s layout picker and review y
 ![Director Settings in light mode with lead and dev engines, permissions and integration controls](docs/screenshots/settings.png)
 
 - Under **Tech lead**, choose Claude Code or Codex and set the account, model, effort and permissions.
+- For the lead and fully supported devs, **Model** opens a list for the selected account.
+  Director refreshes it in the background when Settings opens and when you switch engines or accounts.
+  **Default** shows the engine’s choice when known. **Effort** or **Reasoning** follows the selected model.
+  Changing models clears an incompatible effort choice. A saved model stays selected if it disappears.
+- Claude Code and Codex use their local catalogs. Antigravity runs `agy models` again, which contacts Google.
+  The note below **Model** tells you when Director is using fallback choices. To pin IDs after **Default**,
+  add them to `models` in `config.json`. Director keeps the rest of the catalog visible.
 - **Tech lead → Wake on events** is on by default for each project. Each wake can use your agent plan.
   Untick it and click **Save** to suspend automatic reminders without restarting the lead.
 - **Tech lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
@@ -470,9 +477,9 @@ This list replaces the defaults. Use `[]` to omit instructions. See the [limits 
 
 ### Usage limits
 
-The bars in the lead header and on each dev card show how much of each plan limit is **used**: five
-hours and one week for Claude Code and Codex, the weekly limit (and a daily one when available) for
-Antigravity. In narrow panes they shrink to `5h 41%` and `wk 63%`. Hover for exact figures, reset times and a
+The lead header and each dev card show how much of the reported plan limits is **used**.
+Up to two windows fit in a banner, with five-hour, daily and weekly windows shown first.
+In narrow panes they shrink to `5h 41%` and `wk 63%`. Hover for exact figures, reset times and a
 verdict on your pace. In the Dev team header, usage appears only when you hover over an agent badge.
 The **Plan usage** card at the bottom of the Inspector lists every account in use.
 
@@ -701,6 +708,7 @@ never read or touched.
 scripts/ui-sandbox start
 scripts/ui-sandbox view list          # or: view board, view files
 scripts/ui-sandbox open settings      # views that need a click: settings, form, tickets, board
+scripts/ui-sandbox open settings --agent codex --models dev  # show the dev model menu
 scripts/ui-sandbox size narrow        # or: size wide, size demo
 scripts/ui-sandbox shot board.png
 scripts/ui-sandbox stop               # close the window, end its core, delete the sandbox

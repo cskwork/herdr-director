@@ -2,8 +2,8 @@
 """director-status: live status of Director terminals (lead and devs), for the mod's headers.
 
     director-status <terminal>...      prints {"<terminal>": Status, ...} (see CONTRACT.md, "Status")
-    director-status defaults --engine claude|codex|agy [--account DIR|default] [--json]
-    director-status models --engine agy [--refresh] [--json]
+    director-status defaults --engine claude|codex|agy [--account DIR|default] [--no-identity] [--json]
+    director-status models --engine claude|codex|agy [--account DIR|default] [--refresh] [--details] [--json]
 
 Never fails: an unknown terminal or an unreadable file gives `null` fields, never an error, and the exit code is 0.
 Read-only on every file it looks at, except its own cache (`$XDG_CACHE_HOME/director/status-cache.json`).
@@ -52,10 +52,8 @@ Context used
 
 Context window of a Claude model, first that applies: the snapshot's `context_window.context_window_size` (Claude
 Code's own value: always right); a size written in the model id / name (`[1m]`, `(1M context)`, as ccstatusline
-parses it); the MODEL_WINDOWS table (models whose standard window is not 200k: Opus 5.x reports 1,000,000, measured
-from Claude Code 2.1.349's statusline JSON on 2026-12-17; the `opus` alias points to it today); else 200k (the
-standard window of older models, whose 1M variant is named `[1m]`). If more tokens than that are in use, the session
-can only be on a 1M window, so 1M.
+parses it); runtime.max_input_tokens in the account catalog; finally the legacy 200k estimate
+(1M if already past 200k).
 
 Tokens (session totals, same meaning for both engines): input = every prompt token including cached ones,
 cached = the cached part (Claude: cache read + cache write), output, total = input + output.
@@ -93,8 +91,6 @@ PROC_SLACK_S = 2  # a snapshot older than the running Claude process (minus this
 ROLLOUT_SLACK_S = 120  # a Codex session that started up to this before hc saw the terminal is still its own
 STANDARD_WINDOW = 200_000
 LONG_WINDOW = 1_000_000
-# Claude models whose standard window is not 200k (see the module docstring). Pattern on the model id or alias.
-MODEL_WINDOWS = ((re.compile(r"claude-opus-(?:[5-9]|\d{2})(?:\b|-)|^opus$", re.I), 1_000_000),)
 ENGINE_BY_APP = {"claude-code": "claude", "claude": "claude", "codex": "codex", "antigravity": "agy", "agy": "agy"}
 CLAUDE_YOLO_FLAGS = ("--dangerously-skip-permissions",)
 CODEX_YOLO_FLAGS = ("--dangerously-bypass-approvals-and-sandbox", "--yolo")
@@ -106,12 +102,11 @@ model output-style permissions plan plugin plugins pr-comments privacy-settings 
 rename resume review rewind sandbox security-review skills stats status statusline terminal-setup theme todos
 upgrade usage vim
 """.split())
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
-EFFORT_RE = re.compile(r"Set effort level to ([A-Za-z0-9-]+)|Set model to[\s\S]*? with ([A-Za-z0-9-]+) effort")
+EFFORT_RE = re.compile(r"Set effort level to ([A-Za-z0-9_.-]+)|Set model to[\s\S]*? with ([A-Za-z0-9_.-]+) effort")
 COMMAND_RE = re.compile(r"<command-name>/?([A-Za-z0-9_:.-]+)</command-name>")
 WINDOW_DELIMITED_RE = re.compile(r"[(\[]\s*(\d+(?:[.,_]\d+)?)\s*([km])\s*[)\]]", re.I)
 WINDOW_CONTEXT_RE = re.compile(r"\b(\d+(?:[.,_]\d+)?)\s*([km])\s*(?:token\s*)?context\b", re.I)
-CLAUDE_MODEL_RE = re.compile(r"claude-(?:(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?|(\d+)(?:-(\d{1,2}))?-(opus|sonnet|haiku))", re.I)
+CLAUDE_MODEL_RE = re.compile(r"claude-(?:([a-z]+)-(\d+)(?:-(\d{1,2}))?|(\d+)(?:-(\d{1,2}))?-([a-z]+))", re.I)
 
 
 # ---------------------------------------------------------------- small helpers
@@ -141,7 +136,10 @@ def _num(value: object) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value) if value == value and abs(value) != float("inf") else None
+        try:
+            return float(value) if value == value and abs(value) != float("inf") else None
+        except OverflowError:
+            return None
     if isinstance(value, str):
         try:
             return _num(float(value.strip()))
@@ -164,7 +162,7 @@ def _effort(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     v = value.strip().lower()
-    return v if v in EFFORTS or re.fullmatch(r"[a-z0-9-]{2,20}", v) else None
+    return v if re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", v) else None
 
 
 def _model(value: object) -> str | None:
@@ -650,7 +648,176 @@ def parse_transcript(path: str, cache: Cache) -> dict:
     return state
 
 
-def claude_window(model_id: str | None, label: str | None, used: int | None, size: object = None) -> int:
+# ---------------------------------------------------------------- local model catalogs
+
+CLAUDE_ALIASES = ("opus", "sonnet", "haiku", "fable")
+# Only for missing capability data. An explicit empty list means no effort flag.
+BASE_EFFORTS = ["low", "medium", "high", "xhigh"]
+FALLBACK_EFFORTS = {"codex": BASE_EFFORTS, "claude": [*BASE_EFFORTS, "max"],
+                    "agy": ["none", *BASE_EFFORTS, "max"]}
+
+
+def _items(value):
+    return value if isinstance(value, list) else []
+
+
+def _catalog_text(value):
+    if isinstance(value, str) and value.strip() and value.isprintable():
+        return value.strip()
+    return None
+
+
+def _catalog_id(value):
+    name = _catalog_text(value)
+    return name if name and name != "default" and not name.startswith("-") else None
+
+
+def _levels(values):
+    result = []
+    for value in _items(values):
+        if isinstance(value, dict):
+            value = value.get("effort") or value.get("id")
+        level = _effort(value)
+        if level and level != "default" and level not in result:
+            result.append(level)
+    return result
+
+
+def _capabilities(levels, default, window):
+    data = {}
+    efforts = _levels(levels)
+    if efforts or levels == []:
+        data["efforts"] = efforts
+    if _effort(default):
+        data["default_effort"] = _effort(default)
+    if type(window) is int and 0 < window < 2**53:
+        data["window"] = window
+    return data
+
+
+def _catalog_json(path):
+    # Read regular cache files only. In particular never follow a model file to an auth file.
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_size <= 32 * 1024 * 1024:
+            return _read_json(path)
+    except OSError:
+        pass
+    return {}
+
+
+def _claude_catalog(directory):
+    # Claude can write a sparse picker and a richer runtime catalog in either order.
+    # Preserve the newest picker membership. Only enrich it from the very same fetch.
+    folder = directory / "cache" / "model-catalog"
+    selected, models, stamp = {}, [], None
+    if folder.is_symlink() or folder.parent.is_symlink():
+        return {}, []
+    for _, path, _, _ in _by_mtime(folder.glob("*.json")):
+        data = _catalog_json(path)
+        config = _dict(_dict(data.get("catalog")).get("config"))
+        valid = [m for m in _items(config.get("models")) if _catalog_id(_dict(m).get("id"))]
+        if not valid:
+            continue
+        if not selected:
+            selected, models, stamp = config, valid, data.get("fetchedAt")
+            if not stamp or config.get("provider_alias_targets"):
+                break
+        elif data.get("fetchedAt") == stamp:
+            details = {m["id"]: m for m in valid}
+            models = [{**details.get(m["id"], {}), **m} for m in models]
+            selected = {**config, **selected}
+            break
+    return selected, models
+
+
+@lru_cache(maxsize=32)
+def _catalog(engine: str, directory: Path) -> dict:
+    """One read per account per status batch. Keep only the fields Director can use."""
+    rows, efforts = {}, []
+    if engine == "codex":
+        cache = _catalog_json(directory / "models_cache.json")
+        for item in _items(cache.get("models")):
+            ident = _catalog_id(_dict(item).get("slug"))
+            if not ident or item.get("visibility") != "list":
+                continue
+            rows[ident] = {"id": ident, "label": _catalog_text(item.get("display_name")) or ident,
+                           **_capabilities(item.get("supported_reasoning_levels"),
+                                           item.get("default_reasoning_level"), item.get("context_window"))}
+        source = "codex" if rows else "fallback"
+    else:
+        config, models = _claude_catalog(directory)
+        source = "claude" if models else "fallback"
+        vocabulary = _dict(config.get("settings_vocabulary")).get("effort_level")
+        if isinstance(vocabulary, dict):
+            vocabulary = sorted(vocabulary, key=lambda k: _num(vocabulary[k]) or 0)
+        efforts = _levels(vocabulary)
+        settings = _catalog_json(directory / "settings.json")
+        for item in models:
+            ident = _catalog_id(item["id"])
+            runtime = _dict(item.get("runtime"))
+            levels = runtime.get("effort_levels")
+            if not isinstance(levels, list):
+                thinking = _dict(item.get("thinking"))
+                levels = [] if thinking.get("type") == "none" else thinking.get("effort_options")
+            default = _claude_settings_effort(settings, ident) or runtime.get("default_effort")
+            rows[ident] = {"id": ident, "label": _catalog_text(item.get("name")) or claude_label(ident),
+                           **_capabilities(levels, default, runtime.get("max_input_tokens"))}
+            if item.get("auto_permission_mode") == "unavailable":
+                rows[ident]["auto_unavailable"] = True
+        aliases = {}
+        for key, value in _dict(config.get("provider_alias_targets")).items():
+            alias = _catalog_id(key)
+            target = _catalog_id(_dict(value).get("default") if isinstance(value, dict) else value)
+            if alias and target:
+                aliases[alias] = {**rows.get(target, {"label": claude_label(target)}), "id": alias, "target": target}
+                override = _claude_settings_effort(settings, alias, target)
+                if override:
+                    aliases[alias]["default_effort"] = override
+        if not aliases:
+            aliases = {key: {"id": key, "label": key} for key in CLAUDE_ALIASES}
+        rows = {**aliases, **rows}
+        files = [directory / ".claude.json"]
+        if os.path.realpath(directory) == os.path.realpath(Path.home() / ".claude"):
+            files.insert(0, Path.home() / ".claude.json")
+        for path in files:
+            for option in _items(_catalog_json(path).get("additionalModelOptionsCache")):
+                obj = _dict(option)
+                ident = _catalog_id(option if isinstance(option, str) else obj.get("value") or obj.get("id"))
+                if ident:
+                    rows.setdefault(ident, {"id": ident, "label": _catalog_text(obj.get("label")) or ident})
+    if not efforts:
+        efforts = list(dict.fromkeys(level for row in rows.values() for level in row.get("efforts", [])))
+    return {"source": source, "models": list(rows.values()), "efforts": efforts or FALLBACK_EFFORTS[engine],
+            "effort_fallback": not efforts}
+
+
+def _catalog_model(engine, directory, model):
+    if not directory or not model:
+        return {}
+    base = re.sub(r"\s*\[\d+[km]\]$", "", model, flags=re.I)
+    rows = _catalog(engine, directory)["models"]
+    return next((row for row in rows if row["id"] == base), {})
+
+
+def _model_directory(engine, account):
+    if account is None:
+        account = os.environ.get("CLAUDE_CONFIG_DIR" if engine == "claude" else "CODEX_HOME")
+    return Path(os.path.expanduser(account)) if account and account != "default" else Path.home() / f".{engine}"
+
+
+def model_choices(engine, account, refresh, details):
+    if engine == "agy":
+        result = _agy_catalog(refresh, details)
+    else:
+        result = _catalog(engine, _model_directory(engine, account))
+    if details:
+        return result
+    return [{"id": row["id"], "label": row["label"]} for row in result["models"]]
+
+
+def claude_window(model_id: str | None, label: str | None, used: int | None,
+                  size: object = None, catalog_size: int | None = None) -> int:
     """The context window (see the module docstring)."""
     window = _int(size)
     if not window or window <= 0:
@@ -660,18 +827,17 @@ def claude_window(model_id: str | None, label: str | None, used: int | None, siz
         if match:
             value = float(match.group(1).replace(",", "").replace("_", ""))
             window = int(value * (1_000_000 if match.group(2).lower() == "m" else 1000))
-        if not window and isinstance(model_id, str):
-            window = next((w for pattern, w in MODEL_WINDOWS if pattern.search(model_id.split("[")[0].strip())), None)
-        window = window or STANDARD_WINDOW
-    if used and used > window and window < LONG_WINDOW:
-        window = LONG_WINDOW
-    return window
+        window = window or catalog_size
+    return window or (LONG_WINDOW if used and used > STANDARD_WINDOW else STANDARD_WINDOW)
 
 
-def claude_label(model_id: str | None) -> str | None:
+def claude_label(model_id: str | None, config: Path | None = None) -> str | None:
     """'claude-opus-5-5' → 'Opus 5.5', 'claude-3-5-sonnet-…' → 'Sonnet 3.5', alias 'opus' → 'Opus'."""
     if not isinstance(model_id, str) or not model_id:
         return None
+    row = _catalog_model("claude", config, model_id)
+    if row and row["label"] != row["id"]:
+        return row["label"] + (" (1M)" if "[1m]" in model_id.lower() else "")
     match = CLAUDE_MODEL_RE.search(model_id)
     if match:
         if match.group(1):
@@ -769,10 +935,10 @@ def claude_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cac
     defaults = _defaults("claude", config, env_model=_proc_env(pid, "ANTHROPIC_MODEL")) if config else {}
     st["model_default"] = defaults.get("model_label")
     model_id = _snapshot_model(snap) or tr.get("model") or _model(_flag_value(argv, "--model")) or _model(sess.get("model"))
-    label = _model(_dict(snap.get("model")).get("display_name")) or claude_label(model_id)
+    label = _model(_dict(snap.get("model")).get("display_name")) or claude_label(model_id, config)
     model_id = model_id or _model(settings.get("model"))
     if model_id and model_id != defaults.get("model"):
-        label = label or claude_label(model_id)
+        label = label or claude_label(model_id, config)
     st["model"] = model_id
     st["model_label"] = label or st["model_default"]
 
@@ -813,7 +979,8 @@ def claude_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cac
         used = (last.get("input") or 0) + (last.get("read") or 0) + (last.get("creation") or 0)
     if used is None and cw and not last and not _int(cw.get("total_input_tokens")):
         used = 0  # a session that has not sent anything yet: an empty window, not an unknown one
-    window = claude_window(model_id, st["model_label"], used, cw.get("context_window_size"))
+    window = claude_window(model_id, st["model_label"], used, cw.get("context_window_size"),
+                           _catalog_model("claude", config, model_id or defaults.get("model")).get("window"))
     percent = _num(cw.get("used_percentage"))
     if percent is None and used is not None:
         percent = used / window * 100
@@ -833,15 +1000,7 @@ def claude_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cac
     cost = _dict(snap.get("cost")).get("total_cost_usd")
     st["cost_usd"] = round(_num(cost), 4) if _num(cost) is not None else None
 
-    limits = []
-    rl = _dict(snap.get("rate_limits"))
-    for key, label in (("five_hour", "5h"), ("seven_day", "week"), ("seven_day_opus", "week opus"),
-                       ("seven_day_sonnet", "week sonnet")):
-        bucket = _dict(rl.get(key))
-        pct = _num(bucket.get("used_percentage"))
-        if pct is not None:
-            limits.append({"label": label, "percent": round(pct, 1), "resets_at": _int(bucket.get("resets_at"))})
-    st["limits"] = limits or None
+    st["limits"] = _claude_limits(snap)
     st["skill"] = tr.get("skill")
     return st
 
@@ -1103,12 +1262,13 @@ def codex_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cach
     defaults = _defaults("codex", home, profile=profile) if home else {}
     st["model_default"] = defaults.get("model_label")
     st["model"] = _model(tc.get("model")) or _flag_value(argv, "-m") or _flag_value(argv, "--model")
-    st["model_label"] = codex_label(st["model"]) or st["model_default"]
+    row = _catalog_model("codex", home, st["model"] or defaults.get("model"))
+    st["model_label"] = row.get("label") or codex_label(st["model"]) or st["model_default"]
     st["effort"] = _effort(tc.get("effort"))
     if not st["effort"]:
         for a in argvs:
             for arg in a if isinstance(a, list) else []:
-                m = re.search(r"model_reasoning_effort\s*=\s*\"?([A-Za-z]+)", str(arg))
+                m = re.search(r"model_reasoning_effort\s*=\s*\"?([A-Za-z0-9_.-]+)", str(arg))
                 if m:
                     st["effort"] = _effort(m.group(1))
     st["effort"] = st["effort"] or defaults.get("effort")
@@ -1133,7 +1293,7 @@ def codex_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cach
 
     inf = _dict(tail.get("info"))
     last = _dict(inf.get("last_token_usage"))
-    window = _int(inf.get("model_context_window"))
+    window = _int(inf.get("model_context_window")) or row.get("window")
     used = _int(last.get("input_tokens"))
     if used is not None:
         st["context"] = {"used": used, "window": window,
@@ -1150,8 +1310,8 @@ def codex_status(addr: str, info: dict, procs: list[tuple[int, list[str]]], cach
 
 def _codex_limits(rl: dict) -> list[dict] | None:
     limits = []
-    for key in ("primary", "secondary"):
-        bucket = _dict(rl.get(key))
+    for value in rl.values():
+        bucket = _dict(value)
         pct = _num(bucket.get("used_percent"))
         if pct is not None:
             limits.append({"label": limit_label(bucket.get("window_minutes")), "percent": round(pct, 1),
@@ -1163,7 +1323,6 @@ def _codex_limits(rl: dict) -> list[dict] | None:
 
 AGY_PROGRAMS = ("agy", "antigravity")
 AGY_YOLO = "--dangerously-skip-permissions"
-AGY_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 AGY_MODELS_TTL = 24 * 3600
 AGY_USAGE_TTL = 300  # seconds before a usage read is refreshed in the background
 AGY_REFRESH_S = 120  # a background refresh started this recently is still running
@@ -1265,7 +1424,7 @@ def _agy_run(*args: str, timeout: float = AGY_TIMEOUT_S) -> str | None:
     try:
         res = subprocess.run([*argv, *args], capture_output=True, text=True, timeout=timeout, check=False,
                              stdin=subprocess.DEVNULL, cwd=str(Path.home()))
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return res.stdout if res.returncode == 0 else None
 
@@ -1323,31 +1482,42 @@ def parse_agy_models(text: str) -> list[dict]:
     models = []
     for line in text.splitlines():
         model_id, tab, label = line.partition("\t")
-        if tab and model_id.strip() and " " not in model_id.strip():
-            models.append({"id": model_id.strip(), "label": label.strip() or model_id.strip()})
+        if tab and _catalog_id(model_id) and " " not in model_id.strip():
+            models.append({"id": model_id.strip(), "label": _catalog_text(label) or model_id.strip()})
     return models
 
 
-def agy_models(refresh: bool = False, cached_only: bool = False) -> list[dict]:
-    """The models `agy models` lists, cached a day in $XDG_CACHE_HOME/director/agy-models.json."""
-    data = _read_json(cache_root() / "agy-models.json")
-    models = [m for m in data.get("models") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
+def _agy_catalog(refresh=False, details=False, cached_only=False):
+    data = _catalog_json(cache_root() / "agy-models.json")
+    models = [{"id": m["id"], "label": _catalog_text(m.get("label")) or m["id"]}
+              for m in _items(data.get("models")) if _catalog_id(_dict(m).get("id"))]
     fresh = (_num(data.get("at")) or 0) > time.time() - AGY_MODELS_TTL
-    if cached_only or (fresh and models and not refresh):
-        return models
-    out = _agy_run("models")
-    found = parse_agy_models(out) if out else []
-    if found:
-        _write_cache("agy-models.json", {"at": _now(), "models": found})
-        return found
-    return models
+    source = "cached" if models else "fallback"
+    efforts = _levels(data.get("efforts"))
+    if not cached_only and (refresh or not fresh or not models):
+        found = parse_agy_models(_agy_run("models") or "")
+        if found:
+            source, models = "agy", found
+        if details:
+            help_text = _agy_run("--help", timeout=3) or ""
+            match = re.search(r"(?m)^\s*--effort\b[^\n]*?\(([^()\n]+\|[^()\n]+)\)", help_text)
+            if match:
+                efforts = _levels(match[1].split("|")) or efforts
+        if found:
+            _write_cache("agy-models.json", {"at": _now(), "models": models, "efforts": efforts})
+    return {"source": source, "models": models, "efforts": efforts or FALLBACK_EFFORTS["agy"],
+            "effort_fallback": not efforts}
+
+
+def agy_models(cached_only=False):
+    return _agy_catalog(cached_only=cached_only)["models"]
 
 
 def _agy_effort_of(label: str | None) -> str | None:
     """'Gemini X (High)' → 'high': Antigravity names a model with its reasoning level."""
-    match = re.search(r"\(([A-Za-z]+)\)\s*$", label or "")
+    match = re.search(r"\(([A-Za-z0-9_.-]+)\)\s*$", label or "")
     effort = match[1].lower() if match else None
-    return effort if effort in AGY_EFFORTS else None
+    return effort if effort in _agy_catalog(cached_only=True)["efforts"] else None
 
 
 def agy_label(model: str | None, models: list[dict] | None = None) -> str | None:
@@ -1465,7 +1635,7 @@ def agy_status(info: dict, procs: list[tuple[int, list[str]]]) -> dict:
     if not model:
         st["model_default"] = agy_defaults().get("model_label")
     effort = _flag_value(argv, "--effort")
-    st["effort"] = effort if effort in AGY_EFFORTS else _agy_effort_of(st["model_label"] or st["model_default"])
+    st["effort"] = _effort(effort) or _agy_effort_of(st["model_label"] or st["model_default"])
     st["mode"] = "yolo" if AGY_YOLO in argv else "safe" if argv else None
     st["account"] = agy_account()
     st["limits"] = agy_limits()
@@ -1573,7 +1743,10 @@ def _last_session(engine: str, directory: Path) -> tuple[str | None, str | None]
 
 def _claude_display_model(config: Path, model: str | None) -> str | None:
     """A recent matching version can refine an alias without hard-coding a moving target."""
-    if model in ("opus", "sonnet", "haiku", "fable"):
+    target = _catalog_model("claude", config, model).get("target")
+    if target:
+        return target
+    if model in CLAUDE_ALIASES:
         last, _ = _last_session("claude", config)
         match = CLAUDE_MODEL_RE.search(last or "")
         if match and (match[1] or match[6]).lower() == model:
@@ -1621,11 +1794,11 @@ def _defaults(engine: str, directory: Path, *, env_model: str | None = None, pro
     last_model, last_effort = (None, None) if model else _last_session(engine, directory)
     if claude:
         display = _claude_display_model(directory, model or last_model)
-        label = claude_label(display)
+        label = claude_label(display, directory)
         effort = _claude_settings_effort(settings, model, display)
     else:
         effort = _effort(settings.get("model_reasoning_effort"))
-        label = codex_label(model or last_model)
+        label = _catalog_model(engine, directory, model or last_model).get("label") or codex_label(model or last_model)
     if model and not effort:
         _, last_effort = _last_session(engine, directory)
     return {
@@ -1641,18 +1814,15 @@ def _profile_directory(engine: str, account: str | None) -> Path:
     return (directory if directory.is_dir() else default).resolve()
 
 
-def defaults_of(engine: str, account: str | None) -> dict:
+def defaults_of(engine: str, account: str | None, *, identity=True) -> dict:
     if engine == "agy":  # one account: --account is ignored
         auth = agy_auth()
         return {"engine": engine, "account": agy_account(), **agy_defaults(), "auth": auth["label"],
                 "auth_method": auth["method"]}
-    if account is None:
-        # Without a launch selection, report the caller's own directory even if it is missing.
-        inherited = os.environ.get("CLAUDE_CONFIG_DIR" if engine == "claude" else "CODEX_HOME")
-        directory = Path(os.path.expanduser(inherited)) if inherited else Path.home() / f".{engine}"
-    else:
-        directory = _profile_directory(engine, account)
+    directory = _model_directory(engine, account) if account is None else _profile_directory(engine, account)
     defaults = _defaults(engine, directory, env_model=os.environ.get("ANTHROPIC_MODEL"))
+    if not identity:
+        return {"engine": engine, "account": {"dir": str(directory)}, **defaults}
     return {"engine": engine, "account": account_of(engine, directory, None), **defaults}
 
 
@@ -1741,17 +1911,26 @@ def _newest_codex_limits(home: Path, cache: Cache | None = None) -> list[dict] |
     return None
 
 
+def _claude_limits(snap):
+    limits = []
+    for key, value in _dict(snap.get("rate_limits")).items():
+        bucket = _dict(value)
+        pct = _num(bucket.get("used_percentage"))
+        if pct is None:
+            continue
+        name = key.replace("_", " ")
+        if name.startswith("seven day"):
+            name = "week" + name[len("seven day"):]
+        elif name.startswith("five hour"):
+            name = "5h" + name[len("five hour"):]
+        limits.append({"label": name, "percent": round(pct, 1), "resets_at": _int(bucket.get("resets_at"))})
+    return limits or None
+
+
 def _newest_claude_limits(config: Path) -> list[dict] | None:
     """rate_limits of the newest director-statusline snapshot whose transcript lives in this config folder."""
     for _, path, _, _ in _by_mtime((cache_root() / "claude").glob("*.json")):
-        snap = _account_snapshot(path, config)
-        rl = _dict(snap.get("rate_limits"))
-        limits = []
-        for key, label in (("five_hour", "5h"), ("seven_day", "week")):
-            bucket = _dict(rl.get(key))
-            pct = _num(bucket.get("used_percentage"))
-            if pct is not None:
-                limits.append({"label": label, "percent": round(pct, 1), "resets_at": _int(bucket.get("resets_at"))})
+        limits = _claude_limits(_account_snapshot(path, config))
         if limits:
             return limits
     return None
@@ -1773,30 +1952,33 @@ def profile_of(engine: str, account: str, cache: Cache | None) -> dict:
 
 def main(argv: list[str]) -> int:
     usage = ("usage: director-status TERMINAL... | --profile ENGINE [--account DIR|default]\n"
-             "       director-status defaults --engine claude|codex|agy [--account DIR|default] [--json]\n"
-             "       director-status models --engine agy [--refresh] [--json]")
+             "       director-status defaults --engine claude|codex|agy [--account DIR|default] [--no-identity] [--json]\n"
+             "       director-status models --engine claude|codex|agy [--account DIR|default] [--refresh] [--details] [--json]")
     if argv in (["-h"], ["--help"]):
         print(usage)
         return 0
     _last_session.cache_clear()
+    _catalog.cache_clear()
     if argv[:1] == ["defaults"]:
         import argparse
         parser = argparse.ArgumentParser(prog="director-status defaults", allow_abbrev=False)
         parser.add_argument("--engine", choices=("claude", "codex", "agy"), required=True)
         parser.add_argument("--account", metavar="DIR|default")
         parser.add_argument("--json", action="store_true", help="print JSON (the default)")
+        parser.add_argument("--no-identity", action="store_true", help="skip Claude and Codex account labels")
         args = parser.parse_args(argv[1:])
-        print(json.dumps(defaults_of(args.engine, args.account)))
+        print(json.dumps(defaults_of(args.engine, args.account, identity=not args.no_identity)))
         return 0
     if argv[:1] == ["models"]:
-        # director-status models --engine agy: [{"id", "label"}] from `agy models`, cached a day (see CONTRACT.md)
         import argparse
         parser = argparse.ArgumentParser(prog="director-status models", allow_abbrev=False)
-        parser.add_argument("--engine", choices=("agy",), required=True)
+        parser.add_argument("--engine", choices=("claude", "codex", "agy"), required=True)
+        parser.add_argument("--account", metavar="DIR|default")
+        parser.add_argument("--details", action="store_true", help="include effort choices and source")
         parser.add_argument("--refresh", action="store_true", help="ask agy again even if the cache is fresh")
         parser.add_argument("--json", action="store_true", help="print JSON (the default)")
         args = parser.parse_args(argv[1:])
-        print(json.dumps(agy_models(refresh=args.refresh)))
+        print(json.dumps(model_choices(args.engine, args.account, args.refresh, args.details)))
         return 0
     if argv == ["_agy-usage"]:  # internal: the background refresh agy_limits starts
         refresh_agy_usage()

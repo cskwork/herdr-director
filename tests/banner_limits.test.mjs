@@ -464,3 +464,9 @@ test("selected detail keeps the dev symbol, notes and Back with an accent border
     assert.ok(panel.some(el => el.attrs.bg === theme.doing + "22"));
   }
 });
+
+test("session banners use reported windows even when the engine adds a new one", () => {
+  const status = { ...dev, limits: [{ label: "2h", percent: 22 }, five] };
+  const labelsShown = labels(render("lead", 380, true, { status })("director-head-lead"));
+  assert.ok(labelsShown.includes("5h 13%") && labelsShown.includes("2h 22%"));
+});

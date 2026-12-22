@@ -87,11 +87,10 @@ Full engines run the base command plus Director's flags:
     codex   yolo: --dangerously-bypass-approvals-and-sandbox; always (Herdr needs them): --no-daemon
             -c 'tui.alternate_screen="never"'; model: -m M; effort: -c 'model_reasoning_effort="E"'
             Folder trust for this invocation: -c 'projects={"/resolved/cwd"={trust_level="trusted"}}'
-    claude  yolo: --dangerously-skip-permissions; model: --model M; effort: --effort E (Claude Code's own flag,
-            low|medium|high|xhigh|max: no MAX_THINKING_TOKENS mapping is needed); --settings JSON with
-            "statusLine" = director-statusline (when installed) and, in yolo, "skipDangerousModePermissionPrompt"
-    agy     yolo: --dangerously-skip-permissions; model: --model M; effort: --effort E (none|low|medium|high|xhigh|
-            max); folder trust for this session only: --settings '{"trustedWorkspaces":["/resolved/cwd"]}' unless
+    claude  yolo: --dangerously-skip-permissions; model: --model M; effort: --effort E
+            --settings JSON with "statusLine" = director-statusline (when installed) and, in yolo, "skipDangerousModePermissionPrompt"
+    agy     yolo: --dangerously-skip-permissions; model: --model M; effort: --effort E
+            Folder trust for this session only: --settings '{"trustedWorkspaces":["/resolved/cwd"]}' unless
             the base has its own --settings. Safe adds nothing: Antigravity's own agent mode decides (Auto by default).
     - A flag already in the base command is not added again (clap rejects some repeated flags); a model or effort
       already in the base is replaced by the one picked here.
@@ -898,7 +897,7 @@ def build_argv(spec: DevSpec) -> list[str]:
         if spec.model:
             argv += ["-m", spec.model]
         if spec.effort:
-            argv += ["-c", f'model_reasoning_effort="{spec.effort}"']
+            argv += ["-c", f"model_reasoning_effort={json.dumps(spec.effort)}"]
         return with_account(argv, spec.engine, spec.account)
     if spec.engine == "agy":
         # Through a launcher only agy's own arguments change: the launcher's stay as they are.

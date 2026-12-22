@@ -9,7 +9,7 @@ Usage: scripts/ui-sandbox start [--no-devs] [--wide|--demo] [--up-to-date]
        scripts/ui-sandbox view files [--worktree SLUG] [--uncommitted] [--all-files]
        scripts/ui-sandbox view list|board [--done] [--columns a,b] [--owners a,b] [--only-now] [--hide-paused]
                                 [--hide-waiting]
-       scripts/ui-sandbox open gallery | open settings [--agent KEY] [--changelog]
+       scripts/ui-sandbox open gallery | open settings [--agent KEY] [--models lead|dev] [--changelog]
        scripts/ui-sandbox open form T-n|new | open tickets|board [--board|--list] [--done] [--set JSON]
                               (board: [--form T-n | --decision T-n]; any open: [--width PX] [--height FRACTION])
        scripts/ui-sandbox restart                  quit and reopen the sandbox window (terminals keep running)
@@ -205,6 +205,23 @@ b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("
 token = f'{b({"alg": "none"})}.{b({"email": "devs@acme.test"})}.sandbox'
 open(sys.argv[1], "w").write(json.dumps({"tokens": {"id_token": token}}) + "\n")
 PY
+  # Local model catalogs for the real Settings readers. Give the two models different capabilities.
+  mkdir -p "$userhome/.claude/cache/model-catalog"
+  printf '{"model":"opus","effortLevel":"high"}\n' > "$userhome/.claude/settings.json"
+  cat > "$userhome/.claude/cache/model-catalog/demo.json" <<'JSON'
+{"catalog":{"config":{
+  "models":[{"id":"claude-opus-5-5","name":"Opus 5.5","runtime":{"effort_levels":["low","medium","high","max"]}},
+            {"id":"claude-sonnet-5-5","name":"Sonnet 5.5","runtime":{"effort_levels":["low","medium","high"]}}],
+  "provider_alias_targets":{"opus":{"default":"claude-opus-5-5"},"sonnet":{"default":"claude-sonnet-5-5"}}
+}}}
+JSON
+  cat > "$userhome/.codex/models_cache.json" <<'JSON'
+{"models":[
+  {"slug":"gpt-6.3-astra","visibility":"list","display_name":"GPT-6.3 Astra",
+   "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}]},
+  {"slug":"demo-mini","visibility":"list","display_name":"Demo Mini","supported_reasoning_levels":[{"effort":"low"}]}
+]}
+JSON
   # Antigravity keeps its sign-in in the OS keyring. Director reads the signed-in account and the default model
   # from the CLI's folder (settings.json, log/cli-*.log), here under the sandbox HOME.
   local agy="$userhome/.gemini/antigravity-cli" stamp
@@ -368,6 +385,7 @@ if what == "form":
 while rest:
     flag = rest.pop(0)
     if flag == "--agent": spec["agent"] = rest.pop(0)
+    elif flag == "--models": spec["models"] = rest.pop(0)
     elif flag == "--changelog": spec["changelog"] = True
     elif flag == "--width": spec["width"] = int(rest.pop(0))
     elif flag == "--height": spec["height"] = float(rest.pop(0))

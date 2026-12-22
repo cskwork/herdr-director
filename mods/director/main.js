@@ -139,10 +139,7 @@ const fullEngine = (key) => FULL_ENGINES.includes(key);
 const leadEngine = (key) => LEAD_ENGINES.includes(key);
 const changedPlaybookCopy = s => !s.current && s.version === s.current_version && /^\d+\.\d+\.\d+$/.test(s.version)
   ? `this lead read an older copy of the playbook (v${s.version}, changed since)` : "";
-// Usage windows each engine reports, in display order: Codex and Antigravity are weekly (Antigravity may add a day).
-const limitLabels = (engine) => engine === "claude" ? ["5h", "week"] : engine === "agy" ? ["day", "week"] : ["week"];
 let programs = new Map(), refreshingAgents, nextAgentCheck = 0;
-const DEFAULT_MODELS = { claude: ["opus", "sonnet", "haiku"], codex: [] };  // agy: `agy models` (agyModels)
 const modDir = () => `${appHome()}/mods/director`;
 const toolPath = (name) => `${modDir()}/bin/${name}`;
 const leadTools = ["director-dev", "director-ticket", "director-restart-lead", "director-issue"];
@@ -353,22 +350,25 @@ const concrete = value => validText(value) && !/^default( model)?$/i.test(value.
 const defaultChoice = value => value ? `Default (${value})` : "Default";
 // Account defaults are shared by the dialog, bar and headers. Publish only a redraw, never account data.
 const defaultsCache = new Map();
-function accountDefaults(cx, engine, account) {
+function accountDefaults(cx, engine, account, refresh = false) {
   const dir = tilde(account) || "default", key = JSON.stringify([engine, dir]), now = Date.now();
   const cached = defaultsCache.get(key);
-  if (cached?.expires > now) return cached;
+  if (!refresh && cached?.expires > now) return cached;
   if (!cx || !fullEngine(engine)) return {};
   for (const [k, entry] of defaultsCache) if (entry.expires <= now) defaultsCache.delete(k);
-  const entry = { expires: now + 180000 };
+  const entry = { ...cached, expires: now + 180000 };
   defaultsCache.set(key, entry);
   cx.spawn(async () => {
     try {
       // Match the launch fallback for a saved folder that has disappeared.
       const missing = dir !== "default" && (await exec("test", ["-d", dir], { timeout: 1000 })).code !== 0;
-      const r = await tool("director-status", ["defaults", "--engine", engine, "--account", missing ? "default" : dir, "--json"], 5000);
+      const args = ["defaults", "--engine", engine, "--account", missing ? "default" : dir, "--json", "--no-identity"];
+      const r = await tool("director-status", args, 5000);
       if (r.code !== 0) throw new Error();
       const result = JSON.parse(r.stdout);
-      entry.model = concrete(result.model_label) || concrete(result.model);
+      entry.modelId = concrete(result.model);
+      entry.model = concrete(result.model_label) || entry.modelId;
+      entry.effortSource = result.source?.effort;
       entry.effort = concrete(result.effort);
       // Antigravity: one account and how it signed in (director-status shows only verified methods).
       entry.auth = validText(result.auth) ? result.auth : "";
@@ -379,34 +379,20 @@ function accountDefaults(cx, engine, account) {
   }, { owner: null });
   return entry;
 }
-// Antigravity's models ([{id, label}] from `director-status models`, which caches `agy models` a day). Never waits:
-// the first call returns what is known and redraws when the list arrives.
-let agyModelCache = null;
-function agyModels(cx) {
-  const now = Date.now();
-  if (agyModelCache?.expires > now || !cx) return agyModelCache?.list || [];
-  const list = agyModelCache?.list || [];
-  const entry = agyModelCache = { expires: now + 600000, list, status: list.length ? "ready" : "loading" };
-  cx.spawn(async () => {
-    try {
-      const r = await tool("director-status", ["models", "--engine", "agy", "--json"], 45000);
-      const parsed = r.code === 0 ? JSON.parse(r.stdout) : null;
-      if (!Array.isArray(parsed)) throw new Error();
-      const models = parsed.filter((m) => validText(m?.id)).map((m) => ({ id: m.id, label: validText(m.label) ? m.label : m.id }));
-      if (models.length) {
-        entry.list = models;
-        entry.status = "ready";
-      } else {
-        entry.status = entry.list.length ? "ready" : "empty";
-        entry.expires = Date.now() + 60000;
-      }
-    } catch {
-      entry.status = entry.list.length ? "ready" : "error";
-      entry.expires = Date.now() + 60000;
-    }
-    redraw();
-  }, { owner: null });
-  return entry.list;
+const catalogKey = (engine, account) => JSON.stringify([engine, tilde(account) || "default"]);
+function modelNote(engine, catalog, selected) {
+  const agy = engine === "agy";
+  if (catalog.loading) return agy ? "Loading agy models…" : "Loading models…";
+  if (catalog.source === "cached") return "Could not refresh agy models. Showing the cached list.";
+  if (catalog.source === "fallback" || !catalog.models.length) {
+    if (agy) return catalog.failed ? "Could not load agy models." : "No models returned by agy models.";
+    return engine === "claude" && catalog.models.length
+      ? "Claude catalog unavailable. Showing aliases and saved choices."
+      : "Model catalog unavailable. Showing Default and saved choices.";
+  }
+  if (catalog.effortFallback && !Array.isArray(selected?.efforts))
+    return "Effort levels unavailable. Showing fallback choices.";
+  return agy ? "Models from agy models." : "Models from this account’s local catalog.";
 }
 
 async function noteCommand(root, cmd, ...args) {
@@ -1293,15 +1279,67 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     snapshot.leadBase = this.withAccount(words, lead.engine, dir);
     snapshot.leadBase.argv = this.leadEngineFlags(lead, snapshot.leadBase.argv);
   }
-  models(engine, cx, current = "") {
-    const list = this.config.models?.[engine] ?? (engine === "agy" ? agyModels(cx).map((m) => m.id) : DEFAULT_MODELS[engine]) ?? [];
-    const out = ["", ...list.filter(Boolean)];
-    // A saved model stays visible while Antigravity's list loads or after it changes.
-    return engine === "agy" && current && !out.includes(current) ? [...out, current] : out;
+  // Keep requests in this dialog only. Replacing a map entry detaches a late reply, even for A → B → A.
+  syncModelChoices(cx, draft) {
+    if (!cx) return;
+    const { lead } = draft;
+    const active = new Map(), requested = new Map();
+    const add = (role, engine, account) => {
+      if (!fullEngine(engine)) return;
+      const key = catalogKey(engine, account);
+      active.set(role, key);
+      if (this.activeModels?.get(role) !== key) requested.set(key, [engine, account]);
+    };
+    add("lead", lead.engine, this.leadAccountDir(lead));
+    add("dev", this.selectedAgent, this.teamAccount(this.selectedAgent, draft));
+    if (!this.activeModels) {
+      for (const { key, installed } of this.engines) {
+        if (installed && fullEngine(key)) {
+          const account = this.teamAccount(key, draft);
+          requested.set(catalogKey(key, account), [key, account]);
+        }
+      }
+    }
+    this.activeModels = active;
+    for (const [key, [engine, account]] of requested) {
+      const agy = engine === "agy";
+      if (agy && this.catalogs.get(key)?.loading) continue;
+      const entry = { loading: true, models: [], efforts: [] };
+      this.catalogs.set(key, entry);
+      if ([...active.values()].includes(key)) accountDefaults(cx, engine, account, true);
+      cx.spawn(async cx => {
+        try {
+          const args = ["models", "--engine", engine, "--account", tilde(account) || "default", "--json", "--details", "--refresh"];
+          const r = await tool("director-status", args, agy ? 45000 : 5000);
+          const data = r.code === 0 && JSON.parse(r.stdout);
+          if (!Array.isArray(data?.models)) throw new Error();
+          entry.models = data.models.filter(m => validText(m?.id));
+          entry.source = data.source;
+          entry.effortFallback = data.effort_fallback === true;
+          entry.efforts = Array.isArray(data.efforts) ? data.efforts.filter(validText) : [];
+        } catch { entry.failed = true; }
+        entry.loading = false;
+        cx.notify();
+      });
+    }
   }
-  modelLabel(engine, model) {
-    if (engine !== "agy") return concrete(model);
-    return agyModels(null).find((m) => m.id === model)?.label || concrete(model);
+  modelSelect(t, role, R, engine, defaults, catalog) {
+    const rows = new Map(catalog.models.map(m => [m.id, m]));
+    const pinned = this.config.models?.[engine] || [];
+    const ids = new Set([...pinned, ...rows.keys(), R.model].filter(validText));
+    const choices = [{ value: "", label: defaultChoice(defaults.model), tip: "Use the engine default" }];
+    for (const value of ids) {
+      const m = rows.get(value);
+      const label = validText(m?.label) ? m.label : value;
+      choices.push({ value, label: m?.target ? `${value} · ${label}` : label,
+        tip: m?.target || (pinned.includes(value) ? `${value} · config.json` : value) });
+    }
+    return this.settingsSelect(t, role, "model", R, choices, value => {
+      if (R.model === value) return;
+      R.model = value;
+      const levels = rows.get(value || defaults.modelId)?.efforts ?? catalog.efforts;
+      if (!catalog.loading && Array.isArray(levels) && !levels.includes(R.effort)) R.effort = "";
+    });
   }
   // withAccount has removed the env prefix. Follow known launchers only in command position:
   // an opaque script can take "claude" or "codex" as data and owns its own permission flags.
@@ -1489,9 +1527,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     return { prefix: [head || "env", ...opts, ...sets], argv: w.slice(i), path };
   }
   loadAccounts(cx) {
-    this.accountMenus = {};
-    for (const role of ["lead", "dev"]) {
-      this.accountMenus[role] = { trigger: cx.focus_handle(), list: cx.focus_handle(), scroll: ScrollHandle.new() };
+    this.catalogs = new Map();
+    this.menus = {};
+    for (const id of ["s-lead-account", "s-dev-account", "s-lead-model", "s-dev-model"]) {
+      this.menus[id] = { trigger: cx.focus_handle(), list: cx.focus_handle(), scroll: ScrollHandle.new() };
     }
     cx.spawn(async (cx) => {
       try { const r = await tool("director-accounts", [], 5000); this.accounts = JSON.parse(r.stdout || "{}"); } catch { this.accounts = null; }
@@ -3694,10 +3733,6 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   termsFor(engine) {
     return engine === "codex" ? { effort: "Reasoning", mode: "Approvals" } : { effort: "Effort", mode: "Permissions" };
   }
-  efforts(engine) {
-    if (engine === "agy") return ["", "none", "low", "medium", "high", "xhigh", "max"];
-    return engine === "codex" ? ["", "low", "medium", "high", "xhigh"] : ["", "low", "medium", "high", "xhigh", "max"];
-  }
   // How the session asks before acting: Claude's permission mode, Codex's access preset; else the mode Director set.
   accessOf(st) {
     if (!fullEngine(st.engine)) return null;
@@ -4363,7 +4398,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const saved = this.stateFile?.projects?.[this.stateKey]?.dev;
     const account = dev.agents?.[key]?.account ?? (key === dev.engine ? dev.account : saved?.agents?.[key]?.account) ?? "";
     if (key === lead.engine && (!dev.multi_account?.enabled || !validText(account))) return this.leadAccountDir(lead);
-    return this.devAccountBlocked(key, account, roles) ? "" : account;
+    if (this.devAccountBlocked(key, account, roles)) return "";
+    if (account && account !== "default" && !account.startsWith("/") && !account.startsWith("~") && this.project)
+      return `${this.project}/${account}`;
+    return account;
   }
   // "Model: Default (gpt-x) · Reasoning: high": the settings a new dev on this engine starts with.
   teamModel(key, roles, account, cx) {
@@ -4581,9 +4619,8 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     // compact limits. Each needs up to 48px for "wk 100%" plus the row gap.
     const gap = 6, compactWidth = 48 + gap;
     const room = width - 16 - (stacked ? 0 : 36);
-    const limits = limitLabels(engine)
-      .map((label) => st.limits?.find((l) => l.label === label && Number.isFinite(l.percent)))
-      .filter(Boolean).slice(0, Math.max(0, Math.floor((room + gap) / compactWidth)));
+    const limits = usageLimits(st.limits).filter((l, i, all) => all.findIndex(x => x.label === l.label) === i)
+      .slice(0, Math.max(0, Math.min(2, Math.floor((room + gap) / compactWidth))));
     // Leave room for a readable identity before adding optional details.
     const budget = stacked ? width : width - 310;
     const compact = budget < 540;
@@ -4634,25 +4671,30 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         .tooltip(`Same as lead · ${match?.dir || folder || "default account"}. Turn on Allow multiple account devs to change it.`)
         .child(`Same as lead · ${label}`);
     }
-    const choices = this.accountChoices(role, { engine, account: R.account }), menu = this.accountMenus[role];
+    const choices = this.accountChoices(role, { engine, account: R.account });
     const blocked = a => role === "dev" && this.devAccountBlocked(engine, a.value, this.draft);
     const tip = "Turn on Allow multiple account devs in Settings > Devs to choose another account.";
     const disabled = role === "dev" && !this.draft.dev.multi_account?.enabled && !R.account
       && !choices.some(a => a.value && !blocked(a));
-    const id = `s-${role}-account`, open = !disabled && this.openAccount === role;
-    const selected = choices.findIndex((a) => a.value === (R.account || ""));
-    const current = choices[selected], active = choices[menu.index] ? menu.index : selected;
+    return this.settingsSelect(t, role, "account", R, choices, value => { R.account = value; }, disabled, blocked, tip);
+  }
+
+  settingsSelect(t, role, field, R, choices, change, disabled = false, blocked = () => false, tip = "") {
+    const id = `s-${role}-${field}`, menu = this.menus[id], open = !disabled && this.openSelect === id;
+    const selected = Math.max(0, choices.findIndex(a => a.value === (R[field] || "")));
+    const current = choices[selected], highlighted = choices.findIndex(a => a.value === menu.value);
+    const active = highlighted < 0 ? selected : highlighted;
     const toggle = (show, cx) => {
       if (disabled) return;
-      this.openAccount = show ? role : null;
+      this.openSelect = show ? id : null;
       if (show) {
-        menu.index = selected;
+        menu.value = current.value;
         menu.scroll.scroll_to_item(selected);
         menu.list.focus();
       } else menu.trigger.focus();
       cx.notify();
     };
-    const choose = (a, cx) => { if (!disabled && !blocked(a)) { R.account = a.value; toggle(false, cx); } };
+    const choose = (a, cx) => { if (!disabled && !blocked(a)) { change(a.value); toggle(false, cx); } };
     const restricted = blocked(current);
     const trigger = h_flex().id(`${id}-trigger`).track_focus(menu.trigger).tab_stop(!disabled)
       .w_full().min_w(0).h(buttonSize.height).px(buttonSize.padding).gap(buttonSize.gap).items_center().rounded(radius.action).border_1()
@@ -4674,11 +4716,12 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           if (e.key !== "up" && e.key !== "down") return;
           cx.stop_propagation();
           const step = e.key === "up" ? -1 : 1;
-          menu.index = active;
+          let index = active;
           // The engine default is always selectable.
-          do { menu.index = (menu.index + step + choices.length) % choices.length; }
-          while (menu.index !== active && blocked(choices[menu.index]));
-          menu.scroll.scroll_to_item(menu.index);
+          do { index = (index + step + choices.length) % choices.length; }
+          while (index !== active && blocked(choices[index]));
+          menu.value = choices[index].value;
+          menu.scroll.scroll_to_item(index);
           cx.notify();
         });
       choices.forEach((a, i) => list.child(v_flex().id(`${id}-${i}`).role("list_box_option").aria_selected(i === selected)
@@ -4691,7 +4734,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         .child(div().truncate().text_size(11).text_color(t.dim).child(a.tip))));
       popup.content(list);
     }
-    const select = Select.new(id).accessibility_label(`${role} account`).disabled(disabled).open(open)
+    const select = Select.new(id).accessibility_label(`${role} ${field}`).disabled(disabled).open(open)
       .track_focus(menu.trigger).content_focus_handle(menu.list)
       .on_open_change(toggle).on_confirm((_e, cx) => choose(choices[active], cx)).child(popup);
     return v_flex().id(`${id}-field`).w_full().min_w(0).max_w(360).gap(4).child(select)
@@ -4784,8 +4827,8 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   chooseEngine(role, engine) {
     if (role.engine === engine) return;
     role.engine = engine;
-    role.model = role.account = "";
-    if (!fullEngine(engine) || !this.efforts(engine).includes(role.effort)) role.effort = "";
+    this.openSelect = null;
+    role.model = role.account = role.effort = "";
   }
   agentIcon(t, { key, name }, size) {
     const agent = programs.get(key);
@@ -4827,7 +4870,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         .child(this.allowAgent(t, dev, row, true))
         .child(h_flex().id(`s-dev-agent-${key}`).min_w(0).flex_1().gap(6).items_center().min_h(buttonSize.height)
           .cursor_pointer().hover(s => s.bg(t.hover)).tooltip(`${name} (${key})`)
-          .on_click((_e, cx) => { this.openAccount = null; this.selectedAgent = key; cx.notify(); })
+          .on_click((_e, cx) => { this.openSelect = null; this.selectedAgent = key; cx.notify(); })
           .child(this.agentIcon(t, row, 16))
           .child(v_flex().flex_1().min_w(0).py(3).gap(2)
             .child(div().truncate().when(selected, el => el.font_semibold().text_color(t.accent)).child(name))
@@ -4923,6 +4966,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (!this.ready) return root.child(div().p(16).text_color(t.dim).child("Loading…"));
     if (this.settingsError) return root.child(div().p(16).text_color(t.ansi1).child(this.settingsError));
     const D = this.draft, { dev, lead } = D, wide = this.sw >= 1040, stacked = (this.sw || 0) < 680;
+    this.syncModelChoices(cx, D);
     const choice = (id, label, on, click, tip, caution = false) => h_flex().id(id).role("button").aria_selected(on).flex_none().max_w_full().items_center()
       .cursor_pointer().rounded(radius.action).hover(s => s.bg(t.hover)).tooltip(tip || label)
       .on_click((_e, cx) => { click(); cx.notify(); })
@@ -4935,11 +4979,15 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       .child(h_flex().w(84).h(buttonSize.height).flex_none().items_center().text_color(t.secondary).child(label))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(items));
     const note = text => div().text_size(13).text_color(t.muted).whitespace_normal().child(text);
-    const modeLine = (role, R, engine, label) => {
+    const modeLine = (role, R, engine, label, model) => {
       const items = this.modeChoices(engine).map(m =>
         choice(`s-${role}-o-${m.value}`, m.value === "yolo" ? "Auto-approve" : "Ask first", R.mode === m.value,
           () => { R.mode = m.value; }, `${m.label} · ${m.tip}`, m.value === "yolo"));
       if (role !== "dev") return line(label, items);
+      if (model?.auto_unavailable) {
+        const warning = "Engine review unavailable for this model.";
+        return v_flex().gap(4).child(line(label, items)).child(note(warning).when(R.mode === "auto", el => el.text_color(t.ansi3)));
+      }
       if (leadEngine(engine) && row.installed && row.auto_flags?.length) {
         const review = engineReview(engine);
         items.push(choice("s-dev-o-auto", review.label, R.mode === "auto", () => { R.mode = "auto"; },
@@ -4951,23 +4999,26 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         `Engine review unavailable. ${row.auto_error || "Choose another mode before launching."}`).text_color(t.ansi3));
     };
     const fullSettings = (panel, role, R, engine) => {
-      const terms = this.termsFor(engine), efforts = this.efforts(engine);
+      const terms = this.termsFor(engine), agy = engine === "agy";
       const account = role === "dev" ? this.teamAccount(engine, D) : this.leadAccountDir(R);
-      const defaults = accountDefaults(cx, engine, account), agy = engine === "agy";
-      const models = this.models(engine, cx, R.model);
+      const defaults = accountDefaults(cx, engine, account);
+      const catalog = this.catalogs.get(catalogKey(engine, account)) || { loading: true, models: [], efforts: [] };
+      const selected = catalog.models.find(m => m.id === (R.model || defaults.modelId));
+      const levels = Array.isArray(selected?.efforts) ? selected.efforts.filter(validText) : catalog.efforts;
+      const efforts = new Set(["", ...levels, R.effort || ""]);
+      let effort = defaults.effort;
+      if (agy && R.model) effort = levels.find(e => selected?.label?.toLowerCase().endsWith(`(${e})`));
+      else if (defaults.effortSource !== "config") {
+        if (R.model && R.model !== defaults.modelId && defaults.effortSource === "last_session") effort = "";
+        effort = selected?.default_effort || effort;
+      }
+      if (selected && !levels.includes(effort)) effort = "";
       panel
-        .child(line("Model", models.map((m) => choice(`s-${role}-m-${m || "def"}`,
-          this.modelLabel(engine, m) || defaultChoice(defaults.model), R.model === m, () => { R.model = m; },
-          agy && m ? m : null))))
-        .child(note(agy ? (this.config.models?.agy ? 'Models from "models" in data/director/config.json.'
-          : agyModels(null).length ? "Models from agy models (refreshed daily)."
-          : agyModelCache?.status === "error" ? "Could not load agy models."
-          : agyModelCache?.status === "empty" ? "No models returned by agy models."
-          : "Loading agy models…")
-          : 'Add models under "models" in data/director/config.json.'))
-        .child(line(terms.effort, efforts.map((e) => choice(`s-${role}-f-${e || "def"}`,
-          e || defaultChoice(defaults.effort), R.effort === e, () => { R.effort = e; }))))
-        .child(modeLine(role, R, engine, terms.mode));
+        .child(line("Model", [this.modelSelect(t, role, R, engine, defaults, catalog)]))
+        .child(note(modelNote(engine, catalog, selected)))
+        .child(line(terms.effort, [...efforts].map(e => choice(`s-${role}-f-${e || "def"}`,
+          e || defaultChoice(effort), R.effort === e, () => { R.effort = e; }))))
+        .child(modeLine(role, R, engine, terms.mode, selected));
       // Antigravity signs in through the OS keyring, not a config folder: one account, nothing to choose.
       if (!agy) return panel.child(line("Account", [this.accountSelect(t, role, R, engine, defaults)]));
       return panel

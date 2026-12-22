@@ -224,11 +224,12 @@ def test_claude_transcript_is_parsed_incrementally(env):
     assert second["offset"] < path.stat().st_size
 
 
-def test_claude_window_table():
-    """Snapshot size first, then a size in the id/name, else 200k; more than that in use means 1M."""
+def test_claude_window_priority():
+    """Snapshot, explicit context suffix, account catalog, then a legacy estimate."""
     assert cs.claude_window("claude-sonnet-4-5", "Sonnet 4.5", 1000) == 200_000
-    assert cs.claude_window("claude-opus-5-5", "Opus 5.5", 1000) == 1_000_000  # MODEL_WINDOWS
-    assert cs.claude_window("opus", None, 1000) == 1_000_000
+    assert cs.claude_window("next", "Next", 1000, catalog_size=800_000) == 800_000
+    assert cs.claude_window("next[1m]", None, 1000, catalog_size=800_000) == 1_000_000
+    assert cs.claude_window("next", None, 1000, size=64000, catalog_size=800_000) == 64000
     assert cs.claude_window("claude-opus-4-6", None, 1000) == 200_000
     assert cs.claude_window("claude-sonnet-4-5[1m]", None, 1000) == 1_000_000
     assert cs.claude_window("x", "Sonnet 5 (1M context)", 1000) == 1_000_000
@@ -1359,3 +1360,109 @@ def test_agy_dev_status_from_flags(env, monkeypatch):
     assert (st["engine"], st["model"], st["model_default"], st["effort"], st["mode"]) == (
         "agy", None, "Model A (High)", "high", "safe")
     assert cs.detect_engine({}, [(1, ["/usr/local/bin/agy"])]) == "agy"
+
+
+def test_codex_catalog_scope_levels_and_rollout(env, monkeypatch):
+    folder, other = env["home"] / ".codex", env["tmp"] / "other"
+    folder.mkdir()
+    other.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(other))
+    monkeypatch.setattr(cs, "_codex_email", lambda *_: pytest.fail("unexpected identity lookup"))
+    (other / "models_cache.json").write_text('{"models":[{"slug":"other","visibility":"list"}]}')
+    cache = folder / "models_cache.json"
+    cache.write_text(json.dumps({"models": [None, {"visibility": "hide", "slug": "hidden"},
+        {"slug": "new", "display_name": "New Model", "visibility": "list", "context_window": 450000,
+         "default_reasoning_level": "deep-v2", "supported_reasoning_levels": [
+            {"effort": "deep-v2"}, {"effort": "persistent"}, {}, {"effort": "deep-v2"}]},
+        {"visibility": "list", "slug": "tiny", "supported_reasoning_levels": []}]}))
+    args = ("models", "--engine", "codex")
+    assert _run_status(*args) == [{"id": "other", "label": "other"}]
+    assert _run_status(*args, "--account", str(other / "missing")) == []
+    data = _run_status(*args, "--account", "default", "--details")
+    assert data["models"] == [
+        {"id": "new", "label": "New Model", "window": 450000, "default_effort": "deep-v2",
+         "efforts": ["deep-v2", "persistent"]},
+        {"id": "tiny", "label": "tiny", "efforts": []}]
+    (folder / "config.toml").write_text('model = "new"\nmodel_reasoning_effort = "deep-v2"')
+    assert _run_status("defaults", "--engine", "codex", "--no-identity", "--account", "default")["model_label"] == "New Model"
+    monkeypatch.setattr(cs, "account_of", lambda *_: {})
+    _codex_term(env)
+    _rollout(env["home"], "rollout-a-new0000001.jsonl", "/work/wt", _iso(time.time()),
+             [_turn(model="new"), _token_count(1, 0, 1, 4500, window=None)])
+    st = _run_status("t2")["t2"]
+    assert st["model_label"] == "New Model" and st["context"]["percent"] == 1
+    cache.write_text('{"models":42}')
+    assert _run_status(*args, "--account", "default", "--details")["source"] == "fallback"
+    cache.unlink()
+    cache.symlink_to(other / "models_cache.json")
+    assert _run_status(*args, "--account", "default") == []
+
+
+def test_claude_catalog_newest_picker_companion_and_split_account(env, monkeypatch):
+    folder = env["home"] / ".claude"
+    catalog = folder / "cache/model-catalog"
+    catalog.mkdir(parents=True)
+    (env["home"] / ".claude.json").write_text(json.dumps({"additionalModelOptionsCache": [
+        {"value": "custom", "label": "Custom"}, {"value": "new"}, 42]}))
+    (folder / "settings.json").write_text('{"model":"opus"}')
+    config = {"provider_alias_targets": {"opus": {"default": "new"}, "future": {"default": "new"}},
+              "settings_vocabulary": {"effort_level": {"extra": 2, "short": 1}},
+              "models": [{"id": "new", "name": "Fresh", "runtime": {"max_input_tokens": 400000,
+                          "effort_levels": ["short"], "default_effort": "short"}}, {"id": "old"}]}
+    for i, (stamp, data) in enumerate([(10, {"models": [{"id": "removed"}]}), (20, config),
+                                      (20, {"models": [{"id": "new"}, None, {"id": []}]}), (30, {})]):
+        path = catalog / f"{i}.json"
+        path.write_text(json.dumps({"fetchedAt": stamp, "catalog": {"config": data}}))
+        os.utime(path, (i + 1, i + 1))
+    (catalog / "broken.json").write_text("{")
+    args = ("models", "--engine", "claude", "--details")
+    other = env["tmp"] / "profile"
+    other.mkdir()
+    (other / ".claude.json").write_text('{"additionalModelOptionsCache":[{"value":"local"}]}')
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(other))
+    fallback = _run_status(*args)
+    assert fallback["source"] == "fallback"
+    assert [r["id"] for r in fallback["models"]] == ["opus", "sonnet", "haiku", "fable", "local"]
+    data = _run_status(*args, "--account", "default")
+    assert data["efforts"] == ["short", "extra"]
+    rows = {r["id"]: r for r in data["models"]}
+    assert list(rows) == ["opus", "future", "new", "custom"]
+    assert rows["custom"]["label"] == "Custom"
+    assert rows["opus"] == {"id": "opus", "target": "new", "label": "Fresh", "efforts": ["short"],
+                            "default_effort": "short", "window": 400000}
+    assert _run_status("defaults", "--engine", "claude", "--account", "default")["model_label"] == "Fresh"
+    _claude_term(env, argv=["claude", "--model", "opus"])
+    snapshots = env["cache"] / "director/claude"
+    snapshots.mkdir(parents=True)
+    (snapshots / "t1.json").write_text(json.dumps({"saved_at": time.time(),
+        "context_window": {"current_usage": {"input_tokens": 4000}},
+        "rate_limits": {"seven_day_future": {"used_percentage": 12}}}))
+    st = _run_status("t1")["t1"]
+    assert st["model_label"] == "Fresh" and st["context"]["percent"] == 1
+    assert st["limits"][0]["label"] == "week future"
+
+
+def test_agy_details_refresh_help_and_stale_cache(env, monkeypatch):
+    calls = _fake_agy(env, monkeypatch, {"models": "next\tNext (Extra)\n",
+                                       "--help": "  --effort   Reasoning effort (none|extra)"})
+    args = ("models", "--engine", "agy", "--refresh", "--details")
+    data = _run_status(*args)
+    assert data["efforts"] == ["none", "extra"] and data["source"] == "agy"
+    assert cs._agy_effort_of("Next (Extra)") == "extra"
+    assert _run_status(*args) == data
+    assert calls == [["agy", "models"], ["agy", "--help"]] * 2
+    _fake_agy(env, monkeypatch, {})
+    assert _run_status(*args) == {**data, "source": "cached"}
+
+
+def test_claude_catalog_disables_unsupported_options(env):
+    folder = env["home"] / ".claude/cache/model-catalog"
+    folder.mkdir(parents=True)
+    (folder / "current.json").write_text(json.dumps({"catalog": {"config": {
+        "provider_alias_targets": {"small": {"default": "lite"}},
+        "models": [{"id": "lite", "thinking": {"type": "none"}, "auto_permission_mode": "unavailable"},
+                   {"id": "plus", "thinking": {"effort_options": [{"id": "new-level"}]}}]}}}))
+    alias, lite, plus = _run_status("models", "--engine", "claude", "--details")["models"]
+    assert alias["auto_unavailable"] and lite["auto_unavailable"]
+    assert alias["efforts"] == lite["efforts"] == []
+    assert plus["efforts"] == ["new-level"] and "auto_unavailable" not in plus

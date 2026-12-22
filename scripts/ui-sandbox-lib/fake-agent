@@ -19,7 +19,7 @@ while (($#)); do
     --engine) engine=$2; shift 2 ;;
     --state) state=$2; shift 2 ;;
     --say) say=$2; shift 2 ;;
-    models|usage|--version) [[ -z $sub ]] && sub=$1; shift ;;
+    models|usage|--version|--help) [[ -z $sub ]] && sub=$1; shift ;;
     *) shift ;; # Director's own engine flags (--append-system-prompt, -c ..., --model ...)
   esac
 done
@@ -30,6 +30,7 @@ iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-
 
 if [[ $engine == agy && -n $sub ]]; then # `agy models`, `agy usage --json`, `agy --version`
   case "$sub" in
+    --help) echo "  --effort  Reasoning effort (none|low|medium|high|xhigh|max)" ;;
     --version) echo "agy 1.6.1 (UI sandbox stand-in)" ;;
     models)
       printf 'gemini-helium-high\tGemini Helium (High)\ngemini-helium-xhigh\tGemini Helium (XHigh)\n'
