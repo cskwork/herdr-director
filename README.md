@@ -49,7 +49,7 @@ either can fill both roles.
 
 - [Herdr](https://herdr.dev), with its `herdr-app` and `hc` commands, and a **local** Herdr space. Remote spaces are not supported.
 - macOS or Linux. Windows only through WSL, untested.
-- Git, Bash and Python 3.9 or later (`python3`).
+- Git 2.31 or later, Bash and Python 3.9 or later (`python3`).
 - [Claude Code](https://claude.com/claude-code) (`claude`) or the [Codex CLI](https://github.com/openai/codex)
   (`codex`), installed and signed in.
 - Optional: Antigravity CLI (`agy`), signed in, to run devs on it (it cannot lead).
@@ -77,8 +77,9 @@ cd herdr-director
 ./install.sh
 ```
 
-The installer checks Herdr, `hc`, Git and Python before it changes anything. It adds the Director tab to
-Herdr's **New tab** menu, installs the `director` skill for Claude Code and copies the command-line tools to `~/.local/bin`.
+Before making any changes, the installer checks for Herdr and `hc` and verifies the Git and Python versions.
+It adds the Director tab to Herdr's **New tab** menu, installs the `director` skill for Claude Code and copies
+the command-line tools to `~/.local/bin`.
 Run `./install.sh --help` for the options.
 
 ### 2. Open the tab

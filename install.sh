@@ -32,14 +32,13 @@ bin="${DIRECTOR_BIN-}"
 bin="${bin:-$HOME/.local/bin}"
 skills="${CLAUDE_SKILLS:-$HOME/.claude/skills}"
 action=install mode=copy hooks=keep tools=yes backup=no
-if [[ ${1:-} = --upgrade ]]; then
-  shift
-  cd "$here"
-  exec python3 -I migration/guide.py --fetch "$@"
-fi
 for arg in "$@"; do
   case "$arg" in
-    --migrate) shift; exec python3 -B "$here/migration/upgrade.py" --activate "$@" ;;
+    --upgrade|--migrate)
+      [[ $arg = "$1" ]] || { usage >&2; exit 1; }
+      action="${arg#--}"
+      shift
+      break ;;  # The migration helper parses the remaining arguments.
     --link|copy) mode="$arg" ;;
     --check) action=check ;;
     --rollback) action=rollback ;;
@@ -59,20 +58,41 @@ for var in herdr bin skills; do [[ ${!var} = /* ]] || printf -v "$var" '%s/%s' "
 missing=()
 need() { command -v "$1" >/dev/null 2>&1 || missing+=("$1: $2"); }
 if [[ $action = install || $action = check ]]; then need herdr-app "install Herdr first"; fi
-if [ "$action" != check ]; then
+if [[ $action = install || $action = uninstall || $action = rollback ]]; then
   need python3 "Python 3.9 or newer"
   if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
     missing+=("python3: $(python3 -V 2>&1 || true) is too old, Director needs Python 3.9 or newer")
   fi
 fi
-if [ "$action" = install ]; then
-  need git "Director runs devs in Git worktrees"
-  need hc "Herdr's terminal CLI, installed with Herdr"
+if [[ $action = install || $action = upgrade || $action = migrate ]]; then
+  git_required="Director needs Git 2.31 or later"
+  need git "$git_required for Git worktrees"
+  if command -v git >/dev/null 2>&1; then
+    # Compare only major and minor, ignoring patch numbers and vendor suffixes.
+    git_pattern='^([0-9]+)\.([0-9]+)(\.|[[:space:]]|$)'
+    if git_version=$(git --version 2>/dev/null) && [[ ${git_version#git version } =~ $git_pattern ]]; then
+      git_major=10#${BASH_REMATCH[1]}
+      git_minor=10#${BASH_REMATCH[2]}
+      if (( git_major < 2 || (git_major == 2 && git_minor < 31) )); then
+        missing+=("git: $git_version is too old, $git_required")
+      fi
+    else
+      missing+=("git: cannot determine the version, $git_required")
+    fi
+  fi
 fi
+if [ "$action" = install ]; then need hc "Herdr's terminal CLI, installed with Herdr"; fi
 if [ "${#missing[@]}" -gt 0 ]; then
   echo "Nothing was changed. Missing:" >&2
   printf '  %s\n' "${missing[@]}" >&2
   exit 1
+fi
+
+if [ "$action" = upgrade ]; then
+  cd "$here"
+  exec python3 -I migration/guide.py --fetch "$@"
+elif [ "$action" = migrate ]; then
+  exec python3 -B "$here/migration/upgrade.py" --activate "$@"
 fi
 
 if [ "$action" != check ]; then

@@ -458,6 +458,48 @@ def test_preflight_changes_nothing(clone):
     assert not (c.app / "mods").exists()
 
 
+def fake_git(c, version):
+    script(c.home / "git", f"""
+        if [ "$1" = --version ]; then echo '{version}'; exit 0; fi
+        exec "{shutil.which("git")}" "$@"
+    """)
+
+
+@pytest.mark.parametrize("flags", [[], ["--upgrade", "--session", "test"], ["--migrate", "--session", "test"]])
+def test_old_git_stops_before_any_change(clone, flags):
+    c = clone
+    shutil.rmtree(c.app)
+    fake_git(c, "git version 2.30.9 (Apple Git-130)")
+    result = c.install(*flags, check=False)
+    assert result.returncode == 1 and "Nothing was changed" in result.stderr
+    assert "2.30.9" in result.stderr and "Git 2.31 or later" in result.stderr
+    assert not (c.home / "checks").exists()
+    assert not c.app.exists() and not c.tools.exists() and not c.skills.exists()
+
+
+@pytest.mark.parametrize("version", [
+    "git version 2.31.0", "2.31.0.windows.1", "git version 2.39.5 (Apple Git-154)", "git version 3.0.0",
+])
+def test_supported_git_installs(clone, version):
+    fake_git(clone, version)
+    clone.install()
+    assert manifest(clone)["commit"] == clone.git("rev-parse", "HEAD").stdout.strip()
+
+
+def test_unknown_git_version_stops_before_install(clone):
+    fake_git(clone, "git version unknown")
+    result = clone.install(check=False)
+    assert result.returncode == 1 and "Git 2.31 or later" in result.stderr
+    assert not (clone.home / "checks").exists()
+
+
+def test_old_git_allows_check_rollback_and_uninstall(clone):
+    fake_git(clone, "git version 2.9.0")
+    clone.install("--check")
+    assert "No previous copy installation" in clone.install("--rollback", check=False).stderr
+    clone.install("--uninstall")
+
+
 def test_help(clone):
     result = clone.install("--help")
     assert "--uninstall" in result.stdout and not (clone.app / "mods").exists()
