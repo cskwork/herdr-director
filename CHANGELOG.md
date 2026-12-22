@@ -2,6 +2,12 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.64] - 2026-12-22
+
+- Require Git 2.31 or later before installing, upgrading or migrating (7bdc1b2)
+- ci: pin setup-uv to an existing tag (81a0a07)
+- ci: require Python and Node tests before releasing the tested commit (f28b9b9)
+
 ## [0.1.63] - 2026-12-22
 
 - docs: add the product video to the README (6c7ca46)
