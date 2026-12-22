@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.60] - 2026-12-22
+
+- Refresh verified Dev team feeds after monitor updates (5327e97)
+
 ## [0.1.59] - 2026-12-22
 
 - Report project activity to Herdr from the Dev team pane (7d4c035)
