@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.63] - 2026-12-22
+
+- docs: add the product video to the README (6c7ca46)
+
 ## [0.1.62] - 2026-12-22
 
 - Give Tech lead, Dev team and Inspector distinct header icons (cbdfdbe)
