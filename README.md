@@ -9,6 +9,10 @@ Make the call yourself or delegate it to the lead.
 
 [Quick start](#quick-start) · [See how decisions work](#to-decide) · [Update](#update) · [MIT license](LICENSE)
 
+[![Director: you direct, your AI team delivers. Watch the video on YouTube](assets/brand/Director-video.png)](https://youtu.be/hQsPNk3Fm7k)
+
+**[▶ Watch Director in 68 seconds](https://youtu.be/hQsPNk3Fm7k)** · [Project page](https://leok.dev/director/)
+
 ![Director Overview in the acme-shop demo with a Claude Code lead, four devs and the Inspector showing changed files and plan usage](docs/screenshots/overview.png)
 
 *In this demo, one request sends three devs to work on sign-in, search and documentation.
