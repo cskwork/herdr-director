@@ -90,15 +90,19 @@ class Install:
             '{"watch":{"devs":{"instance":{"slug":"watched-dev"}}}}')
         (meta / "tickets.json").write_text('{"tickets":[{"title":"Hidden feature","dev":"fake-dev"}]}')
 
-    def run(self, *args, tool="issue", code=0, **env):
+    def run(self, *args, tool="issue", code=0, cwd=None, **env):
         result = subprocess.run([self.bin / ("director-" + tool), *args], env={**self.env, **env},
-                                cwd=self.project, capture_output=True, text=True, timeout=8)
+                                cwd=cwd or self.project, capture_output=True, text=True, timeout=8)
         assert result.returncode == code, result
         return result
 
     def report(self, text="Board **stops** updating", **opts):
         return self.run("report", "--component", "board", "--summary", text, "--expected",
                         "Refresh the view", "--actual", "Cards disappear", **opts)
+
+    def opt_in(self):
+        grant = {"enabled": True, "generation": "fixture"}
+        self.config.write_text(json.dumps({"projects": {str(self.project.resolve()): grant}}))
 
     def enable(self, mode="ok", status="Active"):
         self.mode.write_text(mode)
@@ -107,7 +111,7 @@ class Install:
 
     def status(self, text):
         wait_for(lambda: text in json.loads(self.config.read_text())["status"])
-        assert json.loads(self.config.read_text())["enabled"] is True
+        assert json.loads(self.config.read_text())["projects"][str(self.project.resolve())]["enabled"] is True
 
     def state(self):
         return json.loads(self.queue.read_text())
@@ -125,7 +129,12 @@ def app(tmp_path):
 def test_off_and_sandbox_skip_even_with_valid_login(app):
     app.report("private/path")
     assert not app.config.exists() and not app.calls.exists()
-    app.config.write_text('{"enabled":true,"generation":"fixture"}')
+    app.config.write_text('{"enabled":true,"generation":"legacy"}')
+    app.report("private/path")
+    app.run("_mod", "board", "TypeError")
+    app.run("_check", "--wait")
+    assert not app.queue.exists() and not app.calls.exists()
+    app.opt_in()
     for key in ("DIRECTOR_UI_SANDBOX", "PYTEST_CURRENT_TEST", "NODE_TEST_CONTEXT", "HC_SESSION"):
         app.report(**{key: "drui-sandbox"})
     app.manifest.write_text('{"version":"1.2.3","mode":"copy","dirty":true}')
@@ -140,7 +149,7 @@ def test_off_and_sandbox_skip_even_with_valid_login(app):
     "sample-slug", "watched-dev", "Body\n# heading", "／tmp／example", "＠someone",
 ])
 def test_refuse_before_queue_or_gh(app, text):
-    app.config.write_text('{"enabled":true,"generation":"fixture"}')
+    app.opt_in()
     result = app.report(text, code=2)
     assert text not in result.stderr
     assert not app.calls.exists() and not app.queue.exists()
@@ -174,7 +183,7 @@ def test_generic_report_on_default_branches_and_word_boundaries(app, project, br
 ])
 def test_refusal_explains_only_the_rule(app, text, reason):
     app.project = app.project.rename(app.home / "acme-shop")
-    app.config.write_text('{"enabled":true,"generation":"fixture"}')
+    app.opt_in()
     result = app.report(text, code=2)
     assert reason in result.stderr.lower() and text not in result.stderr
     assert not app.calls.exists() and not app.queue.exists()
@@ -309,3 +318,113 @@ def test_crash_allowlist_and_original_exit_survive_reporting_failure(app):
     (app.bin / "director-issue").write_text("raise SystemExit(75)")
     inject("RuntimeError")
     assert app.posted(1) == [post]
+
+
+def test_disabled_and_unresolvable_projects_skip_collection_and_access(app):
+    app.opt_in()
+    other = app.home / "other"
+    other.mkdir()
+    app.report("private/path", cwd=other)
+    app.run("_mod", "board", "TypeError", "--root", str(other.resolve()))
+    app.run("_check", "--wait", cwd=other)
+    # A broken checkout must not fall back to the enabled folder.
+    (app.project / ".git").rename(app.project / "metadata")
+    (app.project / ".git").write_text("gitdir: missing")
+    app.report("private/path")
+    app.run("_mod", "board", "TypeError")
+    app.run("_check", "--wait")
+    assert not app.queue.exists() and not app.calls.exists()
+
+
+def test_linked_worktree_shares_consent_and_private_context(app):
+    linked = app.home / "linked-tree"
+    for args in (["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                  "commit", "-qm", "base", "--allow-empty"], ["worktree", "add", "-q", "--detach", linked]):
+        subprocess.run(["git", *args], env=app.env, cwd=app.project, check=True)
+    nested = linked / "nested"
+    nested.mkdir()
+    app.run("_set", "on", cwd=nested)
+    app.status("Active")
+    app.report("Hidden feature disappears", cwd=nested, code=2)
+    app.report("Linked tree disappears", cwd=nested, code=2)
+    app.report(cwd=nested)
+    post, = app.posted(1)
+    generation = json.loads(app.config.read_text())["projects"][str(app.project.resolve())]["generation"]
+    for word in (generation, "sample-project", "linked-tree", str(app.home)):
+        assert word not in str(post) + app.calls.read_text()
+    app.run("_set", "off", cwd=linked)
+    app.report("private/path")
+
+
+@pytest.mark.parametrize(("tool", "command", "option", "entry"), [
+    ("ticket", "list", "--root", "sys.exit(main(sys.argv[1:]))"),
+    ("watch", "scan", "--root", "main()"),
+    ("dev", "start", "--cwd", "cli()"),
+])
+def test_only_the_target_projects_crashes_are_reported(app, tool, command, option, entry):
+    other = app.home / "other"
+    other.mkdir()
+    app.opt_in()
+    script = app.bin / ("director-" + tool)
+    script.write_text(script.read_text().replace("        " + entry + "\n", "        raise AssertionError()\n"))
+    app.run(command, option, other, tool=tool, code=1)
+    app.run(command, option + "=missing", tool=tool, code=1)
+    app.run(command, tool=tool, cwd=other, code=1)
+    assert not app.calls.exists() and not app.queue.exists()
+    app.run(command, option, app.project, tool=tool, cwd=other, code=1)
+    post, = app.posted(1)
+    assert f"director-{tool} {command}" in post["title"]
+
+
+def test_revoking_one_project_during_search_keeps_the_other_pending(app):
+    other = app.home / "other"
+    other.mkdir()
+    app.enable("slow")
+    app.report("First symptom")
+    wait_for((app.home / "search").exists)
+    app.run("_set", "on", "--root", str(other.resolve()))
+    app.run("_mod", "--root", str(other.resolve()), "settings", "TypeError")
+    assert len(app.state()["pending"]) == 2
+    app.run("_set", "off")
+    assert len(app.state()["pending"]) == 1 and "First symptom" not in app.queue.read_text()
+    app.run("_set", "on")
+    app.mode.write_text("ok")
+    app.run("_check", "--wait")
+    post, = app.posted(1)
+    assert "settings" in post["title"] and not app.state()["pending"]
+    assert len(app.state()["seen"]) == len(app.state()["posts"]) == 1
+
+
+def test_legacy_queue_is_discarded_and_dedup_and_daily_limit_span_projects(app):
+    other = app.home / "other"
+    other.mkdir()
+    app.config.write_text('{"enabled":true,"generation":"legacy"}')
+    app.queue.write_text('{"pending":{"stale":{"text":["legacy"]}},"seen":["known"],"posts":[]}')
+    app.enable()
+    assert app.state() == {"pending": {}, "seen": ["known"], "posts": []}
+    app.run("_set", "on", cwd=other)
+    app.report()
+    app.posted(1)
+    app.report(cwd=other)
+    app.report("Another symptom", cwd=other)
+    app.report("Third symptom")
+    app.run("_check", "--wait", cwd=other)
+    app.report("Fourth symptom", cwd=other)
+    app.run("_check", "--wait")
+    assert len(app.posted(3)) == len(app.state()["posts"]) == 3
+    assert len(app.state()["pending"]) == 1 and "Fourth symptom" in app.queue.read_text()
+
+
+def test_moving_a_grant_cannot_authorize_another_projects_pending_report(app):
+    other = app.home / "other"
+    other.mkdir()
+    app.enable("slow")
+    app.report()
+    wait_for((app.home / "search").exists)
+    # Simulate a settings restore that changes the project while a worker is searching.
+    prefs = json.loads(app.config.read_text())
+    prefs["projects"][str(other.resolve())] = prefs["projects"].pop(str(app.project.resolve()))
+    app.config.write_text(json.dumps(prefs))
+    app.mode.write_text("ok")
+    app.run("_check", "--wait", cwd=other)
+    assert not app.posts.exists() and not app.state()["pending"] and not app.state()["seen"]

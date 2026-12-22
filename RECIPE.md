@@ -336,10 +336,11 @@ settings independently for each project.
 header shows the installed version and highlights the active tab in the accent color. **Changelog** lists
 releases newest first. Expand **Older releases** for versions before the installed one.
 
-**Auto issue** sits above both panels. It applies to all projects and defaults off. Hover for
-the public destination, posting identity and report contents. **Save** applies the checkbox.
+**Auto issue** sits above both panels and defaults off for each project. Hover for the project
+scope, public destination, posting identity and report contents. **Save** applies the checkbox
+to this project and its worktrees. Turning it off clears only this project's pending reports.
 A paused status keeps its checkmark and explains the remedy. Temporary network failures retry
-automatically. Opening Settings refreshes access in the background.
+automatically. Opening Settings for an enabled project refreshes shared GitHub access in the background.
 
 At 1040px wide or more, **Lead** and **Devs** sit side by side. In narrower dialogs Devs comes first.
 The lead can use Claude Code or Codex (not Antigravity). Opening Settings refreshes `agents.json` from Herdr's local
@@ -519,7 +520,7 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
   by default (Settings can switch each role to the engine's default approvals). It checks for updates.
   Antigravity’s `agy models` and `agy usage` contact Google.
   Follow GitHub CI uses `gh` to read checks. Auto issue uses `gh` to publish public reports from the
-  user’s GitHub account only after opt-in.
+  user’s GitHub account only for projects they enable.
 - **Copying `mods/director/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
   clone of the repository: it installs the Claude Code skill (`~/.claude/skills/director/`), the **New tab >
   Director** entry in `programs.json`, the `mod:director` keys in `keys.json`, and optional copies of the tools in

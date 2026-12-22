@@ -584,9 +584,13 @@ Help exits 0 and invalid options exit 2. JSON and statusline output guarantees a
 
 ## Auto issue
 
-Settings saves the global opt-in in `data/director/auto-issue.json`. Only literal `enabled: true`
-allows reporting. Missing means off. Saving off invalidates pending work and clears unsent
-reports. Access checks on Settings open, every 15 minutes while running and before delivery
+Settings saves consent in `data/director/auto-issue.json` under `projects[<main checkout>]`.
+Only literal `enabled: true` with a fresh, random `generation` allows reporting for that project.
+Worktrees share their main checkout's choice. Outside Git the folder is the project.
+Missing or unresolved projects and legacy top-level consent are off. Check before collecting
+command crashes, mod faults or lead reports. Saving off revokes that project's generation
+and clears just its unsent reports. The top-level GitHub access `status` is shared.
+Access checks on Settings open, every 15 minutes while running and before delivery
 update the status independently. A missing CLI, expired login, missing permissions or disabled
 issues pause delivery. Network errors are temporary. Resume without changing consent.
 
@@ -604,7 +608,10 @@ exception kind.
 A detached worker uses the existing github.com login through noninteractive `gh`. It searches
 open and closed issues by versioned fingerprint before posting to `leo-kling/herdr-director`.
 Search failures never authorize a post. The private, atomic 0600 `issue-queue.json` holds at
-most 20 pending reports plus sent fingerprints and the rolling 24-hour limit of three posts.
+most 20 pending reports plus sent fingerprints and the rolling 24-hour limit of three posts
+across the installation. Each pending entry pairs the report with a local hash of the main
+checkout path and its consent generation. Discard unbound or revoked entries and recheck
+consent immediately before posting. Only the report contributes to the fingerprint and public content.
 A worker lock serializes submissions. A separate lock protects local changes during network I/O.
 
 ## Accounts: `director-accounts`

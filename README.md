@@ -364,8 +364,8 @@ to resume it with the same engine and account. A failed resume starts a new conv
 
 ### Settings
 
-Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Agent settings apply to the current
-project. **Director layout** and [Auto issue](#auto-issue) apply to all projects.
+Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Agent settings and
+[Auto issue](#auto-issue) apply to the current project. **Director layout** applies to all projects.
 
 **Director layout** is off by default. To show the D on Director tabs, the overflow list and pane headers,
 choose **Turn on**, check the active layout’s name, then **Confirm switch**. Herdr switches all spaces
@@ -416,11 +416,15 @@ Outside Git, click **Start anyway** to allow recovery.
 
 ### Auto issue
 
-**Off by default, for all projects.** Select **Settings → Auto issue** and **Save** to let Director
+**Off by default for each project**, even if you previously enabled it globally. Select
+**Settings → Auto issue** and **Save** in a project to let Director
 file **public issues from your GitHub account** in
 [Director’s issue tracker](https://github.com/leo-kling/herdr-director/issues). Anyone can see your
 GitHub identity and the report. Director uses your existing GitHub CLI (`gh`) login for github.com.
 It never signs you in or asks for a token.
+
+The choice covers this project and its Git worktrees. Director skips collection, queuing and
+delivery for projects you haven't enabled or that it can't identify.
 
 - Unexpected command failures can include the Director, OS and Herdr versions, engine kind,
   command and subcommand, exception type and up to ten Director frames (relative file, function,
@@ -440,8 +444,8 @@ yourself if prompted. When GitHub does not expose token scopes, issue write acce
 until an actual submission. A network failure is temporary. Director retries when Settings opens,
 before delivery and every 15 minutes while running. Up to 20 filtered reports wait in a private local
 queue. If GitHub might have received a post before the connection dropped, Director skips resending
-it to prevent duplicates. Uncheck and save to clear pending reports and stop collection. Published
-issues remain public.
+it to prevent duplicates. Uncheck and save to stop collection and clear only this project's pending
+reports. Published issues remain public.
 
 ### What carries over when you switch leads
 

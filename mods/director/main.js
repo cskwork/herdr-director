@@ -151,14 +151,19 @@ const tool = (name, args, timeout) => exec(interpreter(name), [toolPath(name), .
 
 const issueTool = (...args) => exec("env", [`HERDR_APP_HOME=${appHome()}`, "python3", "-I",
   toolPath("director-issue"), ...args], { timeout: args[0] === "_check" ? 90000 : 4000 });
-const issuePrefs = async () => JSON.parse(await readTextFile(settingsDir() + "/auto-issue.json") ?? "{}");
+async function issuePrefs(root) {
+  const prefs = JSON.parse(await readTextFile(settingsDir() + "/auto-issue.json") ?? "{}");
+  const entry = prefs.projects?.[root];
+  const enabled = entry?.enabled === true && typeof entry.generation === "string" && !!entry.generation;
+  return { enabled, status: enabled ? prefs.status : "Off" };
+}
 let nextIssueCheck = 0;
-async function modFault(site, error, engine) {
+async function modFault(root, site, error, engine) {
   // Operational errors (including cancellation, timeout and refusal) aren't programming faults.
   try {
     if (!["TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError"].includes(error?.name)
-        || (await issuePrefs()).enabled !== true) return;
-    await issueTool("_mod", site, error.name, ...(["claude", "codex", "agy"].includes(engine) ? [engine] : []));
+        || !root || !(await issuePrefs(root)).enabled) return;
+    await issueTool("_mod", "--root", root, site, error.name, ...(["claude", "codex", "agy"].includes(engine) ? [engine] : []));
   } catch {} // Reporting is always best effort, and never reports itself.
 }
 
@@ -665,7 +670,6 @@ export default class Director extends View {
       if (this.part === "main" || this.part === "settings") {
         // Closing the popup must not strand a shared refresh in progress.
         cx.spawn(() => this.refreshAgents(), { owner: null });
-        this.refreshIssues(cx, true);
         cx.timer.every(15 * 60 * 1000, cx => this.refreshIssues(cx, true, true));
         if (this.part === "settings") cx.timer.every(3000, cx => this.refreshIssues(cx, false));
       }
@@ -695,6 +699,7 @@ export default class Director extends View {
     cx.spawn(async (cx) => {
       await this.loadSettings();
       if (this.projectBlocked) { cx.notify(); return; }
+      if (this.part === "main" || this.part === "settings") this.refreshIssues(cx, true);
       if (this.part === "away") await this.loadAway();
       if (this.part === "settings") {
         await refreshingAgents;
@@ -1106,7 +1111,7 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
       return true;
     } catch (e) {
       if (request !== this.loadingSettings) return false;
-      modFault("settings", e);
+      modFault(this.project, "settings", e);
       this.settingsError = `Lead paused. ${e.message}`;
       this.restartPending = null;
       return false;
@@ -1631,6 +1636,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     cx.spawn(async (cx) => {
       await this.loadSettings();
       if (this.projectBlocked) { cx.notify(); return; }
+      this.refreshIssues(cx, true);
       await this.loadPrompts();
       this.ready = true;
       cx.notify();
@@ -1938,7 +1944,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         const notes = await readNotes(this.noteDir, folder, slug);
         if (revision === this.noteRevision) { this.notes = notes; this.loadNoteError = null; }
       } catch (e) {
-        modFault("inbox", e);
+        modFault(folder, "inbox", e);
         if (action) this.noteError = e.message;
         else this.loadNoteError = e.message;
       } finally {
@@ -2159,6 +2165,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     // The Dev Team header shows each allowed full engine's account usage, except with multiple account devs.
     const team = roles && !this.teamMulti(roles) ? this.teamEngines(roles).filter((a) => a.allowed && fullEngine(a.key))
       .map((a) => [a.key, this.teamAccount(a.key, roles)]) : [];
+    const root = this.project;
     this.polling = true;
     cx.spawn(async (cx) => {
       try {
@@ -2184,7 +2191,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         const st = got[lead?.terminal];
         if (target?.marker && target === this.owned.lead && engineIn(current) === st?.engine)
           await this.saveLeadSession(target, st);
-      } catch (e) { modFault("status", e, roles?.lead?.engine); this.statusMissing = true; }
+      } catch (e) { modFault(root, "status", e, roles?.lead?.engine); this.statusMissing = true; }
       finally { this.polling = false; }
       cx.notify();
     });
@@ -2439,7 +2446,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         if (!message) return;
         sent = await this.sendIdleLead(idle, message);
       } catch (e) {
-        modFault("events", e);
+        modFault(root, "events", e);
         if (this.project === root) { this.notice = warning; cx.notify(); }
       } finally {
         if (token) {
@@ -2483,6 +2490,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (!terminal || this.deliveringTickets || this.deliveringEvents || this.live?.message?.sending) return;
     this.deliveringTickets = true;
     cx.spawn(async () => {
+      const root = this.project;
       try {
         const folder = this.folder(), queue = `${appHome()}/data/director/ticket-queue.json`;
         const cli = (args) => exec("python3", [`${appHome()}/mods/director/bin/director-ticket`, ...args,
@@ -2529,7 +2537,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         for (let attempt = 0; attempt < 2; attempt++) {
           if ((await cli(["ack", id, "--kind", kind, "--revision", String(revision)]))?.code === 0) return;
         }
-      } catch (e) { modFault("tickets", e); } finally { this.deliveringTickets = false; }
+      } catch (e) { modFault(root, "tickets", e); } finally { this.deliveringTickets = false; }
     });
   }
 
@@ -2757,7 +2765,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (this.cancelIfStale(req, cx) || !this.restartIdle(req)) return;
     this.restartPending = null;
     this.restarting = req;
-    const { target, engine, since } = req;
+    const { target, engine, since } = req, root = this.project;
     const valid = (cx) => {
       if (this.cancelIfStale(req, cx)) return false;
       if (req.since != null && req.since === since && this.restartIdle(req)) return true;
@@ -2794,7 +2802,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           await cx.sleep(75);
         }
         this.notice = "The lead did not return to its shell. Quit it, then use Start lead.";
-      } catch (e) { modFault("lead", e); this.notice = "Could not restart the lead. Check its terminal."; }
+      } catch (e) { modFault(root, "lead", e); this.notice = "Could not restart the lead. Check its terminal."; }
       finally { this.restarting = null; cx.notify(); }
     });
   }
@@ -3380,7 +3388,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         brief.files = JSON.parse(r.stdout);
         brief.transcriptEngine = session?.engine;
         brief.synced = Date.now();
-      } catch (e) { modFault("brief", e); } finally {
+      } catch (e) { modFault(brief.root, "brief", e); } finally {
         brief.reading = false;
         if (this.live.brief === brief && !this.closed) redraw();
       }
@@ -3502,14 +3510,15 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       this.board = this.boardError = null;
       cx.notify();
       cx.spawn(async cx => {
+        let root;
         try {
-          const root = this.reviewState()?.files?.tickets?.root || (await projectWorktrees(folder))[0]?.path || folder;
+          root = this.reviewState()?.files?.tickets?.root || (await projectWorktrees(folder))[0]?.path || folder;
           if (this.closed || folder !== this.panelFolder()) return;
           this.boardFolder = folder;
           this.board = this.createBoard(root);
           this.pollBoard(cx);
         } catch (e) {
-          modFault("board", e);
+          modFault(root, "board", e);
           this.boardError = String(e.message || e);
           this.retryBoardAt = Date.now() + 2000;
         } finally {
@@ -4691,9 +4700,12 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   }
 
   refreshIssues(cx, check, periodic = false) {
+    const root = this.project;
+    if (!root || this.projectFolder !== this.folder()) return;
     cx.spawn(async cx => {
       try {
-        const prefs = await issuePrefs();
+        const prefs = await issuePrefs(root);
+        if (root !== this.project) return;
         if (this.part === "settings") {
           this.issueSaved = prefs.enabled === true;
           this.issueStatus = prefs.status;
@@ -4701,7 +4713,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         }
         if (!check || prefs.enabled !== true || ((periodic || this.part === "main") && Date.now() < nextIssueCheck)) return;
         nextIssueCheck = Date.now() + 15 * 60 * 1000;
-        cx.spawn(async () => { try { await issueTool("_check"); } catch {} }, { owner: null });
+        cx.spawn(async () => { try { await issueTool("_check", "--root", root); } catch {} }, { owner: null });
       } catch {
         this.issueStatus = "Cannot read Auto issue settings";
         cx.notify();
@@ -4714,12 +4726,11 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const status = checked !== this.issueSaved && this.issueSaved != null
       ? checked ? "Enable on save" : "Clear queue on save"
       : this.issueStatus || (checked ? "Checking GitHub…" : "Off");
-    const tip = "All projects. Posts public issues to leo-kling/herdr-director from your GitHub account. "
+    const tip = "For this project only. Posts public issues to leo-kling/herdr-director from your GitHub account. "
       + "Includes versions, OS, engine, command, error type and Director stack frames or a filtered lead description. "
-      + "Turning off clears pending reports.";
+      + "Turning off clears this project’s pending reports.";
     return h_flex().id("s-issue-row").items_center().gap(10).flex_wrap().tooltip(tip)
       .child(this.devCheckbox(t, "s-auto-issue", "Auto issue", checked, value => { this.issueDraft = value; }, this.issueSaved == null))
-      .child(div().text_size(13).text_color(t.secondary).child("All projects"))
       .child(div().text_size(13).text_color(status.startsWith("Active") ? t.working :
         /^(Paused|Temporary)/.test(status) ? t.attention : t.muted).child(status));
   }
@@ -5010,7 +5021,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           dev.max_concurrent = value ? Number(value) : undefined;
           await this.saveRoles(D);
           if (this.issueDraft != null && this.issueDraft !== this.issueSaved) {
-            const result = await issueTool("_set", this.issueDraft ? "on" : "off");
+            const result = await issueTool("_set", this.issueDraft ? "on" : "off", "--root", this.project);
             if (result.code !== 0) throw new Error("Could not save Auto issue.");
           }
           if (restart) setShared("director.restart", { space: (props() || {}).space, folder: this.folder(), at: Date.now() });

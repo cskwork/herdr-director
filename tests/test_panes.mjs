@@ -3309,30 +3309,39 @@ test("Wake on events defaults on, and saving off while hidden stops polling only
   assert.deepEqual(calls, []);
 });
 
-test("Auto issue is a global opt-in and stays checked while access pauses and resumes", async () => {
+test("Auto issue uses the main checkout and stays checked while shared access pauses and resumes", async () => {
   const h = host(), prefs = "/app/data/director/auto-issue.json";
-  const open = async () => {
-    const popup = h.init({ ...space, part: "settings" });
+  const open = async (folder = "/linked/subdir") => {
+    h.git = () => ({ code: 0, stdout: (folder === "/other" ? "/other" : "/project") + "/.git\n" });
+    const popup = h.init({ ...space, folder, part: "settings" });
     await h.drain();
     popup.renderSettings(ui);
     return popup;
   };
+  const projects = { "/project": { enabled: true, generation: "fixture" } };
+  h.files[prefs] = JSON.stringify({ enabled: true, generation: "legacy", status: "Active" });
   await open();
   assert.equal(h.controls["s-auto-issue"].checked, false);
+  assert.ok(!h.labels.includes("All projects") && !h.labels.includes("Active"));
+  assert.match(h.tips["s-issue-row"], /this project only/);
   assert.match(h.tips["s-issue-row"], /public issues.*your GitHub account.*stack frames/);
   h.controls["s-auto-issue"].on_change(true, h.cx);
   assert.equal(h.issues, undefined);
   h.clicks["s-save"]({}, h.cx);
   await h.drain();
-  assert.equal(JSON.stringify(h.issues), '[["_set","on"]]');
+  assert.equal(JSON.stringify(h.issues), '[["_set","on","--root","/project"]]');
   assert.doesNotMatch(h.files[state], /issue/i);
   const reason = "Paused · GitHub login expired. Run gh auth login";
-  h.files[prefs] = JSON.stringify({ enabled: true, status: reason });
+  h.files[prefs] = JSON.stringify({ projects, status: reason });
+  await open("/other");
+  assert.equal(h.controls["s-auto-issue"].checked, false);
+  assert.ok(!h.labels.includes(reason));
+  assert.equal(h.issues.length, 1);
   const popup = await open();
   assert.equal(h.controls["s-auto-issue"].checked, true);
   assert.ok(h.labels.includes(reason));
-  assert.equal(h.issues.at(-1)[0], "_check");
-  h.files[prefs] = JSON.stringify({ enabled: true, status: "Active" });
+  assert.equal(h.issues.at(-1).join(" "), "_check --root /project");
+  h.files[prefs] = JSON.stringify({ projects, status: "Active" });
   h.now += 900001;
   h.tick(900000);
   await h.drain();
@@ -3344,7 +3353,7 @@ test("Auto issue is a global opt-in and stays checked while access pauses and re
   h.controls["s-auto-issue"].on_change(false, h.cx);
   h.clicks["s-save"]({}, h.cx);
   await h.drain();
-  assert.equal(h.issues.at(-1).join(" "), "_set off");
+  assert.equal(h.issues.at(-1).join(" "), "_set off --root /project");
 });
 
 test("Caught mod faults send only a fixed site, kind and recognized engine", async () => {
@@ -3353,10 +3362,15 @@ test("Caught mod faults send only a fixed site, kind and recognized engine", asy
   await view.loadSettings();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.issues, undefined);
-  h.files["/app/data/director/auto-issue.json"] = '{"enabled":true}';
+  const prefs = "/app/data/director/auto-issue.json", grant = { enabled: true, generation: "fixture" };
+  h.files[prefs] = JSON.stringify({ ...grant, projects: { "/other": grant } });
   await view.loadSettings();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(JSON.stringify(h.issues), '[["_mod","settings","TypeError"]]');
+  assert.equal(h.issues, undefined);
+  h.files[prefs] = JSON.stringify({ projects: { "/project": grant } });
+  await view.loadSettings();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(JSON.stringify(h.issues), '[["_mod","--root","/project","settings","TypeError"]]');
   view.readSettings = async () => { throw new Error("cancelled"); };
   await view.loadSettings();
   await new Promise(resolve => setImmediate(resolve));

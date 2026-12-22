@@ -85,39 +85,55 @@ def config():
     return read(CONFIG, {})
 
 
-def configure(enabled):
+def grants(prefs):
+    # Bind each local grant to both the main checkout and this particular opt-in.
+    # Neither the path nor the grant goes into the report or its public fingerprint.
+    return {root: hashlib.sha256(json.dumps([root, entry["generation"]]).encode()).hexdigest()
+            for root, entry in prefs.get("projects", {}).items()
+            if isinstance(entry, dict) and entry.get("enabled") is True
+            and isinstance(entry.get("generation"), str) and entry["generation"]}
+
+
+def discard_revoked(state, active):
+    pending = state["pending"]
+    valid = {key: item for key, item in pending.items() if item.get("grant") in active}
+    if len(valid) != len(pending):
+        state["pending"] = valid
+        write(QUEUE, state)
+
+
+def configure(root, enabled):
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     with lock("issue.lock"):
-        if enabled and config().get("enabled") is True:
+        old = config()
+        active = grants(old)
+        if enabled and root in active:
             return
-        prefs = dict(enabled=enabled, generation=secrets.token_hex(16),
-                     status="Checking GitHub…" if enabled else "Off")
-        if not enabled:
+        status = old.get("status") if active else None
+        prefs = {"projects": old.get("projects", {}), "status": status or "Checking GitHub…"}
+        if enabled:
+            prefs["projects"][root] = dict(enabled=True, generation=secrets.token_hex(16))
+        else:
+            prefs["projects"].pop(root, None)
             write(CONFIG, prefs)
-        # Also discard any stale queue after a process died while disabling.
+        # Also discard legacy reports and stale work after a process died while disabling.
         if QUEUE.exists():
-            state = read(QUEUE)
-            state["pending"] = {}
-            write(QUEUE, state)
+            discard_revoked(read(QUEUE), grants(prefs).values())
         if enabled:
             write(CONFIG, prefs)
     if enabled:
-        start_worker("_check", "--wait")
+        start_worker("_check", "--wait", cwd=root)
 
 
 def consent():
     # A sandbox can preview the saved status, but never probes GitHub or queues anything.
     if (any(k in os.environ for k in ("DIRECTOR_UI_SANDBOX", "PYTEST_CURRENT_TEST", "NODE_TEST_CONTEXT", "CI"))
             or os.environ.get("HC_SESSION") == "drui-sandbox" or "pytest" in sys.modules):
-        return None
-    prefs = config()
-    return prefs.get("generation") if prefs.get("enabled") is True else None
+        return {}
+    return grants(config())
 
 
-def session():
-    generation = consent()
-    if not generation:
-        return None
+def session(grant):
     manifest = read(DATA / "install.json", {})
     # A source checkout invoked by tests must never use a real installation's consent.
     shell = manifest.get("destinations", {}).get("bin")
@@ -131,27 +147,27 @@ def session():
             dirty = git("status", "--porcelain", cwd=source)
             version = (Path(source) / "VERSION").read_text().strip()
         except (OSError, KeyError, subprocess.SubprocessError):
-            set_status(generation, "Paused · Cannot verify Director checkout.")
+            set_status("Paused · Cannot verify Director checkout.")
             return None
     if dirty:
-        set_status(generation, "Paused · Modified Director installation.")
+        set_status("Paused · Modified Director installation.")
         return None
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version):
-        set_status(generation, "Paused · Cannot verify Director version.")
+        set_status("Paused · Cannot verify Director version.")
         return None
-    return generation, version
+    return grant, version
 
 
-def set_status(generation, status):
+def set_status(status):
     with lock("issue.lock"):
         prefs = config()
-        if prefs.get("generation") == generation and prefs.get("enabled") is True:
+        if grants(prefs):
             write(CONFIG, dict(prefs, status=status))
 
 
-def start_worker(*args):
+def start_worker(*args, cwd=None):
     subprocess.Popen([sys.executable, "-I", str(HERE), *(args or ("_check",))], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, cwd=cwd)
 
 
 def fingerprint(report):
@@ -159,18 +175,44 @@ def fingerprint(report):
 
 
 def enqueue(current, report):
-    generation, version = current
+    grant, version = current
     report["version"] = version
     key = fingerprint(report)
     with lock("issue.lock"):
-        if generation != consent():
+        if grant not in consent().values():
             return
         state = read(QUEUE, {"pending": {}, "seen": [], "posts": []})
         if key in state["seen"] or key in state["pending"] or len(state["pending"]) >= MAX_PENDING:
             return
-        state["pending"][key] = report
+        state["pending"][key] = dict(grant=grant, report=report)
         write(QUEUE, state)
     return True
+
+
+def crash_folder(component):
+    # A command can target a different project than its caller. Ignore positional text after --.
+    args = sys.argv[1:]
+    command = args[0] if args else ""
+    if component == "dev" and command == "_lead":
+        return args[3] if len(args) > 3 else None
+    if component in ("ticket", "watch") or (component == "dev" and command in ("note", "inbox", "away")):
+        option = "--root"
+    elif component == "dev" and command in ("start", "run"):
+        option = "--cwd"
+    else:
+        return "."
+    folder = None
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        name, sep, value = arg.partition("=")
+        if name.startswith("--") and option.startswith(name):
+            if name != option or folder is not None or (not sep and i + 1 == len(args)):
+                return None  # ambiguous or abbreviated option
+            folder = value if sep else args[i + 1]
+    if folder is None and component != "watch" and command != "run":
+        return "."
+    return folder
 
 
 def crash(path, error):
@@ -179,11 +221,16 @@ def crash(path, error):
     if (not isinstance(error, Exception) or isinstance(error, ignored)
             or type(error).__name__ in ("CancelledError", "HcTimeout", "Refused", "StartupBlocked", "StartupGone")):
         return
-    generation = consent()
-    if not generation:
+    active = consent()
+    if not active:
         return
     component = Path(path).stem.removeprefix("director-")
     if component not in COMMANDS:
+        return
+    folder = crash_folder(component)
+    root = project_root(folder) if folder else None
+    grant = active.get(root)
+    if not grant:
         return
     sub = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in COMMANDS[component].split() else ""
     kind = type(error).__name__
@@ -199,8 +246,8 @@ def crash(path, error):
             frames.append([source.name, tb.tb_lineno])
         tb = tb.tb_next
     if frames:
-        # No project reads, Git checks, queue locks or network waits on the failing command.
-        start_worker("_crash", generation, json.dumps([component, sub, kind, frames[-10:]]))
+        # Keep source inspection, queue locks and network waits off the failing command.
+        start_worker("_crash", grant, json.dumps([component, sub, kind, frames[-10:]]), cwd=root)
 
 
 def crash_report(raw):
@@ -227,23 +274,48 @@ def git(*args, cwd=None):
                           capture_output=True, text=True, timeout=2).stdout
 
 
-def private_words():
+def project_root(folder):
+    """Match director-ticket's main checkout, but never fall back to cwd on a broken checkout."""
+    try:
+        cwd = Path(folder).resolve(strict=True)
+        if not cwd.is_dir():
+            return None
+        if not any(os.path.lexists(p / ".git") for p in (cwd, *cwd.parents)):
+            return str(cwd)
+        dot, common, top = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir",
+                               "--show-toplevel", cwd=cwd).splitlines()
+        if dot == common:
+            root = Path(top)
+        elif Path(common).name == ".git":
+            root = Path(common).parent
+        else:
+            # Submodules and separate Git directories may specify a relative worktree.
+            try:
+                root = Path(common) / git("--git-dir", common, "config", "--get", "core.worktree", cwd=cwd).rstrip("\n")
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 1:
+                    return None
+                first = git("worktree", "list", "--porcelain", "-z", cwd=cwd).split("\0")[0]
+                if not first.startswith("worktree ") or first[9:] == common:
+                    return None
+                root = Path(first[9:])
+        if root.is_absolute() and root.is_dir():
+            return str(root.resolve(strict=True))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def private_words(root):
     """Fail closed if we can't identify the project or read its metadata."""
     cwd = Path.cwd()
-    projects, branches, titles, slugs = {cwd.name}, set(), set(), set()
+    root = Path(root)
+    projects, branches, titles, slugs = {cwd.name, root.name}, set(), set(), set()
     try:
         trees = git("worktree", "list", "--porcelain", "-z").split("\0")
-        root = Path(trees[0].removeprefix("worktree "))
     except subprocess.CalledProcessError:
-        # Director also runs outside Git. Don't guess if a checkout is present but unreadable.
-        folders = (cwd, *cwd.parents)
-        if any(os.path.lexists(p / ".git") for p in folders):
+        if any(os.path.lexists(p / ".git") for p in (cwd, *cwd.parents)):
             raise
         trees = []
-        root = next((p for p in folders if (p / ".director").exists()), cwd)
-    projects.add(root.name)
-    if not root.is_absolute():
-        raise ValueError()
     for entry in trees:
         if entry.startswith("worktree "):
             projects.add(Path(entry[9:]).name)
@@ -286,7 +358,7 @@ class UnsafeText(ValueError):
     """Only fixed rule names may appear in a local refusal."""
 
 
-def lead_text(values):
+def lead_text(root, values):
     clean = []
     for value in values:
         text = unicodedata.normalize("NFKC", value).strip()
@@ -312,7 +384,7 @@ def lead_text(values):
     parts = tokens(" ".join(clean))
     joined = "".join(parts)
     boundaries = {0, *accumulate(map(len, parts))}
-    for rule, names in private_words().items():
+    for rule, names in private_words(root).items():
         for name in names:
             key = "".join(tokens(name))
             start = joined.find(key) if key else -1
@@ -425,10 +497,11 @@ def issue(key, item):
     return {"title": "[Auto issue] " + target, "body": "\n\n".join(lines)}
 
 
-def publish(generation, status, key, item):
-    payload = None if duplicate(key) else issue(key, item)
+def publish(status, key, item):
+    grant = item["grant"]
+    payload = None if duplicate(key) else issue(key, item["report"])
     with lock("issue.lock"):
-        if consent() != generation:
+        if grant not in consent().values():
             return
         state = read(QUEUE)
         # Reserve before POST. Even a worker crash cannot double-submit.
@@ -437,12 +510,12 @@ def publish(generation, status, key, item):
         if payload:
             state["posts"] = [t for t in state["posts"] if t > time.time() - 86400] + [time.time()]
         write(QUEUE, state)
-    if not payload or consent() != generation:
+    if not payload or grant not in consent().values():
         return
     try:
         api(f"repos/{REPO}/issues", payload=payload)
         if status == UNKNOWN:
-            set_status(generation, ACTIVE)
+            set_status(ACTIVE)
     except Unconfirmed:
         raise
     except Paused:
@@ -450,7 +523,7 @@ def publish(generation, status, key, item):
             state = read(QUEUE)
             state["posts"].pop()
             state["seen"].remove(key)
-            if consent() == generation:
+            if grant in consent().values():
                 if len(state["pending"]) >= MAX_PENDING:
                     state["pending"].popitem()
                 state["pending"][key] = item
@@ -458,32 +531,30 @@ def publish(generation, status, key, item):
         raise
 
 
-def drain(generation, wait=False):
+def drain(wait=False):
     """One sender per install. Never hold the local queue lock across a GitHub call."""
     # This process is dedicated to delivery. Inherit credentials without accessing their values.
     os.environ.update(GH_PROMPT_DISABLED="1", GH_HOST="github.com", GH_DEBUG="", GH_NO_UPDATE_NOTIFIER="1")
     with lock("issue-worker.lock", nonblocking=not wait):
-        while consent() == generation:
+        while consent():
             try:
                 status = access()
+                set_status(status)
                 with lock("issue.lock"):
-                    prefs = config()
-                    if prefs.get("generation") != generation or prefs.get("enabled") is not True:
-                        return
-                    write(CONFIG, dict(prefs, status=status))
-                    state = read(QUEUE, {})
-                    if not state.get("pending"):
+                    state = read(QUEUE, {"pending": {}})
+                    discard_revoked(state, consent().values())
+                    if not state["pending"]:
                         return
                     key, item = next(iter(state["pending"].items()))
                     if sum(t > time.time() - 86400 for t in state["posts"]) >= 3:
                         return
-                if key != fingerprint(item):
+                if key != fingerprint(item["report"]):
                     raise ValueError()
-                publish(generation, status, key, item)
+                publish(status, key, item)
                 if not read(QUEUE)["pending"]:
                     return
             except (Paused, ValueError, KeyError, TypeError, OSError) as exc:
-                set_status(generation, str(exc) if isinstance(exc, Paused) else OFFLINE)
+                set_status(str(exc) if isinstance(exc, Paused) else OFFLINE)
                 return
 
 
@@ -495,39 +566,55 @@ def main():
     report.add_argument("--component", choices=COMPONENTS, required=True)
     for field in ("summary", "expected", "actual"):
         report.add_argument("--" + field, required=True)
-    sub.add_parser("_set").add_argument("value", choices=("on", "off"))
-    sub.add_parser("_check").add_argument("--wait", action="store_true")
+    setting = sub.add_parser("_set")
+    setting.add_argument("value", choices=("on", "off"))
+    check = sub.add_parser("_check")
+    check.add_argument("--wait", action="store_true")
     crash_args = sub.add_parser("_crash")
-    crash_args.add_argument("generation")
+    crash_args.add_argument("grant")
     crash_args.add_argument("frames")
     mod = sub.add_parser("_mod")
     mod.add_argument("site", choices=SITES)
     mod.add_argument("error", choices=JS_ERRORS)
     mod.add_argument("engine", choices=ENGINES + ("",), nargs="?", default="")
+    for command in (setting, check, mod):
+        command.add_argument("--root")
     args = parser.parse_args()
+    folder = getattr(args, "root", None)
+    if args.cmd != "_set":
+        active = consent()
+        if not active:
+            return
+    root = project_root(folder or ".")
+    if folder is not None and folder != root:
+        root = None  # The mod supplies a resolved main checkout. Never redirect a stale Settings dialog.
     if args.cmd == "_set":
-        configure(args.value == "on")
+        if not root:
+            sys.exit("director-issue: cannot verify project")
+        configure(root, args.value == "on")
         return
-    current = session()
+    if root not in active:
+        return
+    current = session(active[root])
     if not current:
         return
     if args.cmd == "_check":
-        drain(current[0], args.wait)
+        drain(args.wait)
     elif args.cmd == "_crash":
-        if args.generation == current[0] and enqueue(current, crash_report(args.frames)):
-            drain(current[0])
+        if args.grant == current[0] and enqueue(current, crash_report(args.frames)):
+            drain()
     elif args.cmd == "_mod":
         if enqueue(current, dict(component=args.site, error=args.error, engine=args.engine)):
-            start_worker()
+            start_worker(cwd=root)
     else:
         try:
-            fields = lead_text((args.summary, args.expected, args.actual))
+            fields = lead_text(root, (args.summary, args.expected, args.actual))
         except UnsafeText as exc:
             parser.error(f"Report refused ({exc}). Use generic public wording.")
         except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError):
             parser.error("Cannot verify generic public wording. Omit private details and check project metadata.")
         if enqueue(current, dict(component=args.component, text=fields)):
-            start_worker()
+            start_worker(cwd=root)
 
 
 if __name__ == "__main__":
