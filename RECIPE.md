@@ -84,7 +84,9 @@ Use `buttonSize` from `director.js` for controls. Default buttons and tabs are 2
 horizontal padding and 12 px labels. Keep the focus ring and the full hit area even for small glyphs.
 Let groups flow onto another row before splitting an action label.
 
-Tech lead and Dev team share `paneBanner` and the `paneHeader` measurements. The 52 px block
+Tech lead, Dev team and Inspector share `paneBanner`. Start each title row with `paneIcon(t, name)`
+at 18 px in `t.secondary`. Use `lead` for the starred person, `team` for the group and `inspector`
+for the magnifying glass, including in the Inspector overlay. The 52 px lead and team block
 includes a 24 px title row, a 20 px metrics row and one bottom rule. Keep the rule on the
 header in both Brief and Terminal. In Brief, both native terminal titles use the same lift
 from minimum height. Resize the existing split in two steps to keep the lead attached.
@@ -203,7 +205,7 @@ The tab has four regions; every pane is a copy of the `director` mod except the 
      Keep the last sync and **Message your lead…** below the scrolling updates. In a short Brief
      with decisions, let them scroll with the cards so the questions remain reachable. Enter and **↑**
      submit one message. **Queued** waits for an idle lead and **Sent** confirms delivery.
-   - The first line shows the Director mark, **Tech lead**, engine, session status, account pill from 700px
+   - The first line shows the lead icon, **Tech lead**, engine, session status, account pill from 700px
      wide, repository and branch with a worktree tag when applicable, and the Settings gear.
      Hover over the heading for the account and over the repository for its path.
    - The second line shows one model and effort tag (e.g. `Opus 5.5 · high`), the

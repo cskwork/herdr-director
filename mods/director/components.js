@@ -12,6 +12,7 @@ export function directorMark(t, { compact = false, size = 28, tint = t.mark } = 
 }
 export const directorIcon = (t, name, color = t.secondary, size = buttonSize.icon) =>
   svg("mods/director/brand/" + name + ".svg").flex_none().size(size).text_color(color);
+export const paneIcon = (t, name) => directorIcon(t, name, t.secondary, 18);
 const label = (t, text, size = type.control) => div().font_family(t.type.ui).text_size(size).child(String(text));
 export const data = (t, text, size = type.code) => label(t, text, size).font_family(t.type.data);
 export function sectionLabel(t, text) {
@@ -190,7 +191,6 @@ export function paneBanner(t, id, stacked) {
 export function panelHeader(t, title, { icon, subtitle, actions = [], compact = false, branded = false } = {}) {
   // A single row for native pane headers with a separate line of metrics.
   if (compact) return row().h(paneHeader.title).gap(buttonSize.gap).flex_none().text_color(t.text).font_family(t.type.ui)
-    .when(branded, el => el.child(directorMark(t, { compact })))
     .when(icon, el => el.child(icon))
     .child(label(t, title, type.body).flex_none().font_semibold())
     .when(subtitle, el => el.child(label(t, subtitle, type.code).min_w(0).truncate().text_color(t.secondary)))

@@ -35,7 +35,7 @@ function tree(el) {
   return [el, ...el.kids.filter(child => typeof child !== "string").flatMap(tree)];
 }
 
-function render(slot, width, stacked, { zoom = 1, opened = false, status = lead, multi = false, session = dev, state = "working", progress,
+function render(slot, width, stacked, { theme: t = theme, zoom = 1, opened = false, status = lead, multi = false, session = dev, state = "working", progress,
   created_ms, denseTeam, engines = ["codex"], agents = null, profiles = { codex: { profile: dev, account: "default" } }, devRole = {}, devLabels = {} } = {}) {
   const h = { ...directorHost(element), ...terms, View: class {}, TicketsPart: { devNumber: (n) => /^[1-9]\d*$/.test(String(n ?? "")) ? Number(n) : null }, div: element, h_flex: element, v_flex: element, svg: element, image: element,
     props: () => ({ slot, space: "s", folder: "/repo" }), spaces: () => [{ id: "s" }], panes: () => [],
@@ -48,9 +48,9 @@ function render(slot, width, stacked, { zoom = 1, opened = false, status = lead,
   const view = Object.assign(new Director(), { ready: true, spaceId: "s", denseTeam, shownDev: () => opened ? "t2" : null,
     roles: () => ({ lead, dev: { engine: "codex", account: "default", mode: "yolo", multi_account: { enabled: multi }, engines,
       agents: { claude: { account: "/claude-b", mode: "safe" }, codex: { account: "default", mode: "yolo" } }, ...devRole } }) });
-  const header = tree(view.renderHead(theme)).find(el => el.attrs.id === "director-head-" + slot);
+  const header = tree(view.renderHead(t)).find(el => el.attrs.id === "director-head-" + slot);
   header.attrs.on_size_change({ width: width * zoom, height: (stacked ? 52 : 32) * zoom }, { notify() {} });
-  const nodes = tree(view.renderHead(theme));
+  const nodes = tree(view.renderHead(t));
   return Object.assign(id => tree(nodes.find(el => el.attrs.id === id)), { view });
 }
 
@@ -70,12 +70,18 @@ test("the launch warning names the command and shows the fix on compact and stac
   }
 });
 
-test("each compact pane heading has one Director mark and Dev team retains its glyph", () => {
-  for (const slot of ["lead", "feed"]) {
-    const header = render(slot, 300, true)("director-head-" + slot);
-    const marks = header.filter(el => el.path === "mods/director/brand/Director.svg");
-    assert.deepEqual(marks.map(mark => mark.attrs.size), [16]);
-    if (slot === "feed") assert.ok(header.some(el => el.path === "mods/director/brand/team.svg"));
+test("narrow lead and team headings start with one fixed-size themed role icon", () => {
+  for (const theme of [palette("dark"), palette("light", false, "#539BFF")]) {
+    for (const [slot, name] of [["lead", "lead"], ["feed", "team"]]) {
+      const header = render(slot, 300, true, { theme })("director-head-" + slot);
+      const [icon, title] = header[0].kids[0].kids;
+      assert.equal(icon.path, `mods/director/brand/${name}.svg`);
+      assert.equal(icon.attrs.size, 18);
+      assert.equal(icon.attrs.flex_none, true);
+      assert.equal(icon.attrs.text_color, theme.secondary);
+      assert.equal(title.kids[0], slot === "lead" ? "Tech lead" : "Dev team");
+      assert.ok(!header.some(el => el.path?.includes("/Director")));
+    }
   }
 });
 

@@ -8,7 +8,7 @@
 // Untracked files count all their lines as added. Every git call is read-only (READ, see gitstat.js).
 // Refresh: watch the shown worktree, poll Git every 10 s and the project ticket count every 2 s on either tab.
 // Must not import main.js: the view it gets is the main class's instance (devs(), folder(), space(), onScreen()).
-import { agentTile, badge, button, smallButton, data, directorMark, engineIcon, hover, iconButton, initControls, navTab, paneBanner, progressBar, releaseControls, transition } from "./components.js";
+import { agentTile, badge, button, smallButton, data, engineIcon, hover, iconButton, initControls, navTab, paneBanner, paneIcon, progressBar, releaseControls, transition } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { div, svg } from "gpui-kit";
@@ -739,8 +739,8 @@ export class FilesPart {
         .accessibility_label("Hide Inspector").text_size(buttonSize.icon).font_normal());
     // Herdr already labels the pane. Only a standalone overlay needs its own heading.
     const block = paneBanner(t, "director-files-header", false);
-    const title = h_flex().flex_none().items_center().gap(4).h(buttonSize.height).min_w(0);
-    title.child(directorMark(t, { compact: true }));
+    const title = h_flex().flex_none().items_center().gap(buttonSize.gap).h(buttonSize.height).min_w(0)
+      .child(paneIcon(t, "inspector"));
     if (props()?.overlay) title.child(div().font_semibold().child("Inspector"));
     if (!this.ready || editing || (!this.local && !w))
       return block.child(title.child(div().flex_1()).children(actions));

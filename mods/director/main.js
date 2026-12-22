@@ -38,7 +38,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Checkbox, Input, InputState, Popover, Popup, ScrollHandle, Select, Textarea, TextareaState } from "gpui-base";
 import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, modelPicker, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
-import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, effortSlider, emptyState, engineIcon, hover, iconButton, initControls, menuList, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
+import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, effortSlider, emptyState, engineIcon, hover, iconButton, initControls, menuList, navTab, paneBanner, paneIcon, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius, validDevSlug } from "./director.js";
 import { accentHex, accentHSV, accentKey, defaultAccent, parseAccent, presets } from "./accent.js";
 import { accentPicker } from "./picker.js";
@@ -4628,7 +4628,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   }
   teamHead(t, root, roles, devs, pub, cx) {
     const counts = devCounts(devs, awayLimit(roles?.dev.max_concurrent, live.get(this.spaceId)?.away));
-    const row = panelHeader(t, HEAD.feed, { compact: true, branded: true, icon: directorIcon(t, "team", t.secondary, 18) })
+    const row = panelHeader(t, HEAD.feed, { compact: true, icon: paneIcon(t, "team") })
       .w_full().child(countPill(t, counts.label).py(1).whitespace_nowrap().tooltip(counts.tip));
     if (!roles) return root.child(row.child(this.pill(t, "—")));
     const multi = this.teamMulti(roles);
@@ -4762,7 +4762,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (team) return this.renderDevs(t, devs, pub.status, this.teamHead(t, root, roles, devs, pub, cx), roles, cx);
     const engine = st?.engine || roles?.lead.engine;
     const name = engine && this.paneEngine(engine, st?.engine_name);
-    const row = panelHeader(t, HEAD.lead, { compact: true, branded: true, subtitle: name && "· " + name }).w_full()
+    const row = panelHeader(t, HEAD.lead, { compact: true, icon: paneIcon(t, "lead"), subtitle: name && "· " + name }).w_full()
       .when(engine, el => el.tooltip(this.badgeTip(engine, st?.account, st?.engine_name)));
     if (st) {
       const session = terminals().find(term => term.address === pub.lead);

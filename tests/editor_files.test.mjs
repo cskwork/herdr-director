@@ -827,6 +827,19 @@ test("the Plan usage card shows each account's 5h and week bars, and collapses t
   assert.ok(!labels.includes("Plan usage") && !labels.includes("Usage ▴"));
 });
 
+test("Inspector keeps its magnifier in the pane and overlay while loading or editing", () => {
+  for (const overlay of [false, true]) {
+    const { part, imports, icons, labels } = files(undefined, undefined, { props: () => ({ overlay }) });
+    for (const ready of [false, true]) {
+      icons.length = labels.length = 0;
+      part.ready = ready;
+      part.header(imports.directorTheme(), part.worktrees[0], null, ready);
+      assert.deepEqual(icons, ["mods/director/brand/inspector.svg"]);
+      assert.equal(labels.includes("Inspector"), overlay);
+    }
+  }
+});
+
 test("Inspector follows the displayed dev once, switches branch and rows together and respects reduced motion", () => {
   const { part, imports, labels, lists, clicks, transitions, heights, icons } = files();
   const path = "/repo/auth", cx = { notify() {} };
@@ -840,7 +853,8 @@ test("Inspector follows the displayed dev once, switches branch and rows togethe
   assert.equal(part.sel, path);
   part.render();
   assert.equal(heights.get("director-files-header"), imports.paneHeader.height);
-  assert.equal(icons.filter(path => path === "mods/director/brand/Director.svg").length, 1);
+  assert.equal(icons[0], "mods/director/brand/inspector.svg");
+  assert.ok(!icons.some(path => path.includes("/Director")));
   assert.ok(icons.includes("mods/director/brand/branch.svg"));
   assert.ok(!labels.includes("Inspector"), "the native pane already shows the title");
   assert.ok(labels.includes("Dev 02") && labels.includes("auth"));

@@ -115,6 +115,9 @@ The lead reviews the work, reruns the checks and reports back. Ask for changes o
 
 ### The Director tab
 
+The column headers use a person with a star for **Tech lead**, a group for **Dev team** and a
+magnifying glass for **Inspector**.
+
 - **Bar** shows the Director logo, version and project. **Overview** returns to the lead and team.
   **Board** counts open tickets. **Decisions** opens questions and unreviewed lead choices.
   Click **Check for updates** (↻ in narrow windows) to check now. It becomes **Update to v…** when a release is available.
