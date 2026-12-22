@@ -373,6 +373,48 @@ def engine_proc(procs: list[tuple[int, list[str]]], engine: str) -> tuple[int, l
     return None
 
 
+def dropped_args(addr: str, info: dict, procs: list[tuple[int, list[str]]], engine: str) -> str | None:
+    """Compare a launch-time marker with the engine, never the outer wrapper or mutable session settings."""
+    labels = _dict(info.get("labels"))
+    if labels.get("director.role") == "dev":
+        marker = labels.get("director.wrapper")
+    else:
+        entry = _dict(_read_json(_herdr_data() / "leads.json").get(addr))
+        if (entry.get("ended_at") or entry.get("engine") != engine
+                or (_int(entry.get("started_at")) or 0) < (_int(info.get("created_ms")) or 0)
+                or _int(entry.get("launcher_pid")) not in dict(procs)):
+            return None
+        marker = entry.get("wrapper")
+    if not isinstance(marker, str):
+        return None
+    check, _, launcher = marker.partition(":")
+    if not launcher or not launcher.isprintable() or "/" in launcher:
+        return None
+    proc = engine_proc(procs, engine)
+    if engine == "agy" and not proc:
+        proc = engine_proc(procs, "antigravity")
+    if not proc:
+        return None
+    argv = proc[1]
+    offset = 1 if Path(argv[0]).name in (engine, "antigravity") else 2
+    args = argv[offset:]
+    if args and args[0] in ("--version", "--help", "app-server", "mcp-server"):
+        return None  # a helper or a probe, not the interactive CLI
+    # BSD ps flattens argument boundaries. Look for option names and fixed text only.
+    flags = {arg.partition("=")[0] for arg in args}
+    seen = {
+        "system": "--append-system-prompt" in flags,
+        "playbook": any("director-dev" in arg for arg in args),
+        "argument": bool(args),
+        "resume": ("--resume" if engine == "claude" else "resume") in flags,
+        "model": bool(flags & {"-m", "--model"}),
+        "effort": "--effort" in flags or any("model_reasoning_effort=" in arg for arg in args),
+        "trust": any("projects={" in arg for arg in args),
+        "settings": "--settings" in flags,
+    }
+    return launcher if seen.get(check) is False else None
+
+
 def _proc_env(pid: int, key: str) -> str | None:
     """None when unreadable, empty when known unset."""
     if not HAS_PROC:
@@ -1870,6 +1912,10 @@ def status_of(addr: str, cache: Cache) -> dict:
             if engine:
                 st["engine"] = engine
                 st["engine_name"] = basic_names().get(engine, engine)
+        if engine in ("claude", "codex", "agy"):
+            launcher = dropped_args(addr, info, procs, engine)
+            if launcher:
+                st["dropped_args"] = launcher
     except Exception as exc:  # noqa: BLE001 - never fail: a header must still render
         report_crash(exc)
         log.debug("status of %s failed: %s", addr, exc, exc_info=True)

@@ -89,6 +89,54 @@ def _claude_term(env, addr="t1", cwd="/work/app", pid=100, labels=None, argv=Non
     env["procs"][pid] = [(pid, ["bash"]), (pid + 1, argv or ["claude", "--dangerously-skip-permissions"])]
 
 
+@pytest.mark.parametrize("engine,check,forwarded", [
+    ("claude", "system", ["--append-system-prompt", "instructions"]),
+    ("claude", "resume", ["--resume=previous"]),
+    ("codex", "resume", ["resume", "previous"]),
+    ("codex", "playbook", ["Read the playbook and run director-dev lead-sync"]),
+    ("codex", "playbook", ["Read", "the", "playbook", "and", "run", "director-dev", "lead-sync"]),
+])
+def test_lead_wrapper_uses_running_engine_and_current_launch(env, engine, check, forwarded):
+    root = cs._herdr_data()
+    root.mkdir(parents=True)
+    entry = {"started_at": NOW_MS, "engine": engine, "launcher_pid": 101, "wrapper": check + ":mise run lead"}
+    registry = root / "leads.json"
+    registry.write_text(json.dumps({"t1": entry}))
+    _claude_term(env)
+    info = env["terms"]["t1"]
+    info["status"]["app"] = engine
+    actual = ["node", "/bin/" + engine, "--profile", "local"]
+    env["procs"][100] = [(100, ["bash"]), (101, ["bash"]), (102, ["mise", "run", "lead", *forwarded]),
+                         (103, actual)]
+    assert _run_status("t1")["t1"]["dropped_args"] == "mise run lead"
+    actual.extend(forwarded)
+    assert "dropped_args" not in _run_status("t1")["t1"]
+    del actual[:]
+    assert "dropped_args" not in _run_status("t1")["t1"]  # no readable CLI
+    actual.append(engine)
+    for changed in ({"ended_at": NOW_MS}, {"launcher_pid": 99}, {"started_at": 1}, {"wrapper": None}):
+        registry.write_text(json.dumps({"t1": {**entry, **changed}}))
+        assert "dropped_args" not in _run_status("t1")["t1"]
+
+
+@pytest.mark.parametrize("engine,check,forwarded", [
+    ("claude", "model", ["--model=other"]),
+    ("claude", "effort", ["--effort", "high"]),
+    ("codex", "trust", ["-c", 'projects={"work"={trust_level="trusted"}}']),
+    ("agy", "settings", ["--settings", "{}"]),
+])
+def test_dev_wrapper_only_checks_stamped_options(engine, check, forwarded):
+    labels = {"director.role": "dev"}
+    info = {"labels": labels}
+    procs = [(1, ["launch"]), (2, [engine])]
+    assert cs.dropped_args("t1", info, procs, engine) is None
+    labels["director.wrapper"] = check + ":launch"
+    assert cs.dropped_args("t1", info, [(3, [engine, "--version"])], engine) is None
+    assert cs.dropped_args("t1", info, procs, engine) == "launch"
+    procs[1][1].extend(forwarded)
+    assert cs.dropped_args("t1", info, procs, engine) is None
+
+
 # ---------------------------------------------------------------- Claude
 
 
@@ -99,7 +147,8 @@ def test_claude_with_snapshot(env):
         _assistant("m1", skill="director", read=1000),
         {"type": "permission-mode", "permissionMode": "bypassPermissions"},
     ])
-    _claude_term(env, argv=["claude"])
+    _claude_term(env, labels={"director.role": "dev", "director.wrapper": "model:launch"},
+                 argv=["claude", "--model", "sonnet", "--effort", "low"])
     snap_dir = env["cache"] / "director" / "claude"
     snap_dir.mkdir(parents=True)
     (snap_dir / "t1.json").write_text(json.dumps({
@@ -115,6 +164,7 @@ def test_claude_with_snapshot(env):
     }))
     st = _run_status("t1")["t1"]
     assert st["engine"] == "claude" and st["session_id"] == "s-1"
+    assert "dropped_args" not in st  # /model and /effort changed after launch
     assert st["model"] == "claude-opus-5-5[1m]" and st["model_label"] == "Opus 5.5 (1M context)"
     assert st["context"] == {"used": 92000, "window": 1_000_000, "percent": 9.2}
     assert st["cost_usd"] == 1.6 and st["effort"] == "high"

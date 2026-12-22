@@ -56,6 +56,20 @@ function render(slot, width, stacked, { zoom = 1, opened = false, status = lead,
 
 const labels = nodes => nodes.flatMap(el => el.kids.filter(child => typeof child === "string"));
 
+test("the launch warning names the command and shows the fix on compact and stacked banners", () => {
+  for (const stacked of [true, false]) {
+    const status = { ...lead, dropped_args: "mise run lead" };
+    const header = render("lead", 380, stacked, { status })("director-head-lead");
+    const session = { ...dev, dropped_args: "launch" };
+    const card = render("feed", 320, stacked, { session })("director-dev-t2");
+    for (const [nodes, command] of [[header, "mise run lead"], [card, "launch"]]) {
+      const message = '⚠ ' + command + ' drops arguments. Forward "$@".';
+      assert.equal(nodes.find(el => el.kids.includes(message)).attrs.tooltip, message);
+    }
+    assert.ok(header.some(el => el.attrs.id === "director-gear-lead"));
+  }
+});
+
 test("each compact pane heading has one Director mark and Dev team retains its glyph", () => {
   for (const slot of ["lead", "feed"]) {
     const header = render(slot, 300, true)("director-head-" + slot);

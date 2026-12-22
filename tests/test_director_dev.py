@@ -646,6 +646,22 @@ def test_labels(settings, monkeypatch):
     assert all(not v.endswith("=") for v in cd.labels_for(_spec("codex"), "x", "/r"))
 
 
+@pytest.mark.parametrize("spec,marker", [
+    (_spec("claude", ["env", "VAR=private", "/bin/launch", "--private"], model="custom"), "model:launch"),
+    (_spec("claude", ["mise", "claude"], effort="high"), "effort:mise"),
+    (_spec("codex", ["mise", "codex"]), "trust:mise"),
+    (_spec("agy", ["launch"]), "settings:launch"),
+    (_spec("agy", ["launch", "--settings", "{}", "--model", "custom-high"], effort="high"), None),
+    (_spec("claude", ["launch"]), None),
+    (_spec("codex", model="custom"), None),
+    (_spec("basic", ["launch"]), None),
+])
+def test_wrapper_label_contains_only_program_and_sent_argument_kind(settings, spec, marker):
+    args = cd.run_args("probe", "/repo", spec, "task", "/repo")
+    labels = [arg for arg in args[:args.index("--")] if arg.startswith("director.wrapper=")]
+    assert labels == (["director.wrapper=" + marker] if marker else [])
+
+
 def _dev_argv(run, engine):
     launch = run[run.index("--") + 1:]
     assert launch[0] == "env" and launch[1] in ("HERDR_APP_HOME=" + os.environ["HERDR_APP_HOME"],

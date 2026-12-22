@@ -36,6 +36,22 @@ def app(tmp_path):
     return invoke, mod, path, data
 
 
+def test_wrapper_stamp_tracks_resume_fallback_and_replacement(app):
+    _, mod, _, data = app
+
+    def entry():
+        return json.loads((data / "leads.json").read_text())["t1"]
+
+    mod("resume", "--wrapper", "resume:mise run lead")
+    assert entry()["wrapper"] == "resume:mise run lead" and entry()["launcher_pid"] == os.getpid()
+    mod("start", "--wrapper", "playbook:mise run lead")
+    mod("observe", "t1", "1")
+    assert entry()["wrapper"] == "playbook:mise run lead"
+    mod("end")
+    mod("start")
+    assert "wrapper" not in entry()
+
+
 def test_registration_ack_and_installed_bytes(app):
     cli, mod, path, data = app
     registry = data / "leads.json"

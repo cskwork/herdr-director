@@ -525,6 +525,9 @@ the data directory and replace the file atomically with mode 0600. A typical ent
   its previous playbook, version and acknowledgement in `resumed_from`, unknown if absent,
   until acknowledgement. A failed resume falls back to a fresh launch. On exit the launcher sets
   `ended_at` so the shell is silent while the prior reading remains available for a restart.
+- For a wrapper launch with a checkable argument, `wrapper` records the argument kind and
+  launcher name (including a simple mise task name), and `launcher_pid` identifies the Bash process
+  that registered the launch. A fresh fallback replaces the resume check.
 - From the registered `HC_TERMINAL_ID`, `lead-sync` reports the effective reading and installation.
   JSON includes `terminal`, `known`, `current`, `playbook`, `version`, `current_playbook`, `current_version`,
   effective `acked_at` and absolute `path`. Exit 0 means current, 1 outdated or unreadable and 2 unknown lead. After reading
@@ -708,6 +711,7 @@ Reject aliases instead of normalizing or truncating them.
 | `director.slug` | exact dev slug |
 | `director.number` | positive decimal integer N, displayed as Dev #N within the project |
 | `director.launch` | SHA-256 of the resolved working directory, mode, feed setting and effective engine command including the account |
+| `director.wrapper` | optional `kind:program` for one argument sent to a full engine through a wrapper, without option values or paths |
 | `director.instance` | unique random value per launch |
 | `director.lead` | the lead's hc terminal id (`$HC_TERMINAL_ID`), may be absent |
 | `director.project` | the repository's main checkout (also for a worktree) |
@@ -1398,6 +1402,12 @@ verified against rollout metadata. Otherwise require a single plausible rollout 
 (with 120 seconds of slack). Missing or ambiguous matches leave the session ID and rollout fields unknown.
 Status cache and snapshot writes use private, unique files in the destination directory and atomic replacement.
 
+- Optional `dropped_args` names a launcher when a recognizable running engine lacks the argument
+  recorded at launch. The check uses the outermost engine CLI in the terminal process tree. A lead
+  also needs a live registration for that terminal and launcher. Unreadable or unrecognized processes,
+  direct commands and launches without a recorded argument produce no warning. Session model and
+  effort changes have no bearing on the check. A wrapper that forwards only some arguments can
+  escape detection if it forwards the one checked.
 - `model_default` is the default label for the verified engine account, even during a session with a
   different model. It is null for unknown accounts and basic engines. `model_label` uses that label
   until the session or a launch override supplies one. A guess from another session never sets the

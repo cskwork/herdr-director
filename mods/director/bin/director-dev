@@ -1390,6 +1390,8 @@ def feed_exec(engine: str, argv: list[str]) -> None:
 def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance: str = "", number: int = 1) -> list[str]:
     """The `hc run` arguments that start the dev."""
     argv = build_argv(spec)
+    # Keep one check for the actual launch, including overrides that Settings won't know about.
+    check = "model" if spec.model else "effort" if spec.effort and "--effort" in argv else ""
     if spec.engine == "codex":
         # Codex splits dotted -c keys even inside quotes (e.g. .director/worktrees).
         # Keep the entire path in the TOML value, including for wrappers.
@@ -1397,9 +1399,13 @@ def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance:
         trust = f'projects={{{path}={{trust_level="trusted"}}}}'
         if trust not in _codex_configs(argv):
             argv += ["-c", trust]
+            check = "trust"
     elif spec.engine == "agy" and not any(t == "--settings" or t.startswith("--settings=") for t in argv):
         # Session-only settings (never saved): trust the dev's folder, or Antigravity asks at startup.
         argv += ["--settings", json.dumps({"trustedWorkspaces": [cwd]}, ensure_ascii=False)]
+        check = "settings"
+    program = _program(spec.base)
+    wrapper = check and spec.engine in FULL_ENGINES and program not in (spec.engine, *AGY_PROGRAMS)
     # A catalog key can coincide with the private Codex filter mode.
     mode = "basic" if spec.engine == "codex-bottom" else spec.engine
     if spec.engine == "codex" and _read_json(CONFIG).get("feed_bottom_codex") is True:
@@ -1412,6 +1418,7 @@ def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance:
     return ["run", "--bg", "--no-parent", "--name", term_name(name), *labels_for(spec, task or name, root),
             "--label", f"director.slug={name}", "--label", f"director.number={number}",
             "--label", f"director.launch={launch_id}",
+            *(["--label", f"director.wrapper={check}:{program}"] if wrapper else []),
             *(["--label", f"director.instance={instance}"] if instance else []), "--cwd", cwd, "--", *launch, *argv]
 
 
@@ -1903,7 +1910,7 @@ def edit_leads(data: Path) -> Iterator[dict]:
 
 
 def sync_lead(data: Path, terminal: str, action: str, project: str = "", engine: str = "",
-              created: int = 0, notified: str = "", started: int = 0) -> dict:
+              created: int = 0, notified: str = "", started: int = 0, wrapper: str = "") -> dict:
     """Only the launch script and the mod's verified pane supply registration details."""
     installed = installed_playbook(data)
     if not terminal or action == "check":
@@ -1924,6 +1931,8 @@ def sync_lead(data: Path, terminal: str, action: str, project: str = "", engine:
                 "project": project, "engine": engine, **(stamp if launch else unknown),
                 "started_at": now if launch else created, "acked_at": None, "notified": None, "notified_at": None,
             }
+            if launch and wrapper:
+                entry.update(wrapper=wrapper, launcher_pid=os.getppid())
             if action == "resume":
                 # A terminal address may have been reassigned to another lead.
                 same_lead = prior.get("project") == project and prior.get("engine") == engine
@@ -1957,7 +1966,7 @@ def lead_sync(ack: bool, as_json: bool) -> int:
 
 
 def mod_lead(action: str, data: str, project: str, engine: str, terminal: str = "", created: str = "0",
-             notified: str = "", started: str = "0") -> None:
+             notified: str = "", started: str = "0", *, wrapper: str = "") -> None:
     if action not in ("start", "resume", "observe", "notified", "end") or engine not in LEAD_ENGINES:
         raise ValueError("invalid lead registration")
     if action in ("start", "resume"):
@@ -1965,7 +1974,7 @@ def mod_lead(action: str, data: str, project: str, engine: str, terminal: str = 
     if engine == "claude" and action in ("start", "resume"):
         ensure_claude_skill(Path(data), os.environ.get("CLAUDE_CONFIG_DIR", ""))
     result = sync_lead(Path(data), terminal or os.environ["HC_TERMINAL_ID"], action, project, engine,
-                       int(created), notified, int(started))
+                       int(created), notified, int(started), wrapper)
     if terminal:
         print(json.dumps(result))
 
@@ -2835,7 +2844,10 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
 def cli():
     if sys.argv[1:2] == ["_lead"]:
         try:
-            mod_lead(*sys.argv[2:])
+            if sys.argv[6:7] == ["--wrapper"] and len(sys.argv) == 8:
+                mod_lead(*sys.argv[2:6], wrapper=sys.argv[7])
+            else:
+                mod_lead(*sys.argv[2:])
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
             if isinstance(exc, (KeyError, TypeError, RecursionError)):
                 report_crash(exc)

@@ -282,6 +282,25 @@ test("the full Claude playbook survives both Bash launch paths, Codex gets just 
   assert.ok(message.length < 1024 && message.includes("greet the user"));
 });
 
+test("wrapper checks follow each lead launch path and exclude private command values", async t => {
+  const f = fixture(t), v = f.view();
+  for (const [engine, command, marker] of [
+    ["claude", "VAR=private mise run lead --option private", "system:mise run lead"],
+    ["claude", "bash /bin/launch.sh private", "system:bash launch.sh"],
+    ["codex", "/bin/wrapper --option private", "playbook:wrapper"],
+  ]) {
+    f.save({ lead: { engine } });
+    writeFileSync(f.config, JSON.stringify({ [engine]: command }));
+    assert.ok(await v.loadSettings());
+    v.prompts = { [engine]: "Run director-dev context" };
+    const script = v.leadArgv("previous", false)[2];
+    const stamps = [...script.matchAll(/--wrapper '([^']+)'/g)].map(m => m[1]);
+    assert.deepEqual(stamps, [marker.replace(/^\w+:/, "resume:"), marker]);
+    v.prompts = {};
+    assert.doesNotMatch(v.leadArgv()[2], /--wrapper/);
+  }
+});
+
 test("Director lead overrides use the configured command when the environment value is empty", async t => {
   const f = fixture(t), v = f.view();
   f.save({ lead: { engine: "codex" } });

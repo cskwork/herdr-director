@@ -478,6 +478,7 @@ const devAge = (d) => {
 const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 const bannerLine = () => h_flex().w_full().min_w(0).gap(6).items_center();
 const metricsLine = () => bannerLine().h(paneHeader.metrics).flex_none();
+const launcherWarning = name => `⚠ ${name} drops arguments. Forward "$@".`;
 
 // Keep all ticket text, dev labels and report contents out of automatic terminal input.
 function eventMessage(events) {
@@ -1472,7 +1473,28 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (!stamp) return fresh; // Compare an older guarded launcher during pane adoption.
     // The split knows its terminal address only once Bash runs. Stamp before the agent can call either CLI.
     const account = claude ? `CLAUDE_CONFIG_DIR=${quote(this.leadDir || "")} ` : "";
-    const register = action => `${account}python3 ${quote(toolPath("director-dev"))} _lead ${action} ${quote(settingsDir())} ${quote(this.project)} ${lead.engine}`;
+    // Record one argument we actually send on this path. Never copy env, option values or prompts into the stamp.
+    const program = base(argv[0]);
+    let launcher = program;
+    if (program === "mise") {
+      const task = argv[1] === "run" ? argv[2] : argv[1];
+      if (/^[\w][\w.:-]*$/.test(task || "")) launcher += (argv[1] === "run" ? " run " : " ") + task;
+    } else if (["bash", "sh", "zsh"].includes(program) && argv[1] && !argv[1].startsWith("-")) {
+      launcher += " " + base(argv[1]);
+    }
+    const register = action => {
+      const command = `${account}python3 ${quote(toolPath("director-dev"))} _lead ${action} ${quote(settingsDir())} ${quote(this.project)} ${lead.engine}`;
+      if (action === "end" || program === lead.engine) return command;
+      let check;
+      if (action === "resume") check = "resume";
+      else if (claude && prompt) check = "system";
+      else if (prompt?.includes("director-dev")) check = "playbook";
+      else if (lead.model) check = "model";
+      else if (lead.effort) check = "effort";
+      else if (claude && this.engineOffset(lead.engine, argv) && argv.includes("--settings")) check = "settings";
+      else if (prompt) check = "argument";
+      return check ? `${command} --wrapper ${quote(check + ":" + launcher)}` : command;
+    };
     const start = `${register("start")}; ${fresh}`;
     const run = resume ? `${register("resume")}; ${build([...system, claude ? "--resume" : "resume", resume])} || { ${start}; }` : start;
     return `${run}\n${register("end")}`;
@@ -4654,6 +4676,13 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const controls = line => line.when(slot === "lead", el => el.child(this.leadTabs(t))).child(this.gear(t, slot));
     if (!st) return root.child(controls(row.child(div().flex_1())));
     const stacked = slot === "dev" || this.stacked !== false;
+    if (st.dropped_args) {
+      const message = launcherWarning(st.dropped_args);
+      const warning = div().min_w(0).flex_1().truncate().text_color(t.attention).tooltip(message).child(message);
+      if (!stacked) return root.child(controls(bannerLine().child(warning)));
+      if (slot === "lead") return root.child(controls(row)).child(metricsLine().child(warning));
+      root.child(bannerLine().child(warning));
+    }
     const line = stacked ? row : bannerLine().child(row.overflow_hidden());
     const figures = slot === "dev" ? bannerLine() : stacked ? metricsLine() : line;
     const engine = st.engine;
@@ -5180,6 +5209,11 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           else layoutAction(this, cx, layout.missing ? "disable-main" : "disable");
         })));
     const restartNote = "Restart tries to resume with the same engine and account. A change or a failed resume starts a new conversation.";
+    const batch = live.get(this.spaceId)?.batch;
+    const warnings = new Set();
+    for (const [addr, st] of Object.entries(batch?.status || {})) {
+      if (st?.dropped_args) warnings.add(`${addr === batch.lead ? "Lead" : "Dev"} · ${launcherWarning(st.dropped_args)}`);
+    }
     return root
       .child(div().id("s-body").flex_1().min_h(0).overflow_y_scrollbar()
         .child(v_flex().p(16).gap(12)
@@ -5195,7 +5229,8 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           .child(wide ? h_flex().items_start().gap(12).child(leadPanel).child(devPanel)
             : v_flex().gap(12).child(devPanel).child(leadPanel))))
       .child(h_flex().id("s-foot").flex_none().px(16).py(10).gap(8).items_center().flex_wrap().border_t_1().border_color(t.border)
-        .child(div().id("s-error").flex_1().min_w(210)
+        .child(v_flex().id("s-error").flex_1().min_w(210)
+          .children([...warnings].map(message => note(message).text_color(t.attention)))
           .child(this.error ? div().text_color(t.ansi1).child(this.error) : note(restartNote)))
         .child(this.actionButton(t, "s-cancel", "Cancel", "Close without saving", () => closeOverlay(P.overlay)))
         .child(this.actionButton(t, "s-save", "Save", "Save and keep the lead running", save(false), "primary"))

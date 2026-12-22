@@ -430,6 +430,13 @@ copies. If you edited the copy, Director keeps it. Switch back in Herdr’s layo
   when the engine and account are unchanged. Devs pick up new settings at their next start.
 - **Changelog** lists the releases and has the same **Update** button as the bar.
 
+If a launcher drops Director's arguments, look for a warning in the **Tech lead** header or on the
+dev card, and in **Settings** beside **Save and restart lead**. A shell script or mise file task
+must forward the arguments to the engine, for example `exec codex "$@"` or `exec claude "$@"`.
+Otherwise the engine can miss the selected model, effort, settings, resume request or lead prompt.
+After fixing the launcher, restart the lead or start a new dev. Changing the model or effort inside
+a session does not trigger this warning.
+
 After a reboot or a Herdr core restart, reopen the Director tab. Director reuses the lead and feed panes and
 tries to resume the lead's last conversation with the same engine and account. If the engine or account changed,
 the session ID is unavailable, or the resume command fails, the lead starts a new conversation in the same pane.
