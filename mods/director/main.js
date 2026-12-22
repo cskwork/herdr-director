@@ -40,7 +40,8 @@ import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset,
 import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
 import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, effortSlider, emptyState, engineIcon, hover, iconButton, initControls, navTab, paneBanner, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius, validDevSlug } from "./director.js";
-import { accentKey, defaultAccent, parseAccent, presets } from "./accent.js";
+import { accentHex, accentHSV, accentKey, defaultAccent, parseAccent, presets } from "./accent.js";
+import { accentPicker } from "./picker.js";
 import { directorTheme } from "./theme.js";
 import { layoutAction, registerBar } from "./layout.js";
 import { renderBrief } from "./brief.js";
@@ -633,7 +634,8 @@ export default class Director extends View {
           ...INTEGRATIONS.map(i => "integration-" + i.value)].map(key => "director-" + key)],
         head: P.slot === "lead" ? ["lead-brief", "lead-terminal", "lead-open", "lead-send", "lead-restore"] : null,
         board: tabs,
-        settings: [...presets.map(([name]) => "s-accent-" + name), ...Object.keys(projectTags).map(key => "s-tag-" + key),
+        settings: [...presets.map(([name]) => "s-accent-" + name), "s-accent-picker", "s-accent-field", "s-accent-hue",
+          ...Object.keys(projectTags).map(key => "s-tag-" + key),
           "s-lead-effort", "s-dev-effort", "s-settings", "s-changelog", "s-layout", "s-layout-off", "s-close", "s-cancel", "s-save", "s-apply", "director-check", "director-update"],
         away: ["close", "start", "stop", "resume", "new", "1h", "4h", "tomorrow", "custom"].map(key => "away-" + key),
         exit: ["exit-cancel", "exit-confirm"],
@@ -782,8 +784,14 @@ export default class Director extends View {
       return;
     }
     if (this.part === "settings") {
-      this.accentInput = InputState.new({ placeholder: "#RRGGBB", value: parseAccent(shared(accentKey)) || defaultAccent });
-      this.accentInput.on("change", (_e, cx) => this.applyAccent(this.accentInput.value(), cx));
+      this.accentColor = parseAccent(shared(accentKey)) || defaultAccent;
+      this.accentPosition = accentHSV(this.accentColor);
+      this.accentInput = InputState.new({ placeholder: "#RRGGBB", value: this.accentColor });
+      this.accentInput.on("change", (_e, cx) => {
+        const value = this.accentInput.value();
+        // set_value can also emit change. Keep the unrounded picker coordinates.
+        if (value !== this.accentColor || this.invalidAccent) this.applyAccent(value, cx);
+      });
       layoutAction(this, cx, "status");
       this.draft = null;
       this.loadAccounts(cx);
@@ -5136,35 +5144,59 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       .child(this.updateButton(t)));
     return root;
   }
-  applyAccent(value, cx) {
-    const color = parseAccent(value);
+  applyAccent(value, cx, position) {
+    const color = position ? accentHex(position) : parseAccent(value);
     this.invalidAccent = !color;
-    if (color && color !== shared(accentKey)) setShared(accentKey, color);
+    if (color) {
+      this.accentPosition = position || accentHSV(color, this.accentPosition);
+      this.accentColor = color;
+      if (position && this.accentInput.value() !== color) this.accentInput.set_value(color);
+      // Keep pointer previews local. Publishing also invalidates palettes in every other view.
+      if (!this.accentDrag && color !== shared(accentKey)) setShared(accentKey, color);
+    }
     cx.notify();
+  }
+
+  accentPopup(t) {
+    const open = Boolean(this.pickerOpen);
+    const toggle = (show, cx) => {
+      if (this.accentDrag) return;
+      this.pickerOpen = show;
+      this.directorFocus.get(show ? "s-accent-field" : "s-accent-picker").focus();
+      cx.notify();
+    };
+    const trigger = popoverTrigger(t, this, "s-accent-picker", "Pick color, current accent " + this.accentColor,
+      (_e, cx) => toggle(!open, cx), div().size(18).rounded(5).bg(this.accentColor).border_1().border_color(t.muted), "Pick color")
+      .bg(t.tile).border_color(open ? t.action : t.input);
+    const menu = Popover.new("s-accent-popup").anchor("top_left").trigger(trigger).open(open)
+      .track_focus(this.directorFocus.get("s-accent-field")).on_open_change(toggle);
+    if (!open) return menu;
+    const zoom = settings().zoom || 1;
+    return menu.content(accentPicker(t, this, cx => toggle(false, cx),
+      (this.sw || 400) / zoom, (this.sh || 280) / zoom));
   }
 
   accentRow(t) {
     const swatches = presets.map(([name, color]) => {
-      const selected = color === t.swatch, first = color === defaultAccent;
+      const selected = color === this.accentColor, first = color === defaultAccent;
       const label = name + (first ? " (default)" : "");
       const dot = div().size(16).rounded_full().bg(color).flex_none();
       return button(t, this, "s-accent-" + name, first ? "Default" : "", (_e, cx) => {
-        this.accentInput.set_value(color);
-        this.applyAccent(color, cx);
+        this.applyAccent(color, cx, accentHSV(color));
       }, "ghost", dot).px(5).gap(first ? 5 : 0).aria_selected(selected).accessibility_label(label)
         .tooltip(label + " · " + color).when(selected, el => el.bg(t.selected).border_color(t.action));
     });
     return h_flex().flex_wrap().items_center().gap(8)
       .child(div().child("Accent color"))
-      .child(h_flex().items_center().gap(4).children(swatches))
-      .child(h_flex().id("s-accent-hex").w(112).h(32).px(8).items_center().gap(6).rounded(radius.action)
+      .child(h_flex().items_center().flex_wrap().gap(4).children(swatches))
+      .child(this.accentPopup(t))
+      .child(h_flex().id("s-accent-hex").w(92).h(32).px(8).items_center().gap(6).rounded(radius.action)
         .border_1().border_color(this.invalidAccent ? t.danger : t.input).bg(t.tile).cursor_text()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(div().size(14).flex_none().rounded(4).bg(t.swatch).border_1().border_color(t.muted))
         .child(Input.new(this.accentInput).h_full().flex_1().min_w(0).font_family(t.type.data)
           .text_size(13).text_color(t.text).accessibility_label("Custom accent hex color")))
       .child(div().text_size(12).text_color(this.invalidAccent ? t.danger : t.muted)
-        .child(this.invalidAccent ? "Use #RRGGBB. Kept " + t.swatch + "." : "Applies immediately to all projects."));
+        .child(this.invalidAccent ? "Use #RRGGBB. Kept " + this.accentColor + "." : "Applies immediately to all projects."));
   }
 
   renderSettings(t, cx) {

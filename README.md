@@ -381,10 +381,16 @@ Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead heade
 to hide it. Save stores the label locally for this project and its Git worktrees. It has no effect on
 accounts or Auto issue.
 
-**Accent color** changes Director immediately, even if you cancel other edits. Pick a swatch or type a
-six-digit hex value such as `#539BFF`. An invalid entry keeps the last valid color. Director remembers
-your choice across restarts and adjusts the displayed shades for light and dark themes. Choose
-**Default** to restore orange. Engine and status colors stay the same.
+**Accent color** applies to all projects, even if you cancel other edits. Open **Pick color** and
+click or drag along the rainbow to choose a hue. In the box, move right for more saturation or up
+for more brightness. The swatch and hex field preview the color as you drag. Release to apply it.
+Choosing a shade closes the picker. Changing the hue keeps it open. You can also Tab between the
+controls and use the arrow keys. Hold Shift for larger steps and press Enter to finish.
+
+Choose a preset or type a six-digit hex value such as `#539BFF` to apply it immediately. An invalid
+entry keeps the last valid color. Director remembers your choice across restarts and adjusts the
+displayed shades for light and dark themes. Choose **Default** to restore orange. Engine and status
+colors stay the same.
 
 **Director layout** adds the Director mark to Herdr tabs, the overflow list and pane headers.
 Herdr switches all spaces to a copy of your current layout, including its options and clicks.

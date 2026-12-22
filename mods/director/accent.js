@@ -23,9 +23,29 @@ export function parseAccent(value) {
 }
 
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const hexColor = channels => "#" + channels.map(v => Math.round(v).toString(16).padStart(2, "0")).join("").toUpperCase();
+
+// Keep the last hue on the gray axis, and saturation at black. Neither can be recovered from RGB.
+export function accentHSV(hex, previous) {
+  const [r, g, b] = rgb(hex), max = Math.max(r, g, b), delta = max - Math.min(r, g, b);
+  let h = previous?.h ?? 0;
+  if (delta) {
+    const sector = max === r ? (g - b) / delta : max === g ? 2 + (b - r) / delta : 4 + (r - g) / delta;
+    h = (sector * 60 + 360) % 360;
+  }
+  return { h, s: max ? delta / max : previous?.s ?? 0, v: max / 255 };
+}
+
+export function accentHex({ h, s, v }) {
+  const sector = h / 60, high = 255 * v, low = high * (1 - s);
+  const mid = low + (high - low) * (1 - Math.abs(sector % 2 - 1));
+  return hexColor([[high, mid, low], [mid, high, low], [low, high, mid],
+    [low, mid, high], [mid, low, high], [high, low, mid]][Math.floor(sector) % 6]);
+}
+
 export function mix(from, to, amount) {
   const end = rgb(to);
-  return "#" + rgb(from).map((v, i) => Math.round(v + amount * (end[i] - v)).toString(16).padStart(2, "0")).join("").toUpperCase();
+  return hexColor(rgb(from).map((v, i) => v + amount * (end[i] - v)));
 }
 
 function luminance(hex) {

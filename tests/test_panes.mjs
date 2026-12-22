@@ -79,6 +79,8 @@ function host() {
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       if (method === "on_click") clicks[id] = args[0];
+      if (["on_mouse_down", "on_window_mouse_up", "on_window_mouse_move"].includes(method))
+        (controls[id] ??= {})[method] = args.at(-1);
       if (method === "tooltip") tips[id] = args[0];
       return el;
     } });
@@ -151,6 +153,9 @@ function host() {
       .replace(/^import .*$/gm, "").replace(/^export /gm, "");
     return vm.runInNewContext(code + "\n(" + exports + ")", { ...imports, ...extra });
   };
+  imports.accentPicker = load("picker", "accentPicker", {
+    Background: { linear_gradient: element }, PathBuilder: { fill: element }, window: { paint_path: () => element() },
+  });
   const tickets = load("tickets", "{ TicketsPart, ticketCommand }", { TextareaState: imports.InputState });
   Object.assign(imports, load("layout", "{ layoutAction, registerBar }"));
   const renderBrief = load("brief", "renderBrief", tickets);
@@ -4338,4 +4343,85 @@ test("model capabilities can rule out Engine review without silently changing de
   assert.equal(h.clicks["s-dev-o-auto"], undefined);
   assert.equal(h.clicks["s-dev-f-extra"], undefined);
   assert.equal(popup.draft.dev.agents.claude.mode, "auto");
+});
+
+test("Settings previews pointer drags locally and commits once, even on release outside the picker", async () => {
+  const h = host(), popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.render(h.cx);
+  const control = id => h.controls["s-accent-" + id];
+  assert.equal(control("field"), undefined);
+  h.controls["s-accent-popup"].on_open_change(true, h.cx);
+  popup.render(h.cx);
+  const input = popup.accentInput, writes = () => h.published.filter(([key]) => key === "director.accent");
+  const point = (x, y) => ({ bounds: { width: 300, height: 100 }, local_position: { x, y }, pressed_button: "left" });
+  input.type("#FF0000");
+  popup.render(h.cx);
+  assert.match(control("field").accessibility_label, /Saturation 100%, brightness 100%/);
+  control("hue").on_mouse_down(point(100, 8), h.cx);
+  assert.equal(input.value(), "#00FF00");
+  for (let x = 101; x <= 200; x++) control("hue").on_window_mouse_move(point(x, -10), h.cx);
+  popup.render(h.cx);
+  assert.equal(input.value(), "#0000FF");
+  assert.match(control("picker").accessibility_label, /#0000FF/);
+  assert.equal(writes().length, 1);
+  assert.equal(h.shared["director.accent"], "#FF0000");
+  control("hue").on_window_mouse_up(point(200, -10), h.cx);
+  assert.equal(h.shared["director.accent"], "#0000FF");
+  assert.equal(popup.pickerOpen, true);
+  control("hue").on_window_mouse_move(point(0, 0), h.cx);
+  assert.equal(writes().length, 2);
+  input.type("invalid");
+  control("field").on_mouse_down(point(150, 0), h.cx);
+  assert.equal(input.value(), "#8080FF");
+  assert.equal(popup.invalidAccent, false);
+  control("popup").on_open_change(false, h.cx);
+  assert.equal(popup.pickerOpen, true);
+  control("field").on_window_mouse_up(point(360, 140), h.cx);
+  assert.equal(input.value(), "#000000");
+  assert.equal(popup.pickerOpen, false);
+  control("popup").on_open_change(true, h.cx);
+  popup.render(h.cx);
+  control("hue").on_mouse_down(point(400, 0), h.cx);
+  control("hue").on_window_mouse_up(point(400, 0), h.cx);
+  assert.equal(writes().length, 3);
+  assert.equal(popup.accentPosition.h, 360);
+  control("field").on_mouse_down(point(300, 0), h.cx);
+  control("field").on_window_mouse_up(point(300, 0), h.cx);
+  assert.equal(input.value(), "#FF0000");
+  assert.equal(popup.accentPosition.h, 360);
+  assert.equal(writes().length, 4);
+  await popup.close(h.cx);
+});
+
+test("Settings picker follows presets and hex, accepts keyboard adjustments and closes with Escape", async () => {
+  const h = host(), popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  popup.render(h.cx);
+  h.controls["s-accent-popup"].on_open_change(true, h.cx);
+  h.clicks["s-accent-Blue"]({}, h.cx);
+  popup.render(h.cx);
+  const hue = h.controls["s-accent-hue"], field = h.controls["s-accent-field"];
+  assert.equal(hue.role, "slider");
+  assert.match(hue.accessibility_label, /Hue 215°/);
+  assert.equal(h.controls["s-accent-Blue"].aria_selected, true);
+  const press = (control, key, shift = false) => control.on_key_down({ key, modifiers: { shift } }, h.cx);
+  popup.accentInput.type("00ff00");
+  press(hue, "left", true);
+  assert.equal(popup.accentPosition.h, 110);
+  press(hue, "right", true);
+  press(field, "down");
+  press(field, "left", true);
+  assert.equal(popup.accentInput.value(), "#19FC19");
+  assert.equal(h.shared["director.accent"], "#19FC19");
+  popup.render(h.cx);
+  assert.equal(h.controls["s-accent-Blue"].aria_selected, false);
+  assert.equal(popup.pickerOpen, true);
+  press(field, "enter");
+  assert.equal(popup.pickerOpen, false);
+  h.controls["s-accent-popup"].on_open_change(true, h.cx);
+  press(field, "escape");
+  assert.equal(popup.pickerOpen, false);
+  assert.equal(h.files[state], undefined);
+  await popup.close(h.cx);
 });

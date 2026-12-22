@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { agentIdentity, buttonSize, dark, light, palette, resolveType, type } from "../mods/director/director.js";
-import { mix, presets } from "../mods/director/accent.js";
+import { accentHSV, accentHex, mix, presets } from "../mods/director/accent.js";
 import { directorHost } from "./director-host.js";
 
 function contrast(first, second) {
@@ -49,6 +49,17 @@ test("AA ink on every reading surface, including hover and selection, with docum
     assert.equal(contrast(t.ink, t.primary).toFixed(2), "7.36");
     assert.equal(contrast(t.ink, t.primaryHover).toFixed(2), "9.15");
   }
+});
+
+test("picker coordinates round-trip RGB and retain hue and saturation at the achromatic edges", () => {
+  for (const hex of [...presets.map(([, color]) => color), "#FFFFFF", "#123456", "#000001", "#FEA702", "#ABABAB"]) {
+    assert.equal(accentHex(accentHSV(hex)), hex);
+  }
+  for (const [i, hex] of ["#FF0000", "#FFFF00", "#00FF00", "#00FFFF", "#0000FF", "#FF00FF", "#FF0000"].entries())
+    assert.equal(accentHex({ h: i * 60, s: 1, v: 1 }), hex);
+  const blue = accentHSV("#0000FF");
+  assert.deepEqual(accentHSV("#888888", blue), { h: 240, s: 0, v: 136 / 255 });
+  assert.deepEqual(accentHSV("#000000", blue), { h: 240, s: 1, v: 0 });
 });
 
 test("custom accents preserve AA contrast, semantic colors and the original orange reset", () => {
