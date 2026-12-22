@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.59] - 2026-12-22
+
+- Report project activity to Herdr from the Dev team pane (7d4c035)
+
 ## [0.1.58] - 2026-12-22
 
 - Warn when a lead or dev launcher drops Director arguments (70e7663)
