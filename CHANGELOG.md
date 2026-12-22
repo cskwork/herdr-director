@@ -2,6 +2,11 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.58] - 2026-12-22
+
+- Warn when a lead or dev launcher drops Director arguments (70e7663)
+- Show elapsed time beside progress on live dev cards (aca99f9)
+
 ## [0.1.57] - 2026-12-22
 
 - Move the upgrade guide for earlier installs to docs/UPGRADING.md (854248f)
