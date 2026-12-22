@@ -2,6 +2,10 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.66] - 2026-12-22
+
+- docs: move the video link into the header links (c2ee73a)
+
 ## [0.1.65] - 2026-12-22
 
 - docs: shrink the README video to one line (d9f5cfb)
