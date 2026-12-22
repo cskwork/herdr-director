@@ -4582,10 +4582,11 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       dev.labels?.[PROJECT], dev.labels?.["director.slug"], dev.address, title));
     const row = bannerLine();
     if (opened) row.child(this.btn(t, "director-back", "← Devs", "Back to all devs", () => this.pickDev(null)));
-    else row.child(div().flex_none().text_color(t.secondary).font_semibold()
+    else row.child(div().min_w(0).truncate().text_color(t.secondary).font_semibold()
       .child(taken ? "Terminal open" : number ? `Dev ${String(number).padStart(2, "0")} terminal ↗` : "Show terminal ↗"));
     if (slug) row.child(data(t, slug, 11).min_w(0).truncate().text_color(t.muted).tooltip(st?.place?.cwd || dev.cwd || slug));
     if (progress) row.child(this.devProgress(t, progress, state));
+    if (age) row.child(data(t, age, 11).flex_none().text_color(t.muted).tooltip("Time since start"));
     if (fullEngine(engine)) {
       const agent = roles?.dev.agents?.[engine];
       const settings = agent && { ...agent, account: this.teamAccount(engine, roles) };

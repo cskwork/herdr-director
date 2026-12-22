@@ -36,16 +36,16 @@ function tree(el) {
 }
 
 function render(slot, width, stacked, { zoom = 1, opened = false, status = lead, multi = false, session = dev, state = "working", progress,
-  engines = ["codex"], agents = null, profiles = { codex: { profile: dev, account: "default" } }, devRole = {}, devLabels = {} } = {}) {
+  created_ms, denseTeam, engines = ["codex"], agents = null, profiles = { codex: { profile: dev, account: "default" } }, devRole = {}, devLabels = {} } = {}) {
   const h = { ...directorHost(element), ...terms, View: class {}, TicketsPart: { devNumber: (n) => /^[1-9]\d*$/.test(String(n ?? "")) ? Number(n) : null }, div: element, h_flex: element, v_flex: element, svg: element, image: element,
     props: () => ({ slot, space: "s", folder: "/repo" }), spaces: () => [{ id: "s" }], panes: () => [],
     settings: () => ({ zoom }),
-    terminals: () => [{ address: "t2", state: "live", cwd: "/repo", name: "dr-task", status: state,
+    terminals: () => [{ address: "t2", state: "live", cwd: "/repo", name: "dr-task", status: state, created_ms,
       labels: { "director.role": "dev", "director.slug": "task", "director.task": "A long task title ".repeat(10), ...devLabels } }] };
   const { Director, live, setPrograms } = vm.runInNewContext(source + "\n({ Director, live, setPrograms: (m) => { programs = m; } })", h);
   if (agents) setPrograms(new Map(agents.map(a => [a.key, a])));
   live.set("s", { batch: { lead: "t1", status: { t1: status, t2: session }, profiles }, review: { cards: { progress: { task: progress } } } });
-  const view = Object.assign(new Director(), { ready: true, spaceId: "s", shownDev: () => opened ? "t2" : null,
+  const view = Object.assign(new Director(), { ready: true, spaceId: "s", denseTeam, shownDev: () => opened ? "t2" : null,
     roles: () => ({ lead, dev: { engine: "codex", account: "default", mode: "yolo", multi_account: { enabled: multi }, engines,
       agents: { claude: { account: "/claude-b", mode: "safe" }, codex: { account: "default", mode: "yolo" } }, ...devRole } }) });
   const header = tree(view.renderHead(theme)).find(el => el.attrs.id === "director-head-" + slot);
@@ -162,6 +162,21 @@ test("limits stay dim below 70% in both compact and expanded form", () => {
   const fill = label => tree(expanded.find(el => el.kids.includes(label))).find(el => el.attrs.h_full).attrs.bg;
   assert.equal(fill("5h"), theme.dim);
   assert.equal(fill("week"), theme.attention);
+});
+
+test("dev age stays visible beside progress and before the first report, even in dense cards", () => {
+  for (const denseTeam of [true, false]) for (const opened of [true, false]) {
+    for (const [minutes, expected, progress] of [[12, "12m"], [65, "1h 5m", { pct: 42 }]]) {
+      const created_ms = Date.now() - minutes * 60000;
+      const card = render("feed", 270, true, { denseTeam, opened, created_ms, progress })("director-dev-t2");
+      const age = card.find(el => el.attrs.tooltip === "Time since start");
+      assert.ok(age.kids.includes(expected));
+      assert.equal(age.attrs.flex_none, true);
+      assert.equal(age.attrs.text_color, theme.muted);
+      const row = card.find(el => el.kids.includes(age));
+      assert.equal(labels(tree(row)).includes("42%"), !!progress);
+    }
+  }
 });
 
 test("dev title, state, slug, mode and progress have distinct space at 320px and on a wide screen", () => {
