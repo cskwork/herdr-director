@@ -1,6 +1,9 @@
 // Windows layer for the mod. Director's own files import these names from here instead of "herdr" (win/apply.mjs).
 // Everywhere but Windows each wrapper is Herdr's original function.
 import * as herdr from "herdr";
+/* The original tests build their fake Herdr from lines like this one. home() is left out: without it this is not Windows.
+import { appHome, checking, closeOverlay, exec, focused, fonts, hc, knownAgents, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setShared, settings, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+*/
 
 export const { checking, closeOverlay, fonts, knownAgents, nextCommand, notify, openOverlay, setShared, settings, shared,
   theme, window } = herdr;
