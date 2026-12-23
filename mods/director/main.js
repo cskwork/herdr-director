@@ -376,6 +376,19 @@ const devShort = (t, cards) => {
 
 const concrete = value => validText(value) && !/^default( model)?$/i.test(value.trim()) ? value : "";
 const defaultChoice = value => value ? `Default (${value})` : "Default";
+const roleDefault = (config, role, engine) => {
+  const saved = config?.role_defaults?.[role]?.[engine];
+  return Object.fromEntries(["model", "effort"].filter(k => validText(saved?.[k])).map(k => [k, saved[k]]));
+};
+const withRoleDefault = (values, config, role, engine) => {
+  const preset = roleDefault(config, role, engine);
+  return values && { ...values, model: values.model || preset.model || "", effort: values.effort || preset.effort || "" };
+};
+const shownDefaults = (defaults, config, role, engine) => {
+  const preset = roleDefault(config, role, engine);
+  const effort = variantLevel(engine, preset.model) || preset.effort;
+  return { ...defaults, ...preset, ...(preset.model && { modelId: preset.model }), ...(effort && { effort, effortSource: "config" }) };
+};
 const variantLevel = (engine, model) => engine === "agy" && model?.match(/-(low|medium|high|xhigh)$/)?.[1];
 function modelTag(engine, model, effort, compact = false) {
   if (engine === "agy" && effort) {
@@ -1347,7 +1360,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       } catch { snapshot.toolError ||= "Cannot read accounts with director-accounts"; }
     }
     snapshot.leadBase = this.withAccount(words, lead.engine, dir);
-    snapshot.leadBase.argv = this.leadEngineFlags(lead, snapshot.leadBase.argv);
+    snapshot.leadBase.argv = this.leadEngineFlags(withRoleDefault(lead, snapshot.config, "lead", lead.engine), snapshot.leadBase.argv);
   }
   // Keep requests in this dialog only. Replacing a map entry detaches a late reply, even for A → B → A.
   syncModelChoices(cx, draft) {
@@ -2757,7 +2770,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
 
   leadSummary(lead, cx) {
     const mode = this.modeChoices(lead.engine).find((m) => m.value === lead.mode);
-    const model = concrete(lead.model) || accountDefaults(cx, lead.engine, this.leadDir ?? lead.account).model || "Default";
+    const model = concrete(lead.model) || roleDefault(this.config, "lead", lead.engine).model || accountDefaults(cx, lead.engine, this.leadDir ?? lead.account).model || "Default";
     return `${this.engineName(lead.engine)} · account ${this.leadLabel} · ${mode.label} · model ${model}`;
   }
   paneShell(pane) {
@@ -4590,7 +4603,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   }
   // Preview the settings a new dev on this engine starts with.
   teamModel(key, roles, account, cx) {
-    const agent = roles.dev.agents?.[key] || {};
+    const agent = withRoleDefault(roles.dev.agents?.[key] || {}, this.config, "dev", key);
     const model = concrete(agent.model), effort = variantLevel(key, model) || concrete(agent.effort);
     const defaults = !model || !effort ? accountDefaults(cx, key, account) : {};
     const tag = modelTag(key, model || defaultChoice(defaults.model), effort || defaultChoice(defaults.effort));
@@ -4739,7 +4752,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (fullEngine(engine)) {
       const agent = roles?.dev.agents?.[engine];
       const settings = agent && { ...agent, account: this.teamAccount(engine, roles) };
-      this.finishBanner(t, root, row, "dev", this.sessionLabels(cx, engine, st && { ...st, state }, settings), width);
+      this.finishBanner(t, root, row, "dev", this.sessionLabels(cx, engine, st && { ...st, state }, withRoleDefault(settings, this.config, "dev", engine)), width);
     } else root.child(row);
     return root;
   }
@@ -4775,7 +4788,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       ? { cwd: this.project } : st?.place;
     if (place?.cwd && (this.headW ?? Infinity) >= 240) row.child(this.placeLabel(t, place).flex_1());
     if (fullEngine(engine)) st = this.sessionLabels(cx, engine, st, roles?.lead.engine === engine
-      ? { ...roles.lead, account: this.leadAccountDir(roles.lead) } : null);
+      ? { ...withRoleDefault(roles.lead, this.config, "lead", engine), account: this.leadAccountDir(roles.lead) } : null);
     const header = this.finishBanner(t, root, row, slot, st);
     const data = live.get(this.spaceId), brief = data?.brief;
     if (!brief) return header;
@@ -5264,7 +5277,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const fullSettings = (panel, role, R, engine) => {
       const terms = this.termsFor(engine), agy = engine === "agy";
       const account = role === "dev" ? this.teamAccount(engine, D) : this.leadAccountDir(R);
-      const defaults = accountDefaults(cx, engine, account);
+      const defaults = shownDefaults(accountDefaults(cx, engine, account), this.config, role, engine);
       const catalog = this.catalogs.get(catalogKey(engine, account)) || { loading: true, models: [], efforts: [] };
       const pinned = (this.config.models?.[engine] || []).filter(validText);
       const picker = modelPicker(engine, R, catalog, defaults, pinned);

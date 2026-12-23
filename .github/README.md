@@ -1,6 +1,6 @@
 # Director 한국어판
 
-[leo-kling/herdr-director](https://github.com/leo-kling/herdr-director)의 화면을 한국어로 보여 주는 포크입니다. 기능은 원본과 같습니다. 기능 설명은 [원본 README](../README.md)(영어)를 보십시오.
+[leo-kling/herdr-director](https://github.com/leo-kling/herdr-director)의 화면을 한국어로 보여 주는 포크입니다. 기능은 원본과 같고, [역할별 기본값](#역할별-모델과-추론-수준-기본값) 하나만 더했습니다. 기능 설명은 [원본 README](../README.md)(영어)를 보십시오.
 
 ## 설치
 
@@ -24,17 +24,32 @@ cd herdr-director
 - 변경 기록의 본문, Herdr 알림, 터미널 출력, `director-*` 명령의 출력은 영어입니다.
 - 리드가 한국어로 답하게 하려면 프로젝트의 `CLAUDE.md`나 `AGENTS.md`에 “한국어로 답하고 티켓과 결정도 한국어로 쓴다”라고 적으십시오.
 
+## 역할별 모델과 추론 수준 기본값
+
+원본은 `config.json`의 실행 명령을 리드와 Dev가 함께 씁니다. 이 포크에서는 `role_defaults`로 역할과 엔진마다 기본값을 따로 정합니다.
+
+```json
+{
+  "role_defaults": {
+    "lead": { "claude": { "model": "opus", "effort": "high" } },
+    "dev": { "claude": { "model": "opus", "effort": "medium" } }
+  }
+}
+```
+
+파일은 `~/.config/herdr-app/data/director/config.json`입니다. 실행 옵션, 프로젝트 설정, `role_defaults`, 실행 명령에 적은 값 순서로 먼저 있는 값을 씁니다. 설정 창에서 **기본값**을 고르면 `role_defaults`를 따릅니다.
+
 ## 원본 업데이트를 따라가는 방식
 
 GitHub Actions가 6시간마다 원본의 새 릴리스를 확인합니다. 새 릴리스가 있으면 원본 파일을 통째로 바꾸고, 한국어 계층을 다시 연결하고, 테스트를 통과하면 `ko` 브랜치와 버전 태그를 올립니다. 그 뒤 Director의 **업데이트 확인** 버튼에 새 버전이 나타납니다. 새로 생긴 문구는 사전에 추가하기 전까지 영어로 보입니다. 누락된 문구는 Actions 실행 요약에 나옵니다. 새 버전의 변경 기록은 업데이트한 뒤에 보입니다.
 
-원본 파일에서 바뀌는 것은 `mods/director/*.js` 7개의 gpui import 줄과 `components.js`에 추가한 한 줄뿐입니다.
+원본 파일에서 바뀌는 것은 `mods/director/*.js` 7개의 gpui import 줄, `components.js`에 추가한 한 줄, `role_defaults`를 읽는 `main.js`와 `bin/director-dev`의 몇 줄뿐입니다. 원본이 그 자리를 바꾸면 동기화가 멈추고, `ko/apply.mjs`를 새 원본에 맞게 고쳐야 합니다.
 
 | 파일 | 역할 |
 | --- | --- |
 | `mods/director/ko.js` | 글자를 화면에 그리는 순간 한국어로 바꿉니다 |
 | `mods/director/ko-strings.js` | 번역 사전 |
-| `ko/apply.mjs` | 원본 파일의 import 경로를 `ko.js`로 연결합니다 |
+| `ko/apply.mjs` | 원본 파일의 import 경로를 `ko.js`로 연결하고 `role_defaults`를 읽는 줄을 넣습니다 |
 | `ko/sync.sh` | 원본의 최신 릴리스를 반영합니다. 직접 실행해도 됩니다 |
 | `ko/UPSTREAM` | 마지막으로 반영한 원본 커밋 |
 

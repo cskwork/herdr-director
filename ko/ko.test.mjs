@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, strings } from "./load.mjs";
 
@@ -61,10 +63,109 @@ test("글자를 받는 메서드만 감싸고 요소는 그대로 돌려준다",
 
 test("원본 연결은 되풀이해도 결과가 같고 빠진 파일이 없다", () => {
   const mod = new URL("../mods/director/", import.meta.url);
-  const read = () => readdirSync(mod).filter(name => name.endsWith(".js")).map(name => [name, readFileSync(new URL(name, mod), "utf8")]);
+  const read = () => readdirSync(mod).filter(name => name.endsWith(".js")).concat("bin/director-dev").map(name => [name, readFileSync(new URL(name, mod), "utf8")]);
   const before = read();
-  execFileSync(process.execPath, [fileURLToPath(new URL("apply.mjs", import.meta.url))]);
+  const { stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("apply.mjs", import.meta.url))], { encoding: "utf8" });
+  assert.equal(stderr, "");
   assert.deepEqual(read(), before);
-  for (const [name, text] of before) if (!["ko.js", "ko-strings.js", "layout.js"].includes(name))
+  for (const [name, text] of before) if (!["ko.js", "ko-strings.js", "layout.js", "bin/director-dev"].includes(name))
     assert.doesNotMatch(text, /import \{[^}]*\b(div|h_flex|v_flex|InputState|TextareaState)\b[^}]*\} from "gpui-/, name);
+});
+
+const role_defaults = { lead: { claude: { model: "opus", effort: "high" } }, dev: { claude: { model: "opus", effort: "medium" } } };
+
+test("role_defaults: Dev는 옵션, 프로젝트 설정, 역할 기본값 순서로 쓴다", () => {
+  const home = mkdtempSync(join(tmpdir(), "ko-roles-")), data = join(home, "data/director"), root = join(home, "repo");
+  try {
+    mkdirSync(data, { recursive: true });
+    mkdirSync(root);
+    const tool = fileURLToPath(new URL("../mods/director/bin/director-dev", import.meta.url));
+    const env = { ...process.env, HERDR_APP_HOME: home };
+    delete env.DIRECTOR_CLAUDE;
+    const listed = () => JSON.parse(execFileSync("python3", [tool, "engines", "--json"], { env, cwd: root, encoding: "utf8" }))
+      .find(row => row.key === "claude").settings;
+    const flags = (saved, ...options) => {
+      const projects = saved ? Object.fromEntries([root, execFileSync("pwd", ["-P"], { cwd: root, encoding: "utf8" }).trim()]
+        .map(path => [path, { dev: { engine: "claude", agents: { claude: saved } } }])) : {};
+      writeFileSync(join(data, "state.json"), JSON.stringify({ projects }));
+      const out = execFileSync("python3", [tool, "start", "probe", "--cwd", root, "--dry-run", ...options], { env, cwd: root, encoding: "utf8" });
+      return [out.match(/--model (\S+)/)?.[1], out.match(/--effort (\S+)/)?.[1]];
+    };
+    writeFileSync(join(data, "config.json"), JSON.stringify({ roles: { dev: "claude" }, claude: "claude --model opus --effort high", role_defaults }));
+    assert.deepEqual(flags(), ["opus", "medium"]);
+    // 설정 창은 이 값을 저장의 바탕으로 쓴다. 역할 기본값이 섞이면 프로젝트 설정으로 굳는다.
+    assert.deepEqual([listed().model, listed().effort], ["", ""]);
+    assert.deepEqual(flags({ model: "", effort: "low" }), ["opus", "low"]);
+    assert.deepEqual(flags(null, "--model", "sonnet", "--effort", "max"), ["sonnet", "max"]);
+    writeFileSync(join(data, "config.json"), JSON.stringify({ roles: { dev: "claude" }, role_defaults: { dev: [] } }));
+    assert.deepEqual(flags(), [undefined, undefined]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("role_defaults: 리드 실행에 쓰되 저장과 역할 교체로 프로젝트 설정에 굳히지 않는다", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "ko-lead-"))), app = join(home, "app"), data = join(app, "data/director"), root = join(home, "repo");
+  try {
+    for (const dir of [data, join(app, "mods"), root]) mkdirSync(dir, { recursive: true });
+    symlinkSync(fileURLToPath(new URL("../mods/director", import.meta.url)), join(app, "mods/director"));
+    execFileSync("git", ["init", "-q", root]);
+    const env = { ...process.env, HOME: home, HERDR_APP_HOME: app };
+    for (const name of ["DIRECTOR_CLAUDE", "CLAUDE_CONFIG_DIR"]) delete env[name];
+    const read = async file => existsSync(file) ? readFileSync(file, "utf8") : null;
+    const stubs = {
+      View: class {}, hc: async () => ({ code: 0 }), home: () => home, appHome: () => app, readTextFile: read,
+      writeTextFile: async (file, text) => writeFileSync(file, text),
+      exec: async (command, args) => {
+        const r = spawnSync(command, args, { env, cwd: root, encoding: "utf8" });
+        return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+      },
+      shared: () => null, setShared() {}, panes: () => [], terminals: () => [], localStorage: { setItem() {} }, run() {},
+    };
+    const source = readFileSync(new URL("../mods/director/main.js", import.meta.url), "utf8")
+      .replace(/^import {.*$/gm, "").replace("export default class", "class") + "\nreturn { Director, live, shownDefaults };";
+    const { Director, live, shownDefaults } = Function(...Object.keys(stubs), source)(...Object.values(stubs));
+    const open = async part => {
+      const view = Object.assign(new Director(), { part, ready: true, folder: () => root, live: {}, spaceId: "s", inTab: () => [],
+        space: () => ({ id: "s" }), restartLead() {}, config: {}, stateFile: {} });
+      live.set("s", view.live);
+      assert.ok(await view.loadSettings(), view.settingsError);
+      return view;
+    };
+    // 설정 창의 "기본값" 표시도 실제 실행과 같아야 한다. 계정 설정이나 모델의 기본 수준이 덮으면 안 된다.
+    const terms = readFileSync(new URL("../mods/director/terms.js", import.meta.url), "utf8").replace(/^import .*$/gm, "").replace(/^export /gm, "");
+    const modelPicker = new Function(`${terms}\nreturn modelPicker;`)();
+    const account = { model: "Opus", modelId: "opus", effort: "xhigh", effortSource: "settings" };
+    const catalog = { models: [{ id: "opus", label: "Opus", default_effort: "xhigh", efforts: ["medium", "high", "xhigh"] }], efforts: [] };
+    const shown = (config, role) => modelPicker("claude", { model: "", effort: "" }, catalog, shownDefaults(account, config, role, "claude"), []).fallback;
+    assert.deepEqual([shown({ role_defaults }, "lead"), shown({ role_defaults }, "dev"), shown({}, "dev")], ["high", "medium", "xhigh"]);
+    const agy = { role_defaults: { dev: { agy: { model: "g-high", effort: "low" } } } };
+    assert.equal(shownDefaults({ modelId: "g-low", effort: "low" }, agy, "dev", "agy").effort, "high");
+    const options = view => ["--model", "--effort"].map(name => view.leadBase.argv[view.leadBase.argv.indexOf(name) + 1]);
+    const saved = () => JSON.parse(readFileSync(join(data, "state.json"), "utf8")).projects[root];
+    writeFileSync(join(data, "config.json"), JSON.stringify({ roles: { lead: "claude", dev: "codex" }, role_defaults }));
+
+    const main = await open("main");
+    assert.deepEqual(options(main), ["opus", "high"]);
+    const cx = { notify() {}, timer: { after() {} }, spawn(fn) { this.task = fn(cx); } };
+    const swap = async () => { main.swapRoles(cx); main.swapRoles(cx); await cx.task; };
+    const pinned = () => [saved().lead, ...Object.values(saved().dev?.agents || {})].some(values => values?.model || values?.effort);
+    await swap();
+    assert.deepEqual([saved().lead.engine, saved().dev.engine, pinned()], ["codex", "claude", false]);
+    await swap();
+    assert.deepEqual([saved().lead.engine, saved().dev.engine, pinned()], ["claude", "codex", false]);
+    assert.deepEqual(options(await open("main")), ["opus", "high"]);
+
+    rmSync(join(data, "state.json"));
+    writeFileSync(join(data, "config.json"), JSON.stringify({ roles: { lead: "claude", dev: "claude" }, role_defaults }));
+    const settings = await open("settings");
+    await settings.loadEngines();
+    assert.ok(settings.engines?.length);
+    settings.draftBase = settings.roles();
+    const edit = settings.roles();
+    edit.lead.integration = "merge";
+    await settings.saveRoles(edit);
+    assert.equal(saved().lead.integration, "merge");
+    assert.equal(pinned(), false);
+    writeFileSync(join(data, "state.json"), JSON.stringify({ projects: { [root]: { lead: { effort: "xhigh" } } } }));
+    assert.deepEqual(options(await open("main")), ["opus", "xhigh"]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

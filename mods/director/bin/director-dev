@@ -583,6 +583,14 @@ class DevSettings:
         defaults = agent if agent is not None else legacy
         spec.model = model if model is not None else _text(defaults.get("model"))
         spec.effort = effort if effort is not None else _text(defaults.get("effort"))
+        preset = None if listing else self.cfg
+        for name in ("role_defaults", "dev", key):
+            preset = preset.get(name) if isinstance(preset, dict) else None
+        if isinstance(preset, dict):
+            if model is None:
+                spec.model = spec.model or _text(preset.get("model"))
+            if effort is None:
+                spec.effort = spec.effort or _text(preset.get("effort"))
         if key not in ACCOUNT_ENV:
             # Antigravity keeps its sign-in in the OS keyring, not in a folder: one account, never switched.
             if account not in (None, "", "default"):

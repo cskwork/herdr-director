@@ -12,6 +12,57 @@ const hook = '  text = typeof translate === "function" ? translate(text) : text;
 const names = list => list.split(",").map(name => name.trim()).filter(Boolean);
 let linked = 0;
 
+// config.json의 role_defaults: 역할(lead, dev)과 엔진마다 모델과 추론 수준의 기본값을 따로 둔다.
+// 저장된 값과 섞으면 역할 교체나 설정 저장 때 프로젝트 설정으로 굳으므로, 실행하거나 화면에 보일 때만 읽는다.
+// 원본 동기화가 파일을 통째로 바꾸므로 여기서 다시 넣는다. [파일, 원본 줄, 바꾼 줄, 표시 전용]
+const choice = 'const defaultChoice = value => value ? `Default (${value})` : "Default";\n';
+const effort = '        spec.effort = effort if effort is not None else _text(defaults.get("effort"))\n';
+const patches = [
+  ["main.js", choice, choice + `const roleDefault = (config, role, engine) => {
+  const saved = config?.role_defaults?.[role]?.[engine];
+  return Object.fromEntries(["model", "effort"].filter(k => validText(saved?.[k])).map(k => [k, saved[k]]));
+};
+const withRoleDefault = (values, config, role, engine) => {
+  const preset = roleDefault(config, role, engine);
+  return values && { ...values, model: values.model || preset.model || "", effort: values.effort || preset.effort || "" };
+};
+const shownDefaults = (defaults, config, role, engine) => {
+  const preset = roleDefault(config, role, engine);
+  const effort = variantLevel(engine, preset.model) || preset.effort;
+  return { ...defaults, ...preset, ...(preset.model && { modelId: preset.model }), ...(effort && { effort, effortSource: "config" }) };
+};
+`],
+  ["main.js", "this.leadEngineFlags(lead, snapshot.leadBase.argv)",
+    'this.leadEngineFlags(withRoleDefault(lead, snapshot.config, "lead", lead.engine), snapshot.leadBase.argv)'],
+  ["main.js", "const defaults = accountDefaults(cx, engine, account);\n",
+    "const defaults = shownDefaults(accountDefaults(cx, engine, account), this.config, role, engine);\n", true],
+  ["main.js", "const model = concrete(lead.model) || accountDefaults(",
+    'const model = concrete(lead.model) || roleDefault(this.config, "lead", lead.engine).model || accountDefaults(', true],
+  ["main.js", "const agent = roles.dev.agents?.[key] || {};\n    const model = concrete(agent.model)",
+    'const agent = withRoleDefault(roles.dev.agents?.[key] || {}, this.config, "dev", key);\n    const model = concrete(agent.model)', true],
+  ["main.js", "this.sessionLabels(cx, engine, st && { ...st, state }, settings)",
+    'this.sessionLabels(cx, engine, st && { ...st, state }, withRoleDefault(settings, this.config, "dev", engine))', true],
+  ["main.js", "? { ...roles.lead, account: this.leadAccountDir(roles.lead) } : null);",
+    '? { ...withRoleDefault(roles.lead, this.config, "lead", engine), account: this.leadAccountDir(roles.lead) } : null);', true],
+  // 목록(listing)은 설정 창이 저장할 값의 바탕이므로 저장된 값만 돌려준다.
+  ["bin/director-dev", effort, effort + `        preset = None if listing else self.cfg
+        for name in ("role_defaults", "dev", key):
+            preset = preset.get(name) if isinstance(preset, dict) else None
+        if isinstance(preset, dict):
+            if model is None:
+                spec.model = spec.model or _text(preset.get("model"))
+            if effort is None:
+                spec.effort = spec.effort or _text(preset.get("effort"))
+`],
+];
+for (const [file, from, to, display] of patches) {
+  const url = new URL(file, mod), before = readFileSync(url, "utf8");
+  if (before.includes(to)) continue;
+  if (before.split(from).length === 2) writeFileSync(url, before.replace(from, () => to));
+  else if (display) console.warn(`경고: ${file}에서 role_defaults를 보여 줄 자리를 찾지 못했다. 화면의 기본값 표시만 다를 수 있다: ${from.trim()}`);
+  else throw new Error(`${file}: role_defaults를 넣을 자리를 찾지 못했다. ko/apply.mjs를 원본에 맞게 고쳐야 한다: ${from.trim()}`);
+}
+
 for (const file of readdirSync(mod).filter(name => name.endsWith(".js") && !skip.has(name))) {
   const url = new URL(file, mod), before = readFileSync(url, "utf8");
   let after = before.replace(/^import \{([^}\n]*)\} from "(gpui-kit|gpui-base)";$/gm, (line, list, from) => {
