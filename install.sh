@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Director: the Herdr mod (with its tools and the lead playbook), the Claude Code skill, a New tab entry
+# Install Director: the Herdr mod (with its tools and the lead playbooks), the Claude Code skills, a New tab entry
 # (programs.json) and the editor keys (keys.json). What it installs is listed in data/director/install.json (the
 # manifest): a reinstall replaces only what it installed, refuses paths it does not own, and backs up local changes.
 usage() {
@@ -9,14 +9,14 @@ Usage: ./install.sh [--link] [--no-bin] [--hooks | --no-hooks] [--backup]
        ./install.sh --migrate --session NAME
        ./install.sh --check | --rollback | --uninstall | --help
 
-  (no option)   copy the mod, director-* tools, the Claude skill and the playbook
+  (no option)   copy the mod, director-* tools, the Claude skills and playbooks
   --link        symlink for development and install the clone's README commit-msg hook
   --no-bin      skip the copies of the tools in ~/.local/bin (Director calls them from the mod folder;
                 they are only a convenience for your own shell)
   --hooks       opt in to auto-update: Git pull/merge/checkout/rebase in this checkout reinstall Director
   --no-hooks    turn auto-update off for this checkout (and restore the Git hooks it wrapped)
   --backup      move existing paths Director did not install to data/director/backup/ instead of refusing
-  --check       check the mod with herdr-app and verify the Director commands
+  --check       check the mod with herdr-app and verify the Director commands and skills
   --upgrade     check the previous installation, show the plan and ask before migrating
   --rollback    restore the previous verified copy or undo the namespace migration
   --uninstall   remove what the manifest lists (settings and your changes are kept) and the hooks
@@ -107,9 +107,13 @@ fi
 
 if [[ $action = install || $action = check ]]; then
   herdr-app check "$here/mods/director"
-  for cmd in accounts dev issue open restart-lead status statusline ticket update watch; do
+  for cmd in accounts dev github issue open restart-lead status statusline ticket update watch; do
     tool="$here/mods/director/bin/director-$cmd"
     [[ -f $tool && -r $tool && ! -L $tool ]] || { echo "Missing, linked or unreadable tool: $tool" >&2; exit 1; }
+  done
+  for doc in skill/{director,director-issues}/SKILL.md mods/director/lead/{LEAD,ISSUES}.md; do
+    path="$here/$doc"
+    [[ -f $path && -r $path && ! -L $path ]] || { echo "Missing, linked or unreadable file: $path" >&2; exit 1; }
   done
   [ "$action" = check ] && exit 0
   chmod +x "$here"/mods/director/bin/director-*
@@ -315,27 +319,31 @@ if action == "install":
             targets.append((f"bin/{tool.name}", bindir / tool.name, tool))
     targets.append(("data/director/lead", data / "lead", mod / "lead"))
 
-    # The skill is one unit. Never add a playbook to a stranger's directory or follow its link.
-    dest = skills / "director"
-    paths = [dest / "SKILL.md", dest / "LEAD.md"]
-    if dest.is_symlink() or (dest.exists() and (
-            not dest.is_dir() or not any(str(path) in owned for path in paths) or any(
-                os.path.lexists(path) and owned.get(str(path), {}).get("fp") != fingerprint(path)
-                for path in paths))):
-        skipped_skills.add("director")
-        print(f"  {dest} already exists or was edited: skill skipped", file=sys.stderr)
-    else:
-        targets += [("skills/director/SKILL.md", paths[0], here / "skill/director/SKILL.md"),
-                    ("skills/director/LEAD.md", paths[1], mod / "lead/LEAD.md")]
+    # Treat each skill as a unit. Never add a playbook to a stranger's directory or follow its link.
+    dev = runpy.run_path(str(mod / "bin/director-dev"))
+    playbooks = dev["CLAUDE_PLAYBOOKS"]
+    for name, book in playbooks.items():
+        dest = skills / name
+        paths = [dest / "SKILL.md", dest / book]
+        if dest.is_symlink() or (dest.exists() and (
+                not dest.is_dir() or not any(str(path) in owned for path in paths) or any(
+                    os.path.lexists(path) and owned.get(str(path), {}).get("fp") != fingerprint(path)
+                    for path in paths))):
+            skipped_skills.add(name)
+            print(f"  {dest} already exists or was edited: skill skipped", file=sys.stderr)
+        else:
+            targets += [(f"skills/{name}/SKILL.md", paths[0], here / "skill" / name / "SKILL.md"),
+                        (f"skills/{name}/{book}", paths[1], mod / "lead" / book)]
 
     # Reuse account discovery without reading credentials or account labels.
     catalog = runpy.run_path(str(mod / "bin/director-accounts"))
-    link_skill = runpy.run_path(str(mod / "bin/director-dev"))["link_claude_skill"]
+    link_skill = dev["link_claude_skill"]
     cfg = catalog["_read_json"](data / "config.json")
     accounts = catalog["account_dirs"]("claude", str(Path.home()), cfg, absolute_only=True)
     # Keep launch-time links for accounts outside the catalog on subsequent installs.
+    account_labels = {f"account/{name}" for name in playbooks}
     for entry in owned.values():
-        if entry.get("label") == "account/director":
+        if entry.get("label") in account_labels:
             accounts.add(str(Path(entry["path"]).parent.parent))
     for folder in accounts:
         try:
@@ -343,8 +351,8 @@ if action == "install":
             if not account.is_absolute() or not account.is_dir():
                 continue
             parent = (account / "skills").resolve()
-            if parent != skills.resolve() and not skipped_skills:
-                account_links.add(parent / "director")
+            if parent != skills.resolve():
+                account_links.update(parent / name for name in playbooks if name not in skipped_skills)
         except (OSError, ValueError, RuntimeError):
             continue
 
@@ -477,6 +485,7 @@ if previous and (not isinstance(previous, str) or not previous.startswith(".publ
     fail("Invalid rollback directory in install.json")
 state = dict(owned)
 json_state = dict(recorded)
+removed_skills = set()
 if action == "rollback":
     if not previous or old.get("mode") != "copy" or (data / previous).is_symlink():
         fail("No previous copy installation available.")
@@ -495,6 +504,21 @@ if action == "rollback":
         observed[dest] = after
         restore_entries[dest] = change["entry"]
         plan.append((change["label"], dest, data / previous / str(i), before, "restore"))
+        if not before and not change["entry"] and change["label"] == f"skills/{dest.parent.name}/SKILL.md":
+            removed_skills.add(dest.parent)
+
+    # A skill introduced by this release has no target in the restored copy.
+    # Retire only unchanged links to that skill, keeping all other account registrations.
+    for path, entry in owned.items():
+        dest = Path(path)
+        if entry["label"] != f"account/{dest.name}" or dest in observed:
+            continue
+        fp = entry["fp"]
+        if (fp.get("kind") == "link" and Path(fp["target"]) in removed_skills
+                and fingerprint(dest) == fp):
+            observed[dest] = fp
+            restore_entries[dest] = None
+            plan.append((entry["label"], dest, None, None, "restore"))
 
 # Pruned shell copies are part of the previous release as well.
 for path, unchanged in prune:
@@ -507,6 +531,8 @@ for path, unchanged in prune:
 plan.sort(key=lambda item: item[0] not in ("mods/director", "data/director/lead"))
 staged = {}
 changes = []
+created_skills = set()
+created_links = {}
 transaction = None
 backups = None
 can_rollback = (action == "install" and not link and old and old.get("mode") == "copy"
@@ -608,7 +634,11 @@ def prepare():
             continue
         if transaction is None:
             transaction = Path(tempfile.mkdtemp(dir=data, prefix=".publish-"))
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        if label.startswith("skills/") and not os.path.lexists(dest.parent):
+            dest.parent.mkdir(parents=True)
+            created_skills.add(dest.parent)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
         before = observed[dest]
         directory = any(fp and fp["kind"] == "dir" for fp in (before, want))
         # Never stage a discoverable mod, even for an initial link install.
@@ -742,6 +772,8 @@ try:
             print(f"  {dest} already exists: left in place")
         else:
             state[str(dest)] = entry
+            if target in created_skills and str(dest) not in owned:
+                created_links[dest] = entry["fp"]
             print(f"  {dest} -> {target}")
     for path, unchanged in prune:
         if unchanged and action == "install":
@@ -781,6 +813,12 @@ except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
         save()
     else:
         recover()
+        for path, fp in created_links.items():
+            try:
+                if path.is_symlink() and os.readlink(path) == fp["target"]:
+                    path.unlink()
+            except OSError as exc:
+                print(f"Could not remove {path}: {exc}", file=sys.stderr)
     if transaction:
         print(f"Staging retained at {transaction}", file=sys.stderr)
     fail(f"Install stopped: {e}")
@@ -789,6 +827,13 @@ finally:
     for new, _, directory in staged.values():
         if not directory:
             shutil.rmtree(new.parent, ignore_errors=True)
+    # Empty directories left by a deferred update or rollback would look like
+    # foreign skills on retry. Only try after disposable staging is gone.
+    for folder in created_skills | removed_skills:
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
 if transaction and not can_rollback:
     shutil.rmtree(transaction, ignore_errors=True)
 if previous and (transaction or action == "uninstall"):

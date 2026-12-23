@@ -2,6 +2,37 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.71] - 2026-12-23
+
+- Keep a successful turn when its log cannot be saved (c227810)
+- Give each integration level its own icon (d566f86)
+- Add Spread load across providers for new devs (5bce579)
+- Forget plan limits when a config folder signs in to another account (5e79afe)
+- Keep every Claude plan window of an account shown (a50be0d)
+
+## [0.1.70] - 2026-12-23
+
+- Keep integration and lead decisions project-specific (acf65d6)
+- Separate integration levels from lead decision presets (999e6bf)
+
+## [0.1.69] - 2026-12-23
+
+- Install the issues skill across migrations and make copy updates retryable (014e28c)
+- Check the GitHub command and both Claude skills in the distribution (f05e0d2)
+- Let a pasted issue link and a named issue be handled (2138538)
+- Teach Director leads to triage GitHub issues and announce verified fixes (015d2b0)
+- Respect skip timing and prior resolutions in GitHub issue triage (4bd3e7a)
+- Add director-github for issue triage and duplicate-checked replies (ce81df6)
+
+## [0.1.68] - 2026-12-23
+
+- Show a working lead only once in Herdr’s Agents list (279fc82)
+- Show Tech lead and Dev team icons on ticket assignments (0c3d223)
+
+## [0.1.67] - 2026-12-23
+
+- Keep migrated projects working after macOS renumbers the volume (a40fd3d)
+
 ## [0.1.66] - 2026-12-22
 
 - docs: move the video link into the header links (c2ee73a)

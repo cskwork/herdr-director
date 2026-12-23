@@ -26,8 +26,8 @@ The invoice export is ready for review.*
   Merge approval is separate.
 - **Review in the same workspace.** Watch a dev’s terminal, inspect changed files and line counts in the
   Inspector, and open a file in the editor. The lead reviews diffs, reruns checks and can [follow GitHub CI](#follow-github-ci).
-- **Control over merges and pushes.** Go from **Ask** before each merge to [Full auto](#full-auto) for reviewed
-  merges and pushes. With [I’m away](#im-away), choose the tickets, deadline and maximum number of devs.
+- **Control over merges and pushes.** Choose **Ask** before each merge, **Local** for local merges or
+  **Push** to also push reviewed work. With [I’m away](#im-away), choose the tickets, deadline and maximum number of devs.
 - **Continuity across engines.** Switch leads with a [shared handoff](#what-carries-over-when-you-switch-leads)
   and project memory. Director checks that the lead has read the current playbook and shows
   [plan usage](#usage-limits) per account.
@@ -74,8 +74,8 @@ cd herdr-director
 ```
 
 Before making any changes, the installer checks for Herdr and `hc` and verifies the Git and Python versions.
-It adds the Director tab to Herdr's **New tab** menu, installs the `director` skill for Claude Code and copies
-the command-line tools to `~/.local/bin`.
+It adds the Director tab to Herdr's **New tab** menu, installs the `director` and `director-issues` skills
+for Claude Code and copies the command-line tools to `~/.local/bin`.
 Run `./install.sh --help` for the options.
 
 ### 2. Open the tab
@@ -126,7 +126,7 @@ magnifying glass for **Inspector**.
   Open **⋯** for **Settings**, **⇄ Swap** (click twice within four seconds to exchange roles and restart the lead),
   **Layout** (rebuild the panes) and **Exit**.
 - **Second row** shows the branch, notices, dev count and **Start lead** when needed. Hover over an
-  **Integration** level for details and click to apply it immediately. **Full auto** is highlighted when active.
+  **Integration** level for details and click to apply it immediately.
   The **Decisions** menu beside it sets what the lead may decide. Use **I'm away** to plan a work session
   or **New ticket** to open the Board’s ticket form.
 - **Tech lead** keeps the lead’s terminal ready for your first goal. Its header shows the engine, state,
@@ -153,11 +153,13 @@ magnifying glass for **Inspector**.
 Director follows the project the lead works on. When the lead creates a ticket or starts a dev in another
 Git repository, the bar, devs, the side panel and Settings switch to that repository.
 
-**Sidebar activity.** The Dev team pane reports as **Director** in Herdr’s agent list. It keeps the
-space working while a project dev works, even with its terminal hidden. It also tracks work the lead
-reports in the background and commands it starts through `hc`. A detached job that the engine and
-Herdr cannot see has no activity signal. Herdr gives blocked agents and unseen completions priority
-over working agents. Each sidebar chooses how to display that status.
+**Sidebar activity.** While the lead reports **Working**, Herdr’s Agents list shows one row for it.
+If work continues after the lead’s turn, the Dev team pane appears as **Director** to keep the space
+working. It tracks the lead’s reported background tasks, commands the lead runs through `hc` and
+project devs, even with their terminals hidden. The Director row disappears when that work ends or
+the lead starts another turn. Detached jobs that neither the engine nor Herdr can see have no activity
+signal. Herdr gives blocked agents and unseen completions priority over working agents. Each sidebar
+chooses how to display that status.
 
 After an update, Director refreshes an older Dev team monitor or blank feed automatically when the
 tab is visible and setup and lead restarts have finished. The lead and devs keep running in place.
@@ -210,6 +212,9 @@ In **Board** or **List**, click **▶** on a backlog ticket to move it to `todo`
 Click a ticket to edit its title, detail, estimate, dependencies, owner and status, or to post a comment.
 Expand **History** to read earlier changes. Press **Esc** to close the editor without saving.
 Cards show the estimate, the time spent in `doing`, the progress the dev reports and the comment count.
+On the Board, in List, in the Inspector and under **Assign to**, the starred person means **Lead**,
+the group means **Dev** and a green dot means **You**. Devs with a number or a known engine
+keep their engine badge.
 **Filters** narrows the Board by status or owner, or to `NOW`, paused or waiting tickets.
 
 ![List view with tickets grouped by status and the invoice export open in the ticket editor](docs/screenshots/list.png)
@@ -257,6 +262,17 @@ has stopped or cannot reach the checks. Click **CI failed** to open the failing 
 The editor links each failure. The lead also gets a reminder to verify the failure and resume
 the authorized work. **Show done** keeps the last result visible after closure.
 
+#### Handle GitHub issues
+
+Sign in to GitHub CLI (`gh`) and ask the lead to “Handle issue #42” or “Triage all GitHub issues”.
+You can also paste an issue link. The lead checks the discussion and existing tickets, investigates
+bugs, answers questions and puts feature requests in the backlog unless you ask for implementation.
+
+Asking the lead to handle issues lets it reply from your GitHub account and update labels,
+assignees and milestones. Replies identify Director as AI. Fix announcements link the commit
+once it's on the default branch and, for projects with releases, available in a release.
+The lead runs one pass and reports what it posted and what still needs attention.
+
 #### I'm away
 
 Click **I'm away** in the bar. Ready **Dev** and **Lead** tickets in `todo` start checked.
@@ -270,8 +286,8 @@ and ticket count. Click it to review the mandate or **Stop** early. Director kee
 in Herdr's private data for this project. New tickets stay outside it. Pauses and waits still apply.
 
 The lead follows your current **Integration** setting. **Ask** puts merge requests on the Board.
-**Merge** allows local merges after review and passing checks. **Merge + push** also pushes
-that work automatically. [Decisions](#decisions) apply only within the selected work.
+**Local** merges reviewed work after checks pass and reports what remains unpushed.
+**Push** also pushes that work automatically. [Decisions](#decisions) apply only within the selected work.
 Investigations stay report-only while you're away.
 Required approvals wait under **To decide** while unrelated tickets continue.
 The lead follows these rules through its playbook. Away mode keeps the agents' usual tool permissions.
@@ -308,12 +324,16 @@ dropped. Other waits, pauses and manual blocks stay in place.
 
 #### Decisions
 
-Open **Decisions** beside **Integration** to choose what the lead handles on its own for this project at any integration level.
-Run `director-dev decisions` from any project folder to see which of the 13 categories are on.
+Each project starts with **Integration** set to **Ask** and all decisions off.
+Open **Decisions** beside **Integration** to choose what the lead handles on its own for this project.
+Choose **Cautious** (all off), **Product** (only product choices) or **Free** (all on, including sensitive actions).
+A check marks the current preset. For a custom mix the bar shows the count, for example **Decisions · 3/14**.
+Run `director-dev decisions` from any project folder to see each setting.
 
 - **The lead decides alone** covers product choices, merge conflicts, checks that can't run locally,
   implementing investigation recommendations, canceled or closed work, canceled dependencies,
-  ambiguous scope and the lead's own follow-ups.
+  ambiguous scope and the lead's own follow-ups. **Files, CI, migrations and dependencies**
+  delegates [repository changes](#safety-and-control). Look for **Flagged** on the ticket and hover for details.
 - **Sensitive** covers secrets and credentials, spending, data outside the repo, Git history and
   public actions such as publishing or deploying to production, all off by default.
 
@@ -333,15 +353,9 @@ away mandates and integration permissions still apply.
   The original choice stays in the history. Code stays unchanged until the follow-up is done.
   A new ticket stays outside any active away mandate.
 
-#### Full auto
-
-Choose **Integration → Full auto** in the bar for **Merge + push** with **Product choices**
-on by default. You can turn them off in [Decisions](#decisions).
-
-At this level the lead makes and flags [changes such as file deletions and new dependencies](#safety-and-control)
-without asking first.
-Sensitive actions still need your approval unless you enabled their category.
-Look for **Flagged** in Board or List and hover for details.
+Existing projects with `integration: "auto"` keep **Push** with **Product choices** and
+**Files, CI, migrations and dependencies** enabled unless you explicitly disabled them.
+Saving settings preserves those choices. Changing integration leaves decisions alone.
 
 The CLI rejects lead questions about delegated choices even when they leave tickets free to proceed.
 Tool permissions stay the same.
@@ -428,14 +442,17 @@ copies. If you edited the copy, Director keeps it. Switch back in Herdr’s layo
 - **Tech lead → Wake on events** is on by default for each project. Each wake can use your agent plan.
   Untick it and click **Save** to suspend automatic reminders without restarting the lead.
 - **Tech lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
-  each merge. **Merge** lets the lead merge locally when checks pass, without pushing. **Merge + push** also
-  pushes the branch after merging. [**Full auto**](#full-auto) delegates product choices by default.
+  each merge. **Local** merges reviewed work when checks pass and reports what remains unpushed.
+  The lead never asks to push at this level and pushes only on explicit request. **Push** merges and
+  pushes the branch. Any level works with any [Decisions](#decisions) preset.
   Click **Save** to apply the choice. The **Integration** menu in the bar changes the same setting immediately.
   The lead reads it before each integration without restarting.
 - Under **Dev team**, tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
   Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
   account and shows its weekly limit). Other agents Herdr knows have **basic support** (mode and an optional
   command). Gemini CLI is hidden: Antigravity replaces it (add `"engines": {"gemini": {}}` to `config.json` to keep it).
+- **Dev team → Spread load across providers** (off by default) starts each new dev on the allowed agent with the
+  most plan left, unless the lead names an engine. It switches providers, never accounts.
 - **Dev team → Max concurrent devs** sets one limit across all agents and worktrees of this project.
   Enter a positive whole number or leave it empty for no limit (default). Each live dev holds a slot
   until it exits, even while idle or paused. Lowering the limit keeps current devs running.
@@ -532,10 +549,11 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
   only there. Your working files stay untouched until a merge.
 - **Review.** The lead reads every diff and reruns the checks itself. Merges target the branch you had checked
   out when the task started.
-- **Integration.** At **Ask**, **Merge** and **Merge + push** the lead needs your approval for
-  repo file or user data deletions, migrations, CI or workflow changes, dependency manifests,
-  lockfiles and new dependencies. [**Full auto**](#full-auto) flags these changes.
-- **Escalation.** The lead groups blocking questions on the Board. It never deploys unless you ask.
+- **Repository changes.** The lead asks before deleting repo files or user data, editing migrations,
+  CI or workflow files, manifests or lockfiles, or adding dependencies. Turn on **Files, CI, migrations
+  and dependencies** to let it proceed and flag the changes. Sensitive permissions still apply.
+- **Escalation.** The lead groups blocking questions on the Board. Production deployments require
+  explicit approval or the **Public actions** permission within your request.
 - **Stopping work.** Pause, resume, force or close any ticket from the editor. Closing a ticket stops its dev.
 - **Permissions.** Agents start with auto-approval by default. Switch a role to **Ask first** in Settings to keep
   the tool's own prompts. With **Ask first**, each prompt a dev raises goes to the lead, which answers it.
@@ -576,7 +594,8 @@ mod and playbook directories into place separately. If the filesystem cannot swa
 Director keeps the update staged while any Director session is running or its status is unclear.
 Retry after sessions have ended. To put the previous copy back, run `./install.sh --rollback`
 from the clone with the same `HERDR_APP_HOME`. It checks for later edits and leaves your
-settings, messages, projects and Git checkout alone.
+settings, messages, projects and Git checkout alone. Rolling back to a release that predates
+a Claude skill removes its unchanged files and account links. Updating again reinstalls the skill.
 
 **Linked installs** run directly from the checkout. The button and `director-update apply`
 defer the pull if a lead or dev is busy, a notification is pending or Director cannot verify
@@ -602,10 +621,10 @@ git pull --ff-only && ./install.sh
 <summary>Install locations, backups and automatic updates</summary>
 
 The installer adds the Herdr extension, the **New tab** entry, editor shortcuts and the lead's instructions.
-It installs the `director` skill for Claude Code and copies the command-line tools to `~/.local/bin`.
+It installs the `director` and `director-issues` skills for Claude Code and copies the tools to `~/.local/bin`.
 Use `--no-bin` to skip those copies. Director runs its own copies from the extension folder.
 
-The installer links the skill into extra Claude accounts it detects or finds in `accounts.claude`
+The installer links both skills into extra Claude accounts it detects or finds in `accounts.claude`
 in `config.json`. Launching a Claude lead or dev on another account also adds a missing link there.
 Director only retargets links it owns. It skips occupied Director command and skill names even with
 `--backup`. Resolve the conflict before using that command or skill.
@@ -637,7 +656,7 @@ Your settings, tickets, backups and edited files stay.
 
 **Director is missing from New tab.**
 Search for **Director** in Herdr's command palette. If you installed Director from the Herdr gallery, also run
-`./install.sh` from a clone of this repository. It adds the menu entry, the editor shortcuts and the Claude Code skill.
+`./install.sh` from a clone of this repository. It adds the menu entry, the editor shortcuts and the Claude Code skills.
 
 **The installer says Claude Code or Codex is missing.**
 One tool is enough. Select it for both roles in **Settings** and click **Save**. With Codex alone, the first

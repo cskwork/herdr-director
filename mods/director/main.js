@@ -105,13 +105,17 @@ const outsideGit = "This folder is not a Git repository. Open a project folder o
 const LOADER_MAX = 25000, LOADER_STALE = 6000;  // ms: the loader never covers the window longer / without a heartbeat
 const LEAD_ENGINES = ["claude", "codex"];           // can lead; their accounts are folders
 const INTEGRATIONS = [
-  { value: "ask", label: "Ask", tip: "The lead merges a dev's work only on your go." },
-  { value: "merge", label: "Merge", tip: "The lead merges reviewed work whose checks pass on its own. It never pushes." },
-  { value: "push", label: "Merge + push", tip: "The lead also pushes the branch after merging." },
-  { value: "auto", label: "Full auto", tip: "Merge + push with product choices on by default. Change what the lead can decide in the Decisions menu." },
+  { value: "ask", label: "Ask", icon: "shield", color: "working", tip: "The lead merges a dev's work only on your go." },
+  { value: "merge", label: "Local", icon: "merge", color: "action", tip: "The lead merges reviewed work locally when checks pass and reports what remains unpushed. It never prompts for a push and pushes only on request." },
+  { value: "push", label: "Push", icon: "push", color: "attention", tip: "The lead merges reviewed work and pushes the branch when checks pass." },
 ];
-const AUTO_NEVER = "The lead asks about sensitive actions unless you enable them in the Decisions menu.";
-const AUTO_FLAGGED = "Automatic but flagged · Repo file deletions, CI workflows, dependency manifests, lockfiles and new dependencies.";
+const DECISIONS_HINT = "Use the Decisions menu to delegate choices, repository changes and sensitive actions.";
+const DECISION_PRESETS = [
+  { label: "Cautious", tip: "Turn off every decision.", enabled: () => false },
+  { label: "Product", tip: "Delegate product choices only.", enabled: key => key === "product" },
+  { label: "Free", tip: "Enable all decisions, including sensitive actions.", enabled: () => true },
+];
+const presetId = preset => "lead-decisions-preset-" + preset.label.toLowerCase();
 const LEAD_DECISIONS = [
   { key: "product", label: "Product choices", tip: "Choose visible behavior and scope within your request and record the choice on the Board for you to revert." },
   { key: "conflicts", label: "Merge conflicts", tip: "Ask the dev to rebase on conflict or rebase unpublished dev commits directly." },
@@ -120,6 +124,7 @@ const LEAD_DECISIONS = [
   { key: "closures", label: "Canceled or closed work", tip: "If closed or canceled before merge, stop the dev, keep the worktree and unmerged branch and record the outcome." },
   { key: "dependencies", label: "Canceled dependencies", tip: "Drop the canceled dependency or adjust the scope of the waiting ticket." },
   { key: "scope", label: "Ambiguous scope", tip: "Choose and record the narrowest interpretation that satisfies your request." },
+  { key: "repo_changes", label: "Files, CI, migrations and dependencies", tip: "Delete repo files or user data, edit migrations, CI, workflows, manifests or lockfiles, or add dependencies. Flag each change on the ticket. Sensitive permissions still apply." },
   { key: "followups", label: "Run its own follow-ups", tip: "Move tickets the lead creates to todo and complete them, leaving your backlog untouched." },
   { key: "secrets", sensitive: true, label: "Secrets and credentials", tip: "Create, change or use tokens, keys or accounts." },
   { key: "money", sensitive: true, label: "Spending", tip: "Use paid APIs, spend on cloud services or run jobs well beyond the requested effort." },
@@ -127,8 +132,8 @@ const LEAD_DECISIONS = [
   { key: "git_history", sensitive: true, label: "Git history", tip: "Force push, rebase pushed commits or delete remote branches." },
   { key: "public", sensitive: true, label: "Public actions", tip: "Publish, deploy to production, post or open issues and pull requests on other repos." },
 ];
-const decisionEnabled = (lead, key) => object(lead.decisions) && Object.hasOwn(lead.decisions, key)
-  ? lead.decisions[key] === true : key === "product" && lead.integration === "auto";
+const decisionEnabled = (lead, key) => object(lead.decisions) && lead.decisions[key] === true;
+
 const FULL_ENGINES = [...LEAD_ENGINES, "agy"];       // full dev support (agy: Antigravity CLI, one account)
 const ENGINE_ALIASES = { antigravity: "agy" };       // Herdr's catalog key → Director's engine key
 // Herdr catalog agents another engine replaces (Gemini CLI → Antigravity): hidden unless config.json's engines names them.
@@ -343,12 +348,12 @@ async function activityRevision() {
 }
 
 // Only the feed reports aggregate activity. Clear stale work if the stream fails and reconnect.
-function feedCommand(view, revision = view.activityRevision) {
+function feedCommand(view, revision = view.activityRevision, reset = "clear") {
   const helper = quote(modDir() + "/activity.py");
   const args = quote(view.live.bar.tab) + " " + quote(view.spaceRoot || view.project || view.folder());
   return `${FEED_SETUP}; printf '\\033[?25l'; while :; do `
     + `hc events --json 2>/dev/null | python3 -I ${helper} ${args} 2>/dev/null; `
-    + "printf '\\033]7501;state=idle:app=director\\007'; sleep 5; done"
+    + `printf '\\033]7501;state=${reset}:app=director\\007'; sleep 5; done`
     + (revision ? ` # director-activity-${revision}` : "");
 }
 
@@ -642,7 +647,7 @@ export default class Director extends View {
       const tabs = ["overview", "board", "decisions", "preferences"].map(key => "director-" + key);
       const ids = {
         main: [...tabs, ...["check", "update", "update-restart", "start", "outdated", "reread", "lead-restart",
-          "integration", "lead-decisions", "lead-decisions-all", "lead-decisions-none", "away", "dev-slots",
+          "integration", "lead-decisions", ...DECISION_PRESETS.map(presetId), "away", "dev-slots",
           "new-ticket", "files", "more", "settings", "swap", "layout", "exit",
           ...INTEGRATIONS.map(i => "integration-" + i.value)].map(key => "director-" + key)],
         head: P.slot === "lead" ? ["lead-brief", "lead-terminal", "lead-open", "lead-send", "lead-restore"] : null,
@@ -1153,6 +1158,12 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
           || ["account", "model", "effort"].some((k) => k in r && typeof r[k] !== "string")))
         throw new Error(`Invalid ${role} settings in state.json`);
     }
+    // Convert this project's legacy level before merging edits so a save preserves implicit permissions.
+    const lead = project?.lead;
+    if (lead?.integration === "auto") {
+      lead.integration = "push";
+      lead.decisions = { product: true, repo_changes: true, ...(object(lead.decisions) ? lead.decisions : {}) };
+    }
     return { config, stateFile, stateText, stateKey, commands };
   }
   async loadSettings() {
@@ -1197,6 +1208,7 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
     if (!INTEGRATIONS.some(i => i.value === lead.integration)) lead.integration = "ask";
     const dev = { engine: def.dev || "codex", lead_as_dev: true, ...saved.dev };
     if (!dev.max_concurrent) delete dev.max_concurrent;
+    if (dev.spread_load !== true) delete dev.spread_load;
     // Herdr's `antigravity` key is the `agy` engine (director-dev reads it the same way); the canonical entry wins.
     dev.engine = engineKey(dev.engine);
     if (Array.isArray(dev.engines)) dev.engines = [...new Set(dev.engines.map(engineKey))];
@@ -1270,10 +1282,10 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
       // Integration stays with the project's lead when Swap exchanges the engines.
       if (name === "lead" && this.part === "settings") fields.push("integration", "watch", "follow_ci");
       const devSettings = name === "dev" && this.part === "settings";
-      if (devSettings) fields.push("engines", "multi_account", "max_concurrent");
+      if (devSettings) fields.push("engines", "multi_account", "max_concurrent", "spread_load");
       for (const k of fields) {
         if (k === "decisions") {
-          // A checkbox edits one key. Only presets pin every default, including inherited product.
+          // A checkbox edits one key. Presets set every known key.
           const decisions = object(now.decisions) ? { ...now.decisions } : {};
           for (const [key, value] of Object.entries(edit.decisions)) {
             const enabled = decisionEnabled(now, key);
@@ -1992,7 +2004,8 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     // Keep the exact script we launched for future wrapper changes. For the original unversioned
     // monitor or an adopted pane, reconstruct the complete command including this tab and root.
     const revision = command.match(/ # director-activity-([a-f0-9]{1,8})$/)?.[1] || null;
-    return command === feedCommand(this, revision) || (revision !== null && command === id.monitor);
+    return command === feedCommand(this, revision) || command === feedCommand(this, revision, "idle")
+      || (revision !== null && command === id.monitor);
   }
   upgradeFeed(cx) {
     const id = this.owned.feed;
@@ -2017,7 +2030,9 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       if (matches.length !== 1 || !Number.isFinite(t.created_ms) || !feedLabels(t, id.tab, marker)
           || t.address === id.terminal || t.address === this.owned.lead?.terminal) return;
       const pane = this.inTab().find(p => !p.mod && p.terminal === t.address);
-      if (pane && pane.pane !== id.pane && (t.report?.app || pane.app) === "director")
+      // OSC 7501 state=clear leaves reported true. A new split with no report yet must wait.
+      const cleared = t.reported === true && t.status === null && !t.report && !pane?.app;
+      if (pane && pane.pane !== id.pane && (cleared || (t.report?.app || pane.app) === "director"))
         return { tab: id.tab, marker, monitor: argv[2], pane: pane.pane, terminal: t.address, created: t.created_ms };
     };
     // A split may be published late, even after a reload. Never issue it twice for this identity.
@@ -3238,8 +3253,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const policy = card(t).gap(8)
       .child(div().font_semibold().child(`Integration · ${integration.label}`))
       .child(hint(integration.tip))
-      .child(hint(AUTO_NEVER))
-      .when(integration.value === "auto", el => el.child(hint(AUTO_FLAGGED)))
+      .child(hint(DECISIONS_HINT))
       .when(lead.watch === false, el => el.child(div().text_color(t.ansi3)
         .child("Wake on events is off. Only the return reminder will wake the lead automatically.")));
     if (active) {
@@ -4099,13 +4113,12 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
 
   integrationMenu(t, roles, compact) {
     const current = INTEGRATIONS.find(i => i.value === roles?.lead.integration);
-    const auto = current?.value === "auto", icon = directorIcon(t, "shield", auto ? t.attention : t.working);
+    const icon = directorIcon(t, current?.icon ?? "shield", t[current?.color ?? "muted"]);
     if (!current) return this.actionButton(t, "director-integration", compact ? "" : "Integration",
       this.settingsError || "Loading settings…", null, "ghost", icon);
     const label = `Integration · ${current.label} ▾`;
     const trigger = toggle => popoverTrigger(t, this, "director-integration",
-      compact ? label + "\n" + current.tip : current.tip, toggle, icon, compact ? null : label)
-      .when(auto, el => el.text_color(t.attention).border_color(t.attention));
+      compact ? label + "\n" + current.tip : current.tip, toggle, icon, compact ? null : label);
     const folder = this.folder();
     return this.barPopover(t, "director-integrations", trigger, (panel, close) => {
       panel.child(sectionLabel(t, "Integration").p(8));
@@ -4114,8 +4127,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         panel.child(this.actionButton(t, `director-integration-${value}`, selected ? `✓ ${label}` : label, tip, cx => {
           close(cx);
           if (!selected) this.saveBarEdit(cx, folder, roles, { integration: value });
-        }, "ghost").justify_start().when(selected, el => el.bg(t.tile).text_color(t.action))
-          .when(value === "auto", el => el.text_color(t.attention)));
+        }, "ghost").justify_start().when(selected, el => el.bg(t.tile).text_color(t.action)));
       }
       return panel;
     });
@@ -4133,7 +4145,8 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (!roles) return this.actionButton(t, id, compact ? "" : "Decisions", tip(this.settingsError || "Loading settings…"), null, "ghost", icon);
     const checked = LEAD_DECISIONS.filter(d => decisionEnabled(roles.lead, d.key));
     const total = LEAD_DECISIONS.length;
-    const summary = !checked.length ? "None" : checked.length === total ? "All" : `${checked.length}/${total}`;
+    const current = DECISION_PRESETS.find(p => LEAD_DECISIONS.every(d => p.enabled(d.key) === checked.includes(d)));
+    const summary = current?.label ?? `${checked.length}/${total}`;
     const summaryTip = checked.map(d => tip(`${d.label} (${d.key})`)).join("\n") || tip("No decisions delegated to the lead.");
     const label = `Decisions · ${summary} ▾`;
     const trigger = toggle => popoverTrigger(t, this, id, compact ? tip(label) + "\n" + summaryTip : summaryTip,
@@ -4142,15 +4155,17 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const folder = this.folder();
     return this.barPopover(t, id + "-menu", trigger, panel => {
       const save = (cx, decisions) => this.saveBarEdit(cx, folder, roles, { decisions });
-      const preset = enabled => cx => save(cx, Object.fromEntries(LEAD_DECISIONS.map(d => [d.key, enabled])));
-      const presetButton = (key, label, help, enabled) =>
-        this.actionButton(t, id + key, div().min_w(0).whitespace_normal().child(label), tip(help), preset(enabled))
-          .min_w(0).max_w("100%").h_auto().min_h(buttonSize.height)
-          .when(enabled, el => el.text_color(t.attention).border_color(t.attention));
-      panel.w(Math.max(0, width - 16)).p(4).gap(8).text_size(13)
-        .child(h_flex().gap(6).flex_none().min_w(0).flex_wrap()
-          .child(presetButton("-all", "Everything — 100% autonomous", "Enable all decisions, including sensitive actions.", true))
-          .child(presetButton("-none", "None", "Turn off all decisions.", false)));
+      const presets = h_flex().gap(6).flex_none().min_w(0).flex_wrap();
+      for (const preset of DECISION_PRESETS) {
+        const selected = current === preset;
+        const apply = cx => save(cx, Object.fromEntries(LEAD_DECISIONS.map(d => [d.key, preset.enabled(d.key)])));
+        const text = div().min_w(0).whitespace_normal().child((selected ? "✓ " : "") + preset.label);
+        presets.child(this.actionButton(t, "director-" + presetId(preset), text, tip(preset.tip), apply)
+          .px(8).min_w(0).max_w("100%").h_auto().min_h(buttonSize.height).aria_selected(selected)
+          .when(selected, el => el.bg(t.selected).text_color(t.action).border_color(t.action))
+          .when(preset.label === "Free", el => el.text_color(t.attention).border_color(t.attention)));
+      }
+      panel.w(Math.max(0, width - 16)).p(4).gap(8).text_size(13).child(presets);
       const list = v_flex().id(id + "-list").flex_none().min_w(0).gap(2);
       for (const sensitive of [false, true]) {
         list.child(div().flex_none().min_w(0).whitespace_normal().pt(6).pb(2)
@@ -5307,10 +5322,9 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       .child(sectionLabel(t, "Integration").pt(8).border_t_1().border_color(t.stroke))
       .child(note("Command permissions and merge approval are independent."))
       .child(h_flex().flex_wrap().gap(4).children(INTEGRATIONS.map(({ value, label, tip }) =>
-        choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip, value === "push" || value === "auto"))))
+        choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip, value === "push"))))
       .child(note(INTEGRATIONS.find(i => i.value === lead.integration).tip))
-      .child(note(AUTO_NEVER).text_color(t.foreground))
-      .when(lead.integration === "auto", el => el.child(note(AUTO_FLAGGED).text_color(t.foreground)))
+      .child(note(DECISIONS_HINT).text_color(t.foreground))
       .child(sectionLabel(t, "Automation").pt(8).border_t_1().border_color(t.stroke))
       .child(toggle(t, "s-lead-watch", "Wake on events", lead.watch !== false,
         value => { lead.watch = value; }))
@@ -5330,6 +5344,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Input.new(this.devLimitInput).h_full().w_full().text_size(12.5).text_color(t.foreground)))
         .child(note("Across all agents. Leave empty for no limit.")))
+      .child(h_flex().items_center().gap(8).flex_wrap()
+        .child(this.devCheckbox(t, "s-dev-spread-load", "Spread load across providers", dev.spread_load === true,
+          value => { dev.spread_load = value || undefined; }))
+        .child(note("Each new dev goes to the allowed agent with the most plan left. Switches providers, never accounts.")))
       .child((stacked ? v_flex() : h_flex().items_start()).gap(12)
         .child(this.agentList(t, dev, stacked))
         .child(this.agentDetail(t, dev, row, stacked, modeLine, line, fullSettings)));

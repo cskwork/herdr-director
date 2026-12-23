@@ -8,6 +8,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import time
 
 import home
@@ -229,6 +230,39 @@ class Publication:
             self.retire(self.data / "drafts" / file.name)
             self.put(dest, raw=journal.encode(dict(draft, file=new)), mode=stat.S_IMODE(file.stat().st_mode))
 
+    def issues_skill(self, skills, link):
+        # No prior release owned this directory. Publish it in one journal step
+        # so an interrupted cutover or a downgrade cannot leave an empty skill.
+        dest = skills / "director-issues"
+        sources = (self.source / "skill/director-issues/SKILL.md", self.source / "mods/director/lead/ISSUES.md")
+        for src in sources:
+            journal.owned(src)
+        if os.path.lexists(dest):
+            print(f"{dest} already exists: skill skipped", file=sys.stderr)
+            return
+        self.check_parent(dest)
+        staged = self.vault / dest.name
+        staged.mkdir()
+        for src in sources:
+            tmp = staged / src.name
+            if link:
+                tmp.symlink_to(src)
+            else:
+                shutil.copy2(src, tmp)
+                if fingerprint(tmp) != fingerprint(src):
+                    raise ValueError(f"Staging failed: {src}")
+            self.files.append(dict(label=f"skills/{dest.name}/{src.name}", path=str(dest / src.name),
+                                   fp=fingerprint(tmp)))
+        journal.sync_directory(staged)
+        self.actions.append(move(staged, dest, fingerprint(staged)))
+        accounts = {Path(e["path"]).parent for e in self.files if e["label"] == "account/director"}
+        for parent in sorted(accounts):
+            path = parent / dest.name
+            if os.path.lexists(path):
+                print(f"{path} already exists: left in place", file=sys.stderr)
+            else:
+                self.put(path, source=dest, link=True, label="account/director-issues")
+
     def payload(self):
         info = self.info
         link = info["mode"] == "link"
@@ -266,12 +300,17 @@ class Publication:
             self.put(self.app / label, source=src, link=link, label=label)
         if info["options"]["bin"]:
             for tool in sorted((mod / "bin").glob("director-*")):
-                self.put(Path(roots["bin"]) / tool.name, source=tool, link=link, label="bin/" + tool.name)
+                path = Path(roots["bin"]) / tool.name
+                if path not in self.retired and os.path.lexists(path):
+                    print(f"{path} already exists: command skipped", file=sys.stderr)
+                    continue
+                self.put(path, source=tool, link=link, label="bin/" + tool.name)
         for src in (self.source / "skill/director/SKILL.md", mod / "lead/LEAD.md"):
             self.put(skills / "director" / src.name, source=src, link=link, label="skills/director/" + src.name)
         for path in accounts:
             if not any(e["path"] == str(path) for e in self.files):
                 self.put(path, source=skills / "director", link=True, label="account/director")
+        self.issues_skill(skills, link)
         info["files"] = self.files
 
     def hooks(self):
@@ -378,7 +417,7 @@ def cutover(app, api, session, *, rollback=False, checkpoint=None):
         raise ValueError("Missing preparation. Run migration/upgrade.py --plan then --resume first.")
     selected = recovery.read_record(marker) if marker.exists() else pointer
     name = selected["generation"]
-    if not re.fullmatch("generation-[0-9a-f]{32}", name) or selected["home"] != journal.identity(app):
+    if not re.fullmatch("generation-[0-9a-f]{32}", name) or not journal.same_identity(selected["home"], journal.identity(app)):
         raise ValueError("Invalid upgrade identity")
     generation = state / name
     record = recovery.read_record(generation / "record.json")
@@ -389,12 +428,12 @@ def cutover(app, api, session, *, rollback=False, checkpoint=None):
     if os.path.lexists(old) == os.path.lexists(new):
         raise ValueError("Expected exactly one installation directory")
     data = old if old.exists() else new
-    if journal.identity(data) != record["data"]:
+    if not journal.same_identity(record["data"], journal.identity(data)):
         raise ValueError("Installation identity changed")
     api["installation_locks"](data, maintenance=True)
     fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     fcntl.flock(fd, fcntl.LOCK_EX)
-    if (journal.identity(data) != record["data"] or runtime.read(current) != pointer
+    if (not journal.same_identity(record["data"], journal.identity(data)) or runtime.read(current) != pointer
             or runtime.read(marker) != (record if selected == record else None)):
         raise ValueError("Concurrent maintenance detected")
     if recovery.inventory(generation / "payload") != record["files"]:
@@ -427,7 +466,7 @@ def cutover(app, api, session, *, rollback=False, checkpoint=None):
             (generation / "projects").mkdir(mode=0o700)
         saved = dict(version=1, actions=actions, session=session, home=journal.identity(app), core=core)
         runtime.save(config, saved)
-    if saved["home"] != journal.identity(app):
+    if not journal.same_identity(saved["home"], journal.identity(app)):
         raise ValueError("Wrong application home")
     actions = saved["actions"]
     transaction = runtime.read(log / "journal.json")

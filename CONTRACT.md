@@ -5,8 +5,8 @@ instructions) agrees on what is below. Change a contract here first, then every 
 
 ## Runtime and migration
 
-The ten commands in `mods/director/bin` run from the mod or the shell. Claude uses the
-`director` skill. The only message prefix is `Director: `. Only explicit user actions carry
+The commands in `mods/director/bin` run from the mod or the shell. Claude uses the
+`director` and `director-issues` skills. The only message prefix is `Director: `. Only explicit user actions carry
 authority. See [the runtime contract](docs/MIGRATION.md#runtime-contract) for labels, stores
 and launch identity. The installer publishes schema 3 and the project gate under
 `data/director/migration`. The gate runs before project use, including headless requests.
@@ -125,6 +125,7 @@ fields into the current project and reports conflicting edits. A final expected-
                   "opencode": { "mode": "yolo", "command": "" }
                 },
                 "lead_as_dev": true,
+                "spread_load": false,
                 "multi_account": { "enabled": true, "ack_at": "2026-12-17T13:20:00Z" } }
     }
   }
@@ -134,14 +135,18 @@ fields into the current project and reports conflicting edits. A final expected-
 - Lead and dev engines default independently to Claude and Codex. Both roles can use the same engine.
   Selecting the current engine leaves both roles untouched. **⋯ → ⇄ Swap** exchanges the engines, accounts, models,
   effort and mode even when the engines match. Dev permissions stay with the dev role.
-- `lead.integration` controls how the lead integrates reviewed work. `ask` waits for the user's go,
-  `merge` permits a guarded merge into the task's base branch without pushing, and `push` also permits
-  pushing that branch after checks pass. `auto` (**Full auto**) follows `push` and defaults
-  `product` to true. Decisions below govern individual choices at every level.
-  Integration is per project only (no `config.json` default). The bar's **Integration** menu saves
-  this field immediately through the same guarded write as **Settings → Lead → Integration**.
-  The lead reads it with `director-dev integration` before each integration without restarting.
-  Missing, invalid or unreadable means `ask`.
+- `lead.integration` controls delivery of reviewed work. **Ask** (`ask`) waits for the user's go.
+  **Local** (`merge`) merges green work into the task's base branch and reports unpushed work.
+  Never ask about pushing or push at Local unless the user requests a push. **Push** (`push`)
+  also pushes the tested branch. Decisions apply independently at every level.
+  The bar saves immediately through the same guarded write as **Settings → Lead → Integration**.
+  Its button has one icon per level: Ask a shield, Local a merge, Push an upward arrow.
+  The lead reads `director-dev integration` before each integration without restarting.
+  A missing, invalid or unreadable level means `ask`.
+- Read integration and decisions only from `projects[<root>].lead` in `state.json`.
+  Read a project's legacy `auto` as `push` with missing `product` and `repo_changes` set to true.
+  Preserve explicit values and other keys. Write the converted values on the project's
+  next save, even for an unrelated edit. Leave other projects untouched.
 - Optional `dev.engines` lists the allowed dev keys. The default (`dev.engine` > `roles.dev` > `codex`)
   is always allowed, even with an empty list. With a list, only the default and listed known keys
   are allowed, regardless of `lead_as_dev` or `multi_account`. A refusal exits 2 and lists the allowed
@@ -186,10 +191,9 @@ fields into the current project and reports conflicting edits. A final expected-
 
 `state.json` → `projects[<root>].lead.decisions` is an optional object of booleans. Like
 `integration`, it stays with the project through Swap and has no `config.json` default.
-Treat a missing or invalid object as empty. Missing keys default to false except `product`
-at `integration: "auto"`, which defaults to true. Explicit false and non-booleans always
-mean off. Ignore unknown keys. **Everything — 100% autonomous** sets every key to true.
-**None** sets every key to false, including `product`.
+Treat a missing or invalid object as empty. After legacy conversion, missing keys,
+explicit false and non-booleans mean off. Ignore unknown keys. **Cautious** disables all
+keys, **Product** enables only `product` and **Free** enables every key, including sensitive ones.
 
 | The lead decides alone | When on |
 |---|---|
@@ -200,6 +204,7 @@ mean off. Ignore unknown keys. **Everything — 100% autonomous** sets every key
 | `closures` | On cancellation or closure before merge, stop the dev and keep the worktree and branch unmerged. Never discard work. |
 | `dependencies` | Remove a canceled dependency or adapt the waiting ticket within scope. |
 | `scope` | Choose the narrowest interpretation that satisfies the request. |
+| `repo_changes` | Delete repo files or user data, edit migrations, CI or workflow files, manifests or lockfiles, or add dependencies. Flag each change on the ticket. |
 | `followups` | Put the lead's own follow-ups in `todo` and dispatch when ready. Leave the user's backlog alone. |
 
 | Sensitive | When on |
@@ -218,10 +223,8 @@ integration permissions or override explicit user actions, assignments, waits or
 Within those bounds, an enabled choice must never be put back to the user on the Board or
 in chat. Choose the safest option satisfying the request and flag risks even if irreversible.
 
-At `ask`, `merge` and `push`, deleting repo files or user data, touching migrations,
-CI or workflow files, dependency manifests or lockfiles, or adding dependencies requires a waiting
-Board decision unless the user explicitly approved the change. Only `auto` lets the lead
-proceed and flag these changes. Sensitive categories still apply at every level.
+With `repo_changes` off, ask on the Board unless explicitly approved. Sensitive keys
+still apply, including `external_data` for operations on shared databases.
 
 ### Concurrent devs per project
 
@@ -241,6 +244,32 @@ unpaused `todo` tickets assigned to a dev with no `waiting_on` and no live dev o
 **waiting for a dev slot**. Imported, unsent requests keep **not sent**. This hint is computed
 from current capacity. The lead records the refusal in a comment and rechecks ready tickets
 when a dev exits. Neither the hint nor the comment authorizes work.
+
+### Spread load across providers
+
+Settings → Devs → **Spread load across providers** writes `projects[<root>].dev.spread_load` in `state.json`.
+Only the boolean `true` enables it. It is off by default, per project only: there is no global or
+`config.json` default. Unticking the box removes the key.
+
+It applies when `director-dev start` or `run` launches a new dev without `--engine`, `--model`, `--effort`
+or `--account`. The last three belong to one engine, so any of them keeps the default engine.
+
+- Candidates are the allowed engines that are installed and have full support, plus the default engine.
+  It never widens what is allowed. A candidate whose settings do not resolve for the request (for example
+  `--mode auto` unsupported or unavailable) is skipped. If none resolves, the default's error is reported.
+- Each candidate's **used** value is the highest percent among the windows that
+  `director-status --profile <engine> --account <dir|default>` reports for the account that dev would run on.
+- **Score** = used + 10 per live dev on that engine, in every project, on any account. Unknown usage,
+  including a failed or timed out lookup (5 s), counts as 50 and never fails the launch.
+- An engine at 95 % used or more is skipped unless all are. The lowest score wins. A tie goes to the
+  default engine, then `codex`, `claude`, `agy`.
+- Usage is read before `dev-number.lock`, the choice and the dev count under it, so starts launched together
+  in one project count each other. Starts launched at the same moment in different projects may not.
+- A live dev of the same name keeps its engine: it is reused, with no new choice.
+- One line on stderr gives the pick, for example
+  `Spread load: claude (44% used, 0 devs running); codex 90% used`. `--dry-run` shows the same pick.
+
+It switches providers, never accounts: each engine keeps the account its settings give it.
 
 ### Engine review for devs
 
@@ -268,7 +297,8 @@ before contacting Herdr. There is no automatic retry with another profile.
 ## Install: `install.sh` and its manifest `data/director/install.json`
 
 `install.sh` puts `mods/director` → `$HERDR_APP_HOME/mods/director`, `mods/director/lead` → `data/director/lead`,
-`skill/director/SKILL.md` and `lead/LEAD.md` → `$CLAUDE_SKILLS/director/`,
+`skill/director/SKILL.md` and `mods/director/lead/LEAD.md` → `$CLAUDE_SKILLS/director/`,
+`skill/director-issues/SKILL.md` and `mods/director/lead/ISSUES.md` → `$CLAUDE_SKILLS/director-issues/`,
 and (unless `--no-bin`) `mods/director/bin/director-*`
 → `$DIRECTOR_BIN` (default `~/.local/bin`: a convenience for the user's shell; the mod runs its tools from its own
 folder). `--link` symlinks instead of copying. It merges one `programs.director` entry into `programs.json` and a
@@ -276,13 +306,14 @@ folder). `--link` symlinks instead of copying. It merges one `programs.director`
 `--menu`. For a Herdr home other than `~/.config/herdr-app`, it appends `--home` and the absolute home path
 as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
 
-- Both modes link `skills/director` in detected extra Claude account folders
+- Both modes link `skills/director` and `skills/director-issues` in detected extra Claude account folders
   and those configured under `accounts.claude`. Only create absent links or retarget unchanged
   manifest-owned links. Never adopt an existing foreign link, even when the target matches.
-- Skip and report foreign `director-*` shell commands and the occupied `director` skill, including
-  with `--backup` or a pre-manifest install. A foreign Director command inside the bundled mod
-  stops the install before replacement because the lead uses that directory first on PATH.
-  `--check` verifies all ten bundled tools.
+- Skip and report foreign `director-*` shell commands and foreign or edited skills, even with
+  `--backup` or a pre-manifest install. Skip each affected skill as a unit (both files and account links).
+  A foreign Director command inside the bundled mod stops the install before replacement because
+  the lead uses that directory first on PATH.
+  `--check` verifies all bundled tools, both skill entry points and both playbooks.
 - **Before any change** it checks `herdr-app`, `hc`, `git`, `python3` ≥ 3.9, runs `herdr-app check`, reads both
   JSON files (invalid JSON or a non-object stops it), and plans every path. Destinations that overlap the checkout
   are refused. One engine is enough for both roles in Settings. If neither Claude Code nor Codex is found,
@@ -302,7 +333,7 @@ as separate arguments. Herdr terminals can start without `HERDR_APP_HOME`.
   a regular file containing only an empty JSON object (`{}` with optional whitespace), as left by older
   uninstallers. Reinstalls preserve this record for regular files. The installer updates symlink targets
   but never marks a symlinked file as created or deletes the link or its target.
-- `--uninstall` removes the listed unchanged paths, the unchanged JSON entries, the empty managed `skills/director` folder, the
+- `--uninstall` removes the listed unchanged paths, the unchanged JSON entries, empty managed skill folders, the
   manifest and this checkout's hooks. It deletes a regular `programs.json` or `keys.json` only if the resulting
   object is empty and the manifest records `created: true` for that file. Older manifests without `created`
   leave those files in place. It keeps `config.json`, `state.json`, tickets, backups, changed files
@@ -339,7 +370,9 @@ If exchange is unavailable, two renames are allowed only after confirming no liv
 session. Otherwise retain staging and defer. Verify published paths before committing the
 manifest. `./install.sh --rollback` restores the previous copy payload and version metadata
 after checking for intervening edits. Preserve settings, queues, account registrations, hook
-choices and JSON customizations. Identical reruns preserve the previous payload.
+choices and JSON customizations. When rollback removes a newly introduced skill, retire only
+unchanged managed links to it and remove its directory only if empty. Identical reruns preserve
+the previous payload.
 The rollback directory contains `previous.json` with release metadata and ordered changes.
 Each numbered item holds the displaced payload for that zero-based index. On failure,
 restore already published paths only if they still match the attempted update. Keep the
@@ -449,6 +482,7 @@ the bare full engines when available. Check other commands locally. An unavailab
 still be previewed, but starting a new session on it exits 2.
 
 Use `--engine <key>` with `start` or `run`. A `start --dry-run` without `--cwd` previews the current directory.
+Without `--engine`, **Spread load across providers** may pick another allowed engine than the default.
 Basic engines keep all base arguments. In `yolo` mode append the known auto-approval flags once.
 In `safe` mode append nothing, even when the base command already requests auto-approval.
 
@@ -583,7 +617,7 @@ these two files only. Never edit existing ignore rules or write to a tracked or 
 ## CLI help
 
 `director-dev integration [--json]` reads the main checkout's current level on each call, including from
-a linked worktree. It prints `ask`, `merge`, `push` or `auto` and exits 0. With `--json` it prints
+a linked worktree. It prints `ask`, `merge` or `push` and exits 0. With `--json` it prints
 `{"integration": "merge", "source": "project"}`. Source is `project` when the project sets the key (even
 to an invalid value), otherwise `default`.
 
@@ -596,6 +630,56 @@ every known key resolved to a boolean. `all` is true only when every key is on. 
 `director-accounts`, `director-status`, `director-statusline`, `director-open` and `director-restart-lead`
 accept `-h` and `--help` before reading settings, accounts or stdin or contacting Herdr.
 Help exits 0 and invalid options exit 2. JSON and statusline output guarantees apply to valid data requests.
+
+## Project GitHub issues: `director-github`
+
+Use `ISSUES.md` alongside `LEAD.md` for the lead's procedure. The command uses the signed-in
+GitHub CLI (`gh`). Default to the current directory's repository from `gh repo view`.
+An issue URL selects its own repository.
+
+```text
+director-github list  [--all] [--json] [--repo OWNER/NAME]
+director-github show  <number|issue-url> [--json] [--repo OWNER/NAME]
+director-github reply <number|issue-url> --stage ack|question|answer|fixed --file BODY.md
+                      [--commit SHA] [--close completed|not-planned] [--force] [--dry-run] [--repo OWNER/NAME]
+director-github skip  <number|issue-url> [--repo OWNER/NAME]
+```
+
+`list` paginates all open issues and those closed in the last 30 days, excluding PRs.
+Text shows one line per issue. JSON returns `repo` and an `issues` array. Each issue has
+`number`, `url`, `title`, `author`, `state`, `status`, `reason`, `last_activity`, `labels` and
+`tickets` (each with `id` and `status`). A ticket links to an issue by URL in its detail
+or a comment. `show --json` returns one issue with its `body` and `comments`.
+
+`reply` joins three parts with blank lines. It adds an AI disclosure naming Director and the
+current GitHub login before the body and `<!-- director:issue-reply stage=<stage> -->` after it.
+Supply only the body in the file.
+Only markers from the current login or an OWNER, MEMBER or COLLABORATOR count. Fresh activity
+means a comment without a trusted marker or an issue body edit by a non-maintainer, non-bot
+after the last trusted marker or local skip. `skip` records the latest activity in
+`<main checkout>/.director/github.json` locally. Never commit it.
+
+Each issue has one status. Only the first three appear without `--all`.
+
+| Status | Condition |
+|---|---|
+| `followup` | Fresh activity since a reply or skip. |
+| `announce` | Open or closed, at least one linked ticket remains after excluding canceled tickets and all are done with no later `fixed` or `answer` marker. Also covers issues opened by a non-maintainer and closed as completed within 30 days without a maintainer comment. |
+| `new` | Open, no marker or skip, and no non-bot comment or the latest one is from a non-maintainer. |
+| `skipped` | Skipped with no fresh activity. |
+| `waiting` | Everything else. |
+
+`reply` checks fresh data under a local lock. Without fresh activity after a trusted marker,
+allow only `ack` or `question` to advance to `answer` or `fixed`, and `answer` to `fixed`.
+Only an explicit user request permits `--force` to override this guard. `fixed` requires
+`--commit SHA` reachable from the default branch on GitHub. Append a commit link if the
+body omits the short SHA. Only `answer` and `fixed` accept `--close`. `--dry-run` checks the
+same guards and prints the exact comment and actions without making changes.
+
+After posting, add `🤖 Director (AI)` (create with color `8250df` if missing). For `question`,
+also apply the existing `question` label if available. Missing label rights produce a warning.
+Report a failed close separately so the comment is never reposted. Exit 0 on success,
+1 on error (including invalid input or missing GitHub access), 4 on guard refusal with no post.
 
 ## Auto issue
 
@@ -659,7 +743,7 @@ keeps the pick (`account`), the mod and `director-dev` apply it.
   (`env -u CLAUDE_CONFIG_DIR mise claude` → `env CLAUDE_CONFIG_DIR='<dir>' mise claude`). Without `env`, leading
   `VAR=value` words are treated the same way. `director-dev` also turns leading `VAR=value` words of any base
   command into `env VAR=value` with `$VAR` and `~` expanded (`hc run` has no shell).
-- **Claude skills**. Launch (including resume, excluding dry runs) links the installed skill
+- **Claude skills**. Launch (including resume, excluding dry runs) links both installed skills
   into the extra account with the same ownership checks. Read the primary paths and record
   new links in `install.json` under the data directory lock. Older installs without a file list
   can use `~/.claude/skills/director`. A link failure does not stop the engine.
@@ -754,7 +838,9 @@ engine, working directory and launch settings.
   expected status and unchanged ticket revision. Ticket write errors preserve the turn exit code.
 - Keep the input, `--log` and `--expect` paths distinct. Outputs must be regular files without symlinks
   in their paths or extra hard links. Replace logs atomically from a private file after a successful,
-  nonempty history read. Stage an existing report beside the original before sending. Restore it on
+  nonempty history read, which may take up to 30 s. During `ask`, `run`, `reply` and `wait`, a log that
+  cannot be saved is left unchanged with a warning and the turn keeps its exit code. `stop --log`
+  fails instead and keeps the dev. Stage an existing report beside the original before sending. Restore it on
   failed delivery unless a concurrent writer has taken the path. On a failed turn, keep the previous
   report under the reported `.director-previous-*` name so `wait` cannot accept stale output.
 
@@ -872,18 +958,21 @@ monitor had no fingerprint. For that version Director reconstructs the command f
 Before splitting and again before closing the old feed, Director checks its pinned identity and
 requires `hc get` to show the same launch and foreground argv, with the terminal PID in front.
 It saves the replacement marker before requesting one split inside the old pane. Only a matching
-local split reporting as Director can take over. A delayed split can complete after a reload without
-a second request. No layout rebuild or terminal input is needed.
+local split that has reported as Director or cleared its status (`reported: true`, `status: null`)
+can take over. A delayed split can complete after a reload without a second request.
+No layout rebuild or terminal input is needed.
 
 The Dev team pane runs `activity.py` on the local `hc events --json` stream. It replaces its in-memory
-inventory on each snapshot. Its own OSC 7501 report (`app=director`) is `working` while any of these hold.
+inventory on each snapshot. It recognizes the lead in its tab by its Bash marker or marker label
+and follows its absolute project label. While that lead reports `working`, the feed clears its
+own OSC 7501 report (`state=clear`) so Herdr lists the lead only once. Otherwise the feed reports
+`working` as `app=director` while any of these hold.
 
 - A live local `director.role=dev` with the exact current `director.project` reports `working`.
-- The lead in the feed's tab reports `working` on its turn or a background record. The feed recognizes
-  the lead split by its Bash marker or marker label and follows its absolute project label.
+- A background record of that lead reports `working`.
 - A direct non-dev child of that lead reports `working` or runs a plain command without an agent report.
 
-Otherwise the feed reports `idle`. Stream loss clears activity before a retry. The feed writes no agent
+The feed clears its report when none apply and on stream loss before retrying. The feed writes no agent
 input, labels or turn counters. Wake-ups, restart checks and `director-dev wait` still read the individual
 terminals. Herdr computes the space status in the order blocked, done, working, idle. A completion outside
 the user's view can therefore show as done until seen.
@@ -1071,8 +1160,12 @@ a decision. Its revision starts at 1 and increases on every change.
   `decide list` shows open decisions, `--all` includes all statuses. All decision
   commands accept `--json`. A write returns the decision, a list returns an array.
 - Store the applicable keys in `categories`. Use the keys from `director-dev decisions`
-  plus `integration` with `--integration merge|push|auto` (default `merge`, stored in
+  plus `integration` with `--integration merge|push` (default `merge`, stored in
   `integration`). This key is on when the current level reaches the required level.
+  At Local, refuse new lead questions requesting a push (exit 4). Existing questions stay
+  readable and can still be resolved. Explicit user limits and user-created questions stand.
+  Legacy `--integration auto` meant a flagged repo change. Keep that metadata on disk
+  and check `repo_changes` for old commands and stored questions.
   For every open `user_choice` from the lead, with or without `--wait`, refuse without
   writing (exit 4) if all named keys are on. With no keys named, refuse if all decision
   switches are on and require `--category` if only some are on. Missing or unreadable
@@ -1422,7 +1515,8 @@ percentages used (`5h`, `wk`). Both forms keep the reported percentage and avail
 Sources: Claude = the snapshot `director-statusline` writes (`$XDG_CACHE_HOME/director/claude/<terminal>.json`, the
 statusline JSON Claude Code pipes to it) + the transcript it points to (context, last Skill used); Codex = the
 rollout file of the session (`~/.codex/sessions/**/rollout-*.jsonl`: `turn_context`, `token_count` with
-`rate_limits`), matched by account and cwd. Prefer an explicit `codex resume ID` or a terminal session ID
+`rate_limits`), matched by account and cwd. A Claude terminal's `limits` are its account's (see "Claude plan
+limits" below). Prefer an explicit `codex resume ID` or a terminal session ID
 verified against rollout metadata. Otherwise require a single plausible rollout updated since launch
 (with 120 seconds of slack). Missing or ambiguous matches leave the session ID and rollout fields unknown.
 Status cache and snapshot writes use private, unique files in the destination directory and atomic replacement.
@@ -1517,9 +1611,33 @@ What a role would run on before any of its sessions exists (the Devs banner with
 `{"engine": "codex", "account": {dir, label, default}, "limits": [{label, percent, resets_at}] | null}`, exit 0.
 `account` = resolved DIR (omitted, missing or `default` uses `~/.claude` / `~/.codex`), labelled as in Status. `limits` = the account's last known usage:
 Codex uses the most recently modified rollout with usable limits across all date folders in `<home>/sessions`,
-caching results by file identity, size and modification time. Claude uses the newest `director-statusline`
-snapshot whose `transcript_path` lies in DIR. A window whose `resets_at` has passed reads 0 % with
-`resets_at` null. Unknown engine: every field null.
+caching results by file identity, size and modification time. Claude's are DIR's plan limits (below). A window
+whose `resets_at` has passed reads 0 % with `resets_at` null. Unknown engine: every field null.
+
+### Claude plan limits
+
+Limits are facts of an account (its config folder), not of a session: the profile and every Claude terminal whose
+account is known report the same ones, `5h` first, then `week`, then the others. Claude Code leaves windows out of
+some sessions' statusline (an idle one whose 5h window expired) and each rewrite replaces the terminal's snapshot,
+so per window the value with the latest `resets_at`, then the highest percent, is taken among:
+
+- the snapshots written in the last 8 days whose `transcript_path` is in that folder (what precedes `projects/`,
+  so accounts sharing a symlinked `projects` stay apart);
+- what earlier calls saw, kept per folder in `$XDG_CACHE_HOME/director/claude-limits.json`
+  (`{"<folder>": {id, since, stale, windows: {"<label>": {percent, resets_at, seen}}}}`) and forgotten 8 days after
+  it was last seen.
+
+A passed reset reads 0 %; the window does not disappear before those 8 days.
+
+`id` is a hash of the folder's signed-in account and organization (`oauthAccount` of the `.claude.json` the account
+label comes from), never the email. When it changes, the remembered windows are dropped and readings written before
+`since`, the time the change was noticed, are ignored, a terminal's own snapshot included. A session re-emits the
+previous account's values until its next response, so for 8 days exact repeats (label, `resets_at`, percent) of its
+windows are ignored too (`stale`). An identity that cannot be read changes nothing; the first one is just recorded.
+
+A terminal whose account is unknown shows only its own snapshot. Limitations: a percent that drops inside one window
+(a reset granted early, a plan upgrade) keeps the higher value until it resets. After a switch the new account shows
+nothing until one of its sessions reports, and a reading of it written before the change was noticed is not used.
 
 `--profile agy` (`--account` ignored): its one account and the limits of `agy usage --json`: each
 `command.data.groups[].buckets[]` gives `{label: window (weekly → "week", daily → "day", hourly → "1h"),

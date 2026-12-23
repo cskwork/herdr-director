@@ -172,18 +172,18 @@ The tab has four regions; every pane is a copy of the `director` mod except the 
    **Side panel** is filled while open. **Settings** opens the project dialog. The **⋯** menu keeps
    **Settings**, **⇄ Swap** (hover to see the roles), **Layout** and **Exit**.
    The second row shows the lead's branch when available for this project. **Integration** shows the project's current level
-   with a dropdown arrow. **Full auto** uses `ansi3` for the text and border. The menu marks the current level
+   with a dropdown arrow. The menu marks the current level
    with a check, explains each choice on hover and saves a selection immediately without restarting the lead.
-   Beside it, **Decisions · None**, **Decisions · N/13** or **Decisions · All** shows how many choices the
-   lead can make without asking. Hover for the checked keys. The menu uses up to 288 px and wraps
-   the presets, labels, tooltips and footer in narrow windows. It groups the switches under
-   **The lead decides alone** and **Sensitive**. Hover over each row for its meaning. The Sensitive heading
-   uses `ansi3`, as does the button when any sensitive choice is on. **Everything — 100% autonomous** enables
-   all 13 switches, including sensitive actions. **None** clears them all. Each change saves immediately to
-   `projects[<root>].lead.decisions` in `state.json` without restarting the lead. By default only
-   **Product choices** follows Integration, on at **Full auto** and off otherwise. All other switches start
-   off. A switch or preset overrides its defaults until changed. Choices stay within your request
-   and the lead records each one on the Board or in a `Flagged:` ticket comment.
+   Beside it, **Decisions** shows the current preset or **N/14** for a custom mix. Hover for the
+   checked keys. The menu uses up to 288 px and wraps the presets, labels, tooltips and footer.
+   Mark the matching preset with a check. **Cautious** clears all switches, **Product** enables only
+   **Product choices** and **Free** enables every switch, including sensitive actions.
+   Group switches under **The lead decides alone** (including **Files, CI, migrations and dependencies**)
+   and **Sensitive**. Hover over each row for its meaning. Use `ansi3` for **Free**, **Sensitive**
+   and the bar button when any sensitive choice is on. Read both menus from the current project only.
+   With no saved choices, show **Ask** and **Cautious**.
+   Save immediately to `projects[<root>].lead.decisions` in `state.json` without restarting the lead.
+   Choices stay within your request and the lead records each on the Board or in a `Flagged:` ticket comment.
    Enabling categories or raising Integration in the bar or Settings sends one reminder to the
    idle lead to revisit open choices with `decide take`. Rapid clicks count as one change.
    Skip the reminder if only user questions, quoted limits, deferred or external waits remain.
@@ -358,13 +358,12 @@ The lead can use Claude Code or Codex (not Antigravity). Opening Settings refres
 `knownAgents()`. Both roles offer **Auto-approve** and **Ask first**. Hover for the engine's own terms.
 
 In **Lead**, **Integration** sits below Account. **Ask** (default) waits for your go before merging a dev's
-work. **Merge** lets the lead merge reviewed work locally when checks pass. **Merge + push** (waiting color)
-also pushes the branch after merging. **Full auto** enables recorded product choices by default. Hover for
-each description. The selected description appears below the choices. The hint and the **I'm away** dialog
-point to **Decisions** for sensitive actions. At Full auto, **Automatic but flagged** covers repo file
-deletions, CI workflows, dependency manifests, lockfiles and new dependencies.
-**Save** records `ask`, `merge`, `push` or `auto` in `state.json` under
-`projects[<root>].lead.integration`. Missing or invalid values mean **Ask**. The lead reads the choice before
+work. **Local** merges reviewed work locally when checks pass, reports what remains unpushed
+and never prompts for a push. An explicit push request still applies. **Push** (waiting color)
+also pushes the branch after merging. Hover for each description. Show the selected description
+below the choices. The hint and **I'm away** point to **Decisions** for delegated actions.
+**Save** records `ask`, `merge` or `push` in `state.json` under `projects[<root>].lead.integration`.
+See [settings compatibility](CONTRACT.md#lead-decisions-per-project) for old values. The lead reads the choice before
 each integration without restarting. **⇄ Swap** keeps it with the lead.
 
 In **Devs**, click an agent's name for its project settings. The list scrolls independently on the left
@@ -497,8 +496,8 @@ Only `Director: ` messages are sent. Preserved historical instructions can conta
 
 The mod folder is `mods/director/` and is self-contained for the mod itself: its tools in `mods/director/bin/` are
 Python scripts called by absolute path (`python3 <appHome>/mods/director/bin/<tool>`), the lead gets that `bin/`
-first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `claude-lead-prompt.md`,
-`codex-lead-prompt.md`). A full install also needs `./install.sh` from the repository (see Watch out).
+first on its PATH, and `mods/director/lead/` holds `LEAD.md`, `ISSUES.md`, `claude-lead-prompt.md` and
+`codex-lead-prompt.md`. A full install also needs `./install.sh` from the repository (see Watch out).
 
 - **Tab structure**: the mod builds its own tab with `pane.split` / `pane.swap` / `pane.resize` / `pane.rename`
   from the bar pane, and recognises its panes by name (`Tech lead`, `Dev team`, `Inspector`, including legacy titles)
@@ -521,10 +520,11 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
   `git` (read-only), `sh`, `grep`, `test`, `mkdir`, `mktemp`, `bash`, `hc send` / `hc keys` / `hc interrupt` /
   `hc get`, and `claude` or `codex` in the lead pane. The lead itself runs `director-dev` (starts devs as
   herdr-core terminals without a pane, labelled `director.role=dev`, `director.task`, `director.engine`,
-  `director.lead`, `director.project`), `director-ticket` and `director-restart-lead`.
+  `director.lead`, `director.project`), `director-ticket`, `director-restart-lead` and, for GitHub issues,
+  `director-github`.
 - **Files it reads and writes**: `<appHome>/data/director/` (`config.json`, `state.json`, `install.json`,
   `auto-issue.json`, `issue-queue.json`, `leads.json`, `restart.json`, `ticket-queue.json`), the project's
-  `.director/` (`tickets.json`, `learned.md`, `runs/`,
+  `.director/` (`tickets.json`, `learned.md`, `github.json`, `runs/`,
   `worktrees/`), project files through the editor, and `~/.claude*` / `~/.codex*` (session status, usage,
   account email; tokens are never read out), `~/.gemini/antigravity-cli/` (read only: `settings.json`'s model and
   its logs' sign-in line), and caches `agy models` / `agy usage` in `~/.cache/director/`.
@@ -539,12 +539,13 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
   `data/director/`; it only reads `~/.gemini/antigravity-cli/`), and starts agents with no approvals and no sandbox
   by default (Settings can switch each role to the engine's default approvals). It checks for updates.
   Antigravity’s `agy models` and `agy usage` contact Google.
-  Follow GitHub CI uses `gh` to read checks. Auto issue uses `gh` to publish public reports from the
+  Follow GitHub CI uses `gh` to read checks. When asked to handle GitHub issues, the lead uses
+  `gh` to post AI-labelled replies from the user's account. Auto issue uses `gh` to publish public reports from the
   user’s GitHub account only for projects they enable.
 - **Copying `mods/director/` is not enough.** The gallery-installing agent must ALSO run `./install.sh` from a
-  clone of the repository: it installs the Claude Code skill (`~/.claude/skills/director/`), the **New tab >
-  Director** entry in `programs.json`, the `mod:director` keys in `keys.json`, and optional copies of the tools in
-  `~/.local/bin` (`--no-bin` skips them). Auto-update Git hooks are opt-in (`--hooks`). Everything it writes is
+  clone of the repository: it installs the `director` and `director-issues` skills under `~/.claude/skills/`,
+  the **New tab > Director** entry in `programs.json`, the `mod:director` keys in `keys.json`, and optional copies
+  of the tools in `~/.local/bin` (`--no-bin` skips them). Auto-update Git hooks are opt-in (`--hooks`). Everything it writes is
   listed in `data/director/install.json` and removed by `./install.sh --uninstall` if unchanged. A Claude lead
   receives the playbook even without the skill.
 - **Requirements**: `git`, `python3` ≥ 3.9, Claude Code and/or the Codex CLI (both roles may use the same engine),
@@ -587,7 +588,7 @@ first on its PATH, and the lead playbook is `mods/director/lead/` (`LEAD.md`, `c
 - `director-dev run demo --cwd <worktree> --file brief.md --task Demo` from the lead shows a Demo card with a
   working signal; clicking it shows the dev's terminal; **← Devs** returns to the list.
 - **Integration** changes the level in the bar, Settings and **I'm away** without restarting the lead.
-- **Decisions** saves individual choices and both presets for this project and updates the bar without restarting the lead.
+- **Decisions** saves individual choices and all three presets for this project and updates the bar without restarting the lead.
 - **⋯ → ⇄ Swap** clicked twice within 4 s swaps the roles in the headers and restarts the lead.
 - Files lists a changed file with `+`/`−` counts; clicking it opens the editor; Ctrl+S saves it.
 - **+ New** in Tickets delivers `Director: the user added T-n: "…"` to the idle lead.
