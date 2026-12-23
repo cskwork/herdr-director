@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 원본(leo-kling/herdr-director)의 최신 릴리스를 가져와 한국어 계층을 다시 연결하고 커밋한다. 푸시는 하지 않는다.
+# 원본(leo-kling/herdr-director)의 최신 릴리스를 가져와 한국어 계층과 Windows 계층을 다시 연결하고 커밋한다. 푸시는 하지 않는다.
 # 원본 파일은 병합하지 않고 통째로 새 버전으로 바꾸므로 충돌이 나지 않는다. 한국어판 파일은 원본에 없는 경로에만 있다.
 # .github는 건드리지 않는다. GitHub Actions의 기본 토큰은 워크플로 파일을 푸시할 수 없다.
 set -euo pipefail
@@ -22,7 +22,8 @@ git diff --name-only --no-renames --diff-filter=D -z "$old" "$new" -- . "$keep" 
 git checkout -q "$new" -- . "$keep"
 echo "$new" > ko/UPSTREAM
 node ko/apply.mjs
-node --test ko/ko.test.mjs
+node win/apply.mjs
+node --test ko/ko.test.mjs win/win.test.mjs
 missing=$(git diff "$old" "$new" -- 'mods/director/*.js' | node ko/missing.mjs)
 
 git add -A

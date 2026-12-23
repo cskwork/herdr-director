@@ -1,0 +1,7 @@
+# Interactive Git Bash that first runs the launcher Director passes as $1 (see shellArgv in win.js).
+# Positional parameters are not set yet while this file is read, so the launcher starts with the first prompt.
+# win.js writes the characters Git Bash would change in an argument as %XX.
+export PATH="/mingw64/bin:/usr/bin:$PATH" MSYSTEM=MINGW64
+[ -f ~/.bashrc ] && . ~/.bashrc
+__director_prompt=${PROMPT_COMMAND-}
+PROMPT_COMMAND='PROMPT_COMMAND=$__director_prompt; unset __director_prompt; printf -v __director_run %b "${1//%/\\x}"; eval "$__director_run"'

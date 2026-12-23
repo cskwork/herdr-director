@@ -866,7 +866,7 @@ def auto_error(spec: DevSpec, cwd: str) -> str:
 
 def statusline_command() -> str:
     """director-statusline beside this script or on PATH, '' when not installed."""
-    here = Path(__file__).resolve().parent / "director-statusline"
+    here = Path(getattr(sys, '_director_bin', None) or Path(__file__).resolve().parent) / "director-statusline"
     if here.is_file() and os.access(here, os.X_OK):
         return str(here)
     return shutil.which("director-statusline") or ""
@@ -1403,7 +1403,7 @@ def run_args(name: str, cwd: str, spec: DevSpec, task: str, root: str, instance:
     if spec.engine == "codex":
         # Codex splits dotted -c keys even inside quotes (e.g. .director/worktrees).
         # Keep the entire path in the TOML value, including for wrappers.
-        path = json.dumps(cwd, ensure_ascii=False).replace("\x7f", "\\u007f")
+        path = json.dumps(cwd.replace("/", "\\").lower() if os.name == "nt" else cwd, ensure_ascii=False).replace("\x7f", "\\u007f")
         trust = f'projects={{{path}={{trust_level="trusted"}}}}'
         if trust not in _codex_configs(argv):
             argv += ["-c", trust]
@@ -1439,7 +1439,7 @@ def claude_dialog(text: str, cwd: str, root: str, info: dict) -> tuple[str, list
     if actual != cwd or cwd == home:
         return None
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    paths = [line for line in lines if line.startswith(("/", "~/"))]
+    paths = [line for line in lines if line.startswith(("/", "~/")) or line[1:3] == ":/"]
     if "Do you trust the files in this folder?" in lines and paths == [cwd]:
         if lines[-2:] in (["1. Yes, proceed", "2. No, exit"], ["❯ 1. Yes, proceed", "2. No, exit"]):
             return "trust", ["enter"]
@@ -1469,7 +1469,7 @@ def agy_dialog(text: str, cwd: str, info: dict) -> tuple[str, list[str]] | None:
     if actual != cwd or cwd == str(Path.home().resolve()):
         return None
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    paths = [line for line in lines if line.startswith(("/", "~/"))]
+    paths = [line for line in lines if line.startswith(("/", "~/")) or line[1:3] == ":/"]
     if ("Do you trust the contents of this project?" not in lines or ("Accessing workspace:", cwd) not in zip(lines, lines[1:])
             or paths != [cwd]):
         return None
@@ -2863,7 +2863,7 @@ def cli():
         sys.exit(0)
     if len(sys.argv) > 3 and sys.argv[1] == "_feed":
         # hc run starts with the core's PATH. Make milestone commands available even with --no-bin.
-        os.environ["PATH"] = str(Path(__file__).resolve().parent) + os.pathsep + os.environ.get("PATH", os.defpath)
+        os.environ["PATH"] = str(getattr(sys, '_director_bin', None) or Path(__file__).resolve().parent) + os.pathsep + os.environ.get("PATH", os.defpath)
         feed_exec(sys.argv[2], sys.argv[3:])
     sys.exit(main())
 

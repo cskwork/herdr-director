@@ -1,5 +1,5 @@
 // GPUI builders. The owning view holds hover and keyboard focus. See RECIPE.md.
-import { settings } from "herdr";
+import { settings } from "./win.js";
 import { image, svg } from "gpui-kit"; import { div, translate } from "./ko.js";
 import { Switch } from "gpui-base"; import { h_flex, v_flex } from "./ko.js";
 import { agentIdentity, buttonSize, motionMs, paneHeader, radius, type } from "./director.js";

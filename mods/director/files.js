@@ -13,7 +13,7 @@ import { buttonSize, devEngine, devTerminalName, paneHeader, radius } from "./di
 import { directorTheme } from "./theme.js";
 import { svg } from "gpui-kit"; import { div } from "./ko.js";
 import { v_virtual_list, Scrollbar, VirtualListScrollHandle, Input } from "gpui-base"; import { h_flex, v_flex, InputState } from "./ko.js";
-import { exec, openOverlay, props, run, settings, terminals, watchFolder } from "herdr";
+import { exec, openOverlay, props, run, settings, terminals, watchFolder } from "./win.js";
 import { READ, EMPTY_TREE, RANK, parseWorktrees, parseNumstatZ, parseNameStatusZ, parseStatusZ, parseCounts, totals, devWorktree, stateOf as fileState } from "./gitstat.js";
 import { openEditor } from "./editor.js";
 import { TicketsPart, ticketCommand } from "./tickets.js";

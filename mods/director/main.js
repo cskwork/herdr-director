@@ -37,7 +37,7 @@
 import { View, image, svg } from "gpui-kit"; import { div } from "./ko.js";
 import { Checkbox, Input, Popover, Popup, ScrollHandle, Select, Textarea } from "gpui-base"; import { h_flex, v_flex, InputState, TextareaState } from "./ko.js";
 import { ago, claudePermission, codexAccess, engineReview, engineTint, fmtReset, limitTip, modelPicker, tok, usageLevel, usageLimits, usageLine, usagePaceText, usageStatus, usageVerdict } from "./terms.js";
-import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "herdr";
+import { exec, hc, home, appHome, knownAgents, readTextFile, writeTextFile, checking, focused, panes, spaces, terminals, run, props, window, settings, shared, setShared, openOverlay, closeOverlay, notify } from "./win.js";
 import { agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, directorMarkPath, effortSlider, emptyState, engineIcon, hover, iconButton, initControls, menuList, navTab, paneBanner, paneIcon, panelHeader, popoverTrigger, progressBar, releaseControls, sectionLabel, smallButton, statusPill, statusPillColor, toggle } from "./components.js";
 import { buttonSize, devEngine, devTerminalName, paneHeader, radius, validDevSlug } from "./director.js";
 import { accentHex, accentHSV, accentKey, defaultAccent, parseAccent, presets } from "./accent.js";
@@ -190,7 +190,7 @@ async function refreshInstall() {
     info = JSON.parse(manifest ?? "null");
   } catch { info = null; }
   if (info?.mode === "link") {
-    const source = typeof info.source === "string" && info.source.startsWith("/") ? info.source : `${modDir()}/../..`;
+    const source = typeof info.source === "string" && /^(\/|[A-Za-z]:\/)/.test(info.source) ? info.source : `${modDir()}/../..`;
     const version = (await readTextFile(`${source}/VERSION`).catch(() => null))?.trim();
     // The recorded commit and date describe the old checkout when VERSION has moved on.
     if (/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version) && version !== info.version)
@@ -347,7 +347,7 @@ function feedCommand(view, revision = view.activityRevision) {
   const helper = quote(modDir() + "/activity.py");
   const args = quote(view.live.bar.tab) + " " + quote(view.spaceRoot || view.project || view.folder());
   return `${FEED_SETUP}; printf '\\033[?25l'; while :; do `
-    + `hc events --json 2>/dev/null | python3 -I ${helper} ${args} 2>/dev/null; `
+    + `hc events --json 2>/dev/null | ${globalThis.directorWin?.python ?? "python3"} -I ${helper} ${args} 2>/dev/null; `
     + "printf '\\033]7501;state=idle:app=director\\007'; sleep 5; done"
     + (revision ? ` # director-activity-${revision}` : "");
 }
@@ -1069,7 +1069,7 @@ export default class Director extends View {
     const result = await pendingProjects.get(folder);
     if (result.code !== 0) throw new Error(result.stderr?.trim() || "Project maintenance interrupted. Reopen to retry.");
     const verified = JSON.parse(result.stdout);
-    if (!verified?.root?.startsWith("/") || typeof verified.git !== "boolean") throw new Error("Unverified project");
+    if (!/^(\/|[A-Za-z]:\/)/.test(verified?.root ?? "") || typeof verified.git !== "boolean") throw new Error("Unverified project");
     return verified;
   }
   async projectRoot() {
@@ -1503,7 +1503,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
         let data;
         try { data = JSON.parse(settings || "{}"); } catch { throw new Error("Invalid Claude --settings JSON"); }
         if (safe && data.permissions?.defaultMode === "bypassPermissions") delete data.permissions.defaultMode;
-        data.statusLine = { type: "command", command: `python3 ${quote(toolPath("director-statusline"))}`, padding: 0, refreshInterval: 10 };
+        data.statusLine = { type: "command", command: `${globalThis.directorWin?.python ?? "python3"} ${quote(toolPath("director-statusline"))}`, padding: 0, refreshInterval: 10 };
         settings = JSON.stringify(data);
       }
       out.push("--settings", settings);
@@ -1514,10 +1514,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   }
   leadCommand({ lead }, resume, stamp = true) {
     const { prefix, argv } = this.leadBase;
-    const build = (extra) => [...prefix.map(quote), 'PATH="$lead_path"', ...[...argv, ...extra].map(quote)].join(" ");
+    const build = (extra) => [...(globalThis.directorWin?.env(prefix) ?? prefix.map(quote)), 'PATH="$lead_path"', ...[...argv, ...extra].map(quote)].join(" ");
     const prompt = this.prompts?.[lead.engine];
     const claude = lead.engine === "claude";
-    const system = claude && prompt ? ["--append-system-prompt", prompt] : [];
+    const system = claude && prompt ? this.prompts.file ? ["--append-system-prompt-file", this.prompts.file] : ["--append-system-prompt", prompt] : [];
     const fresh = build(!claude && prompt ? [prompt] : system);
     if (!stamp) return fresh; // Compare an older guarded launcher during pane adoption.
     // The split knows its terminal address only once Bash runs. Stamp before the agent can call either CLI.
@@ -1532,7 +1532,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       launcher += " " + base(argv[1]);
     }
     const register = action => {
-      const command = `${account}python3 ${quote(toolPath("director-dev"))} _lead ${action} ${quote(settingsDir())} ${quote(this.project)} ${lead.engine}`;
+      const command = `${account}${globalThis.directorWin?.python ?? "python3"} ${quote(toolPath("director-dev"))} _lead ${action} ${quote(settingsDir())} ${quote(this.project)} ${lead.engine}`;
       if (action === "end" || program === lead.engine) return command;
       let check;
       if (action === "resume") check = "resume";
@@ -1567,6 +1567,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       const core = await read("claude");
       this.prompts = { codex: (await read("codex")).replace("{{CORE}}", () => core),
         claude: book ? core + "\n\n" + book : core };
+      if (globalThis.directorWin) this.prompts.file = await globalThis.directorWin.savePrompt(this.prompts.claude);
     } catch { this.notice = `Cannot read lead prompts in ${dir}`; }
   }
   // Both entry points run Bash. Only the first one needs to leave a shell behind.
@@ -1578,7 +1579,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     if (!first) lines.push("printf '\\033[999B'");
     // Some gallery copies lose executable bits. Provide short-lived launchers for those tools only.
     const bin = `${modDir()}/bin`;
-    lines.push(`lead_path=${quote(bin)}:${this.leadBase.path == null ? '"$PATH"' : quote(this.leadBase.path)}`);
+    lines.push(`lead_path=${quote(globalThis.directorWin?.binPath(bin) ?? bin)}:${this.leadBase.path == null ? '"$PATH"' : quote(this.leadBase.path)}`);
     for (const name of leadTools) {
       const path = quote(toolPath(name));
       lines.push(`if [[ -f ${path} && ! -x ${path} ]]; then`,
@@ -1739,7 +1740,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
   needsConsent() { return this.nonGit && this.allowedFolder !== this.folder(); }
   leadFolder(term) {
     const label = term?.labels?.[PROJECT];
-    const root = typeof label === "string" && label.startsWith("/") && !label.includes("\0") ? norm(label) : "";
+    const root = typeof label === "string" && /^(\/|[A-Za-z]:\/)/.test(label) && !label.includes("\0") ? norm(label) : "";
     return root && root !== this.spaceRoot ? root : this.spaceFolder;
   }
   followProject(cx) {
@@ -2862,7 +2863,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       await writeTextFile(path, script, null);
       if (await this.interactiveLeadShell(target, true) && !this.settingsError && !this.loadingSettings && prepared === this.leadBase) {
         this.firstLeadTurn = null;
-        const r = await hcSend(terminal, `bash -c '[[ -O ${dir} && ! -L ${dir} ]] && source ${path}'`);
+        const r = await hcSend(terminal, globalThis.directorWin ? `( [[ -O ${dir} && ! -L ${dir} ]] && source ${path} )` : `bash -c '[[ -O ${dir} && ! -L ${dir} ]] && source ${path}'`);
         if (r.code === 0) {
           // hc confirms delivery to the terminal. The script removes its directory as its first action.
           failure = "The lead did not start. Use Start lead.";
@@ -4589,7 +4590,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       return prepared.dir;
     const selected = validText(lead.account) ? lead.account : this.engines?.find(e => e.key === lead.engine)?.command_account;
     if (!selected || selected === "default") return "";
-    return selected.startsWith("/") || selected.startsWith("~") ? selected : `${this.project}/${selected}`;
+    return /^(\/|[A-Za-z]:\/)/.test(selected) || selected.startsWith("~") ? selected : `${this.project}/${selected}`;
   }
   teamAccount(key, roles) {
     const { lead, dev } = roles;
@@ -4597,7 +4598,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const account = dev.agents?.[key]?.account ?? (key === dev.engine ? dev.account : saved?.agents?.[key]?.account) ?? "";
     if (key === lead.engine && (!dev.multi_account?.enabled || !validText(account))) return this.leadAccountDir(lead);
     if (this.devAccountBlocked(key, account, roles)) return "";
-    if (account && account !== "default" && !account.startsWith("/") && !account.startsWith("~") && this.project)
+    if (account && account !== "default" && !/^(\/|[A-Za-z]:\/)/.test(account) && !account.startsWith("~") && this.project)
       return `${this.project}/${account}`;
     return account;
   }

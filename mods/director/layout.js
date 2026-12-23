@@ -2,7 +2,7 @@
 // The two personal renderers call this hook solely at their picture lookups.
 import { div, svg } from "gpui-kit";
 import { accentKey, actionColor, dark, defaultAccent, parseAccent } from "./accent.js";
-import { appHome, exec, notify, setShared, shared, terminals } from "herdr";
+import { appHome, exec, notify, setShared, shared, terminals } from "./win.js";
 
 // Keep the original icon as fallback for personal renderers with different image builders.
 // The tile has its own dark background even on light tabs and terminal-colored headers.

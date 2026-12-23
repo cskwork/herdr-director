@@ -1,4 +1,4 @@
-import { fonts, settings, shared, theme } from "herdr";
+import { fonts, settings, shared, theme } from "./win.js";
 import { accentKey } from "./accent.js";
 import { palette, resolveType } from "./director.js";
 

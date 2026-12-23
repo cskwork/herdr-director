@@ -12,7 +12,7 @@ import { radius } from "./director.js";
 import { directorTheme } from "./theme.js";
 import { svg } from "gpui-kit"; import { div } from "./ko.js";
 import { Editor, EditorState, Input } from "gpui-base"; import { v_flex, h_flex, InputState } from "./ko.js";
-import { exec, props, readTextFile, writeTextFile, watchFolder, settings, shared, setShared, terminals, home, appHome, nextCommand, openOverlay, closeOverlay, window } from "herdr";
+import { exec, props, readTextFile, writeTextFile, watchFolder, settings, shared, setShared, terminals, home, appHome, nextCommand, openOverlay, closeOverlay, window } from "./win.js";
 import { READ, parseWorktrees, devWorktree } from "./gitstat.js";
 
 const REG = Symbol.for("director.editor");

@@ -1,0 +1,2 @@
+# Git Bash cannot run scripts with CRLF line endings.
+* text=auto eol=lf

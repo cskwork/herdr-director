@@ -9,7 +9,7 @@
  */
 import { div } from "./ko.js";
 import { Input, NumberInput, Popup, Radio, ScrollHandle, Select, Textarea } from "gpui-base"; import { h_flex, v_flex, InputState, TextareaState } from "./ko.js";
-import { exec, appHome, props, settings, terminals } from "herdr";
+import { exec, appHome, props, settings, terminals } from "./win.js";
 import { agentIdentity, buttonSize, devEngine, devTerminalName, motionMs, radius, type, validDevSlug } from "./director.js";
 import { activitySignal, agentTile, badge, button, card, chip, countPill, data, directorIcon, directorMark, emptyState, engineIcon, focusRing, iconButton, initControls, menuList, navTab, progressBar, releaseControls, sectionLabel, smallButton, statusPillColor, toast, transition } from "./components.js";
 import { openEditor } from "./editor.js";

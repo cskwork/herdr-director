@@ -69,7 +69,7 @@ def busy(live, tab, root):
     for address, lead in live.items():
         if lead.lead_tab != tab:
             continue
-        if lead.project.startswith("/"):
+        if (lead.project.startswith("/") or lead.project[1:3] == ":/"):
             root = lead.project
         # Plain hc commands have no agent report and run until exit.
         if lead.working or lead.background or any(

@@ -1,0 +1,4 @@
+#!/bin/sh
+# python3 for install.sh on Windows only. Never on a terminal's PATH.
+export MSYS2_ARG_CONV_EXCL='*'
+exec "${DIRECTOR_WIN_PYTHON:?run win/install.sh}" -I -X utf8 "$(cygpath -m "$(dirname "$0")/../../mods/director/win/py.py")" --paths "$@"

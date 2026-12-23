@@ -23,7 +23,7 @@ UNSUPPORTED = "Unrecognized Herdr version or files. Director layout requires Her
 NO_TABS = "Cannot turn on Director layout. This tab renderer is missing, customised or unsupported."
 MISSING = "The original layout was deleted. Choose Turn off to main in Director Settings."
 EDITED = "The Director copy has changes. It was kept. Switch layouts in Herdr and review your copy."
-HELPERS = ("layout.js", "accent.js")
+HELPERS = ("layout.js", "accent.js", "win.js")
 PICTURE = 'globalThis[Symbol.for("director.picture")]?.'
 
 

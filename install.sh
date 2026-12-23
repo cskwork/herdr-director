@@ -157,7 +157,7 @@ here, herdr, bindir, skills = Path(here), Path(herdr), Path(bindir), Path(skills
 data = herdr / "data/director"
 manifest = data / "install.json"
 link = mode == "--link"
-MENU_RUN = [str(herdr / "mods/director/bin/director-open"), "--menu"]
+MENU_RUN = [str(herdr / ("data/director/win/bin/director-open.exe" if os.name == "nt" else "mods/director/bin/director-open")), "--menu"]
 # Herdr terminals do not inherit the window's HERDR_APP_HOME.
 home_args = [] if herdr == Path.home() / ".config/herdr-app" else ["--home", str(herdr)]
 PROGRAM = {"name": "Director", "icon": "mods/director/brand/Director-icon.svg", "tint": False,
