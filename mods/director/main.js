@@ -104,11 +104,24 @@ const restartQueued = "Restart queued. Waiting for the lead to be idle.";
 const outsideGit = "This folder is not a Git repository. Open a project folder or choose Start anyway.";
 const LOADER_MAX = 25000, LOADER_STALE = 6000;  // ms: the loader never covers the window longer / without a heartbeat
 const LEAD_ENGINES = ["claude", "codex"];           // can lead; their accounts are folders
+// In order of autonomy: the index is the permission rank.
 const INTEGRATIONS = [
-  { value: "ask", label: "Ask", icon: "shield", color: "working", tip: "The lead merges a dev's work only on your go." },
-  { value: "merge", label: "Local", icon: "merge", color: "action", tip: "The lead merges reviewed work locally when checks pass and reports what remains unpushed. It never prompts for a push and pushes only on request." },
-  { value: "push", label: "Push", icon: "push", color: "attention", tip: "The lead merges reviewed work and pushes the branch when checks pass." },
+  { value: "merge", label: "Local", icon: "merge", color: "action", tip: "The lead merges reviewed work locally when checks pass and reports what remains unpushed. It never prompts for a push and pushes only on request.",
+    branchTip: "The lead keeps reviewed work on a local feature branch per ticket. It never prompts for a push and pushes only on request.",
+    prTip: "When you ask for a push, it also opens the PR/MR." },
+  { value: "ask", label: "Ask", icon: "shield", color: "working", tip: "The lead merges reviewed work locally when checks pass, then asks before pushing.",
+    branchTip: "The lead puts each ticket's reviewed work on a feature branch and asks before pushing it.",
+    prTip: "With the push, it opens the PR/MR." },
+  { value: "push", label: "Auto push", icon: "push", color: "attention", tip: "The lead merges reviewed work and pushes the branch when checks pass.",
+    branchTip: "The lead puts each ticket's reviewed work on a feature branch and pushes it when checks pass.",
+    prTip: "It also opens the PR/MR." },
 ];
+const DEFAULT_INTEGRATION = INTEGRATIONS.find(i => i.value === "ask");
+// lead.branches and lead.merge_requests change what each level does. PR/MR needs branches.
+const DELIVERY_KEYS = ["integration", "branches", "merge_requests"];
+const integrationTip = (level, lead) => !lead.branches ? level.tip
+  : lead.merge_requests ? `${level.branchTip} ${level.prTip}` : level.branchTip;
+const integrationName = (level, lead) => level.label + (!lead.branches ? "" : lead.merge_requests ? " + PR" : " + Branches");
 const DECISIONS_HINT = "Use the Decisions menu to delegate choices, repository changes and sensitive actions.";
 const DECISION_PRESETS = [
   { label: "Cautious", tip: "Turn off every decision.", enabled: () => false },
@@ -181,12 +194,23 @@ async function hcSend(terminal, text) {
   return r.code === 127 ? hc(args) : r; // hc missing from PATH: Herdr's own hc still delivers it
 }
 
+const REPO_URL = "https://github.com/leo-kling/herdr-director";
+const CHANGELOG_LINKS = [
+  { id: "s-github", label: "GitHub", url: REPO_URL },
+  { id: "s-report", label: "Report a problem", url: REPO_URL + "/issues/new" },
+  { id: "s-license", label: "MIT license", url: REPO_URL + "/blob/main/LICENSE" },
+];
+
 // One installation for all spaces. Keep the in-flight click across popup closes and mod reloads,
 // but never persist an install request. Only the revision used to redraw the views goes to disk.
 const updates = globalThis[Symbol.for("director.updates")] ??= {};
 let nextUpdateCheck = 0;
 let installation;
 const pendingProjects = new Map();
+// runtime.py's answer while an installer holds the home lock: install.sh reloads this mod before releasing it.
+// An interrupted upgrade ("... Resume it before opening projects.") does not clear by itself.
+const PROJECT_BUSY = /Director installation or maintenance in progress|Director maintenance in progress$/;
+const PROJECT_RETRY_MS = 2000, PROJECT_WAIT_MS = 300000;
 
 async function refreshInstall() {
   let manifest, info;
@@ -347,13 +371,14 @@ async function activityRevision() {
   return (hash >>> 0).toString(16);
 }
 
-// Only the feed reports aggregate activity. Clear stale work if the stream fails and reconnect.
-function feedCommand(view, revision = view.activityRevision, reset = "clear") {
+// Only the helper children report activity. The watcher pane itself never reports a program status.
+function feedCommand(view, revision = view.activityRevision, reset = null) {
   const helper = quote(modDir() + "/activity.py");
   const args = quote(view.live.bar.tab) + " " + quote(view.spaceRoot || view.project || view.folder());
+  const tail = reset ? `printf '\\033]7501;state=${reset}:app=director\\007'; ` : "";
   return `${FEED_SETUP}; printf '\\033[?25l'; while :; do `
     + `hc events --json 2>/dev/null | python3 -I ${helper} ${args} 2>/dev/null; `
-    + `printf '\\033]7501;state=${reset}:app=director\\007'; sleep 5; done`
+    + `${tail}sleep 5; done`
     + (revision ? ` # director-activity-${revision}` : "");
 }
 
@@ -654,7 +679,8 @@ export default class Director extends View {
         board: tabs,
         settings: [...presets.map(([name]) => "s-accent-" + name), "s-accent-picker", "s-accent-field", "s-accent-hue",
           ...Object.keys(projectTags).map(key => "s-tag-" + key),
-          "s-lead-effort", "s-dev-effort", "s-settings", "s-changelog", "s-layout", "s-layout-off", "s-close", "s-cancel", "s-save", "s-apply", "director-check", "director-update"],
+          "s-lead-effort", "s-dev-effort", "s-settings", "s-changelog", "s-layout", "s-layout-off", "s-close", "s-cancel", "s-save", "s-apply",
+          ...CHANGELOG_LINKS.map(link => link.id), "director-check", "director-update"],
         away: ["close", "start", "stop", "resume", "new", "1h", "4h", "tomorrow", "custom"].map(key => "away-" + key),
         exit: ["exit-cancel", "exit-confirm"],
       };
@@ -683,20 +709,26 @@ export default class Director extends View {
       this.spaceId = space.id;
       if (["files", "editor", "board", "inbox"].includes(this.part)) {
         this.unavailable = "Checking project…";
-        const folder = this.folder();
-        cx.spawn(async cx => {
-          try {
-            await this.checkProject(folder);
-            if (this.closed || folder !== this.folder()) return;
-            this.unavailable = null;
-            this.initPart(P, cx);
-          } catch (error) { this.unavailable = error.message; }
-          cx.notify();
-        });
+        cx.spawn(cx => this.openPart(P, cx));
         return;
       }
     }
     this.initPart(P, cx);
+  }
+  async openPart(P, cx) {
+    const folder = this.folder();
+    const moved = () => !this.closed && folder !== this.folder();
+    try {
+      await this.checkProject(folder, cx);
+      if (moved()) return this.openPart(P, cx);
+      if (this.closed) return;
+      this.unavailable = null;
+      this.initPart(P, cx);
+    } catch (error) {
+      if (moved()) return this.openPart(P, cx);
+      this.unavailable = error.message;
+    }
+    cx.notify();
   }
   initPart(P, cx) {
     if (!checking()) {
@@ -747,7 +779,7 @@ export default class Director extends View {
     }
     if (checking()) return;
     cx.spawn(async (cx) => {
-      await this.loadSettings();
+      await this.loadSettings(cx);
       if (this.projectBlocked) { cx.notify(); return; }
       if (this.part === "main" || this.part === "settings") this.refreshIssues(cx, true);
       if (this.part === "away") await this.loadAway();
@@ -783,8 +815,11 @@ export default class Director extends View {
         this.settingsRev = rev;
         cx.spawn(async cx => {
           // Keep unsaved edits and their original conflict checks in an open Settings dialog.
-          if (await this.loadSettings() && this.draft && this.draft.lead.integration === this.draftBase.lead.integration)
-            this.draft.lead.integration = this.draftBase.lead.integration = this.roles().lead.integration;
+          if (await this.loadSettings(cx) && this.draft) {
+            const { lead } = this.roles();
+            for (const k of DELIVERY_KEYS)
+              if (this.draft.lead[k] === this.draftBase.lead[k]) this.draft.lead[k] = this.draftBase.lead[k] = lead[k];
+          }
           cx.notify();
         });
       });
@@ -841,7 +876,7 @@ export default class Director extends View {
       if (!this.onScreen()) {
         if (rev !== this.settingsRev) {
           this.settingsRev = rev;
-          cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
+          cx.spawn(async (cx) => { await this.loadSettings(cx); cx.notify(); });
         }
         return;
       }
@@ -859,7 +894,7 @@ export default class Director extends View {
       this.checkResize(cx);
       if (rev === this.settingsRev) return;
       this.settingsRev = rev;
-      cx.spawn(async (cx) => { await this.loadSettings(); cx.notify(); });
+      cx.spawn(async (cx) => { await this.loadSettings(cx); cx.notify(); });
     });
     // director-restart-lead writes data/director/restart.json {terminal, at}; consumed once (marked done) by our lead.
     cx.timer.every(1000, (cx) => {
@@ -1058,7 +1093,8 @@ export default class Director extends View {
   engineTint(t, key) { return engineTint(key, t); }
 
   // Keep the working directory for launch, even in a subdirectory or a linked worktree.
-  async checkProject(folder) {
+  // With a cx, wait out an installation, until the pane closes, the folder changes or PROJECT_WAIT_MS pass.
+  async checkProject(folder, cx) {
     const manifest = JSON.parse((await readTextFile(settingsDir() + "/install.json")) ?? "null");
     if (manifest?.schema !== 3) return null;
     if (manifest.recovery && this.part === "main") {
@@ -1067,24 +1103,42 @@ export default class Director extends View {
         && terminals().some(term => localTerminal(term) && term.address === id.terminal));
       if (unresolved) throw new Error("Previous session preserved. Verify and close its old shell before reopening Director.");
     }
-    // Restored panes in one space can all open the same project in one frame.
-    if (!pendingProjects.has(folder)) pendingProjects.set(folder,
-      exec("python3", ["-B", settingsDir() + "/migration/runtime.py", appHome(), folder],
-        { timeout: 120000 }).finally(() => pendingProjects.delete(folder)));
-    const result = await pendingProjects.get(folder);
+    const until = Date.now() + PROJECT_WAIT_MS;
+    const wanted = () => !this.closed && folder === this.folder();
+    let result;
+    try {
+      for (;;) {
+        // Restored panes in one space can all open the same project in one frame.
+        if (!pendingProjects.has(folder)) pendingProjects.set(folder,
+          exec("python3", ["-B", settingsDir() + "/migration/runtime.py", appHome(), folder],
+            { timeout: 120000 }).finally(() => pendingProjects.delete(folder)));
+        result = await pendingProjects.get(folder);
+        if (!cx || result.code === 0 || !PROJECT_BUSY.test(result.stderr?.trim()) || !wanted() || Date.now() >= until) break;
+        this.waiting = "Director: waiting for installation or maintenance to finish…";
+        cx.notify();
+        await cx.sleep(PROJECT_RETRY_MS);
+        if (!wanted()) break;
+      }
+    } finally {
+      // A leftover wait message would hide the error below.
+      if (this.waiting) { this.waiting = null; cx.notify(); }
+    }
     if (result.code !== 0) throw new Error(result.stderr?.trim() || "Project maintenance interrupted. Reopen to retry.");
     const verified = JSON.parse(result.stdout);
     if (!verified?.root?.startsWith("/") || typeof verified.git !== "boolean") throw new Error("Unverified project");
     return verified;
   }
-  async projectRoot() {
+  async projectRoot(cx) {
     const folder = this.folder();
     if (this.project && this.projectFolder === folder) return this.project;
     let verified;
-    try { verified = await this.checkProject(folder); }
+    try { verified = await this.checkProject(folder, cx); }
     catch (error) {
-      this.projectBlocked = true;
-      this.unavailable = error.message;
+      // A folder left behind while waiting must not block the pane: its new one is checked next.
+      if (this.closed || folder === this.folder()) {
+        this.projectBlocked = true;
+        this.unavailable = error.message;
+      }
       throw error;
     }
     if (verified) {
@@ -1102,8 +1156,8 @@ export default class Director extends View {
     this.projectFolder = folder;
     return this.project;
   }
-  async readSettings(root) {
-    root ??= await this.projectRoot();
+  async readSettings(root, cx) {
+    root ??= await this.projectRoot(cx);
     const read = async (name) => {
       try {
         const text = await readTextFile(`${settingsDir()}/${name}`);
@@ -1166,11 +1220,11 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
     }
     return { config, stateFile, stateText, stateKey, commands };
   }
-  async loadSettings() {
+  async loadSettings(cx) {
     // A restart and a settings notification can overlap. Publish only one complete snapshot.
     const request = this.loadingSettings = {};
     try {
-      const snapshot = await this.readSettings();
+      const snapshot = await this.readSettings(undefined, cx);
       if (this.part === "main" || this.part === "settings") await refreshInstall();
       if (this.part === "main") await this.prepareLead(snapshot);
       if (request !== this.loadingSettings) return false;
@@ -1206,9 +1260,10 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
     const def = snapshot.config.roles || {};
     const lead = { engine: def.lead || "claude", model: "", effort: "", mode: "yolo", account: "", ...saved.lead };
     if (!INTEGRATIONS.some(i => i.value === lead.integration)) lead.integration = "ask";
+    for (const k of ["branches", "merge_requests"]) if (lead[k] !== true) delete lead[k];
     const dev = { engine: def.dev || "codex", lead_as_dev: true, ...saved.dev };
     if (!dev.max_concurrent) delete dev.max_concurrent;
-    if (dev.spread_load !== true) delete dev.spread_load;
+    if (dev.spread_load !== false) delete dev.spread_load;
     // Herdr's `antigravity` key is the `agy` engine (director-dev reads it the same way); the canonical entry wins.
     dev.engine = engineKey(dev.engine);
     if (Array.isArray(dev.engines)) dev.engines = [...new Set(dev.engines.map(engineKey))];
@@ -1279,8 +1334,8 @@ print(json.dumps([os.path.realpath(os.path.expanduser(p)) for p in sys.argv[1:]]
       const next = { ...project[name] };
       const fields = barEdit ? Object.keys(edit)
         : name === "dev" ? ["engine"] : ["engine", "model", "effort", "account", "mode"];
-      // Integration stays with the project's lead when Swap exchanges the engines.
-      if (name === "lead" && this.part === "settings") fields.push("integration", "watch", "follow_ci");
+      // Integration and branches stay with the project's lead when Swap exchanges the engines.
+      if (name === "lead" && this.part === "settings") fields.push(...DELIVERY_KEYS, "watch", "follow_ci");
       const devSettings = name === "dev" && this.part === "settings";
       if (devSettings) fields.push("engines", "multi_account", "max_concurrent", "spread_load");
       for (const k of fields) {
@@ -1423,10 +1478,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const choices = [{ value: "", label: defaultChoice(defaults.model), tip: "Use the engine default" }];
     for (const value of picker.ids) {
       const m = picker.rows.get(value);
-      const label = validText(m?.label) ? m.label : value;
+      const name = validText(m?.label) ? m.label : value;
+      const label = m?.target ? `${value} · ${name}` : picker.fixedIds.has(value) ? `${name} (fixed version)` : name;
       const tip = m?.variants ? m.efforts.join(" · ") : m?.target || value;
-      choices.push({ value, label: m?.target ? `${value} · ${label}` : label,
-        tip: pinned.includes(value) ? `${tip} · config.json` : tip });
+      choices.push({ value, label, tip: pinned.includes(value) ? `${tip} · config.json` : tip });
     }
     return this.settingsSelect(t, role, "model", { model: picker.current }, choices, picker.chooseModel);
   }
@@ -1783,7 +1838,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     this.ready = false;
     redraw();
     cx.spawn(async (cx) => {
-      await this.loadSettings();
+      await this.loadSettings(cx);
       if (this.projectBlocked) { cx.notify(); return; }
       this.refreshIssues(cx, true);
       await this.loadPrompts();
@@ -2004,7 +2059,9 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     // Keep the exact script we launched for future wrapper changes. For the original unversioned
     // monitor or an adopted pane, reconstruct the complete command including this tab and root.
     const revision = command.match(/ # director-activity-([a-f0-9]{1,8})$/)?.[1] || null;
-    return command === feedCommand(this, revision) || command === feedCommand(this, revision, "idle")
+    return command === feedCommand(this, revision)
+      || command === feedCommand(this, revision, "clear")
+      || command === feedCommand(this, revision, "idle")
       || (revision !== null && command === id.monitor);
   }
   upgradeFeed(cx) {
@@ -2030,9 +2087,11 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       if (matches.length !== 1 || !Number.isFinite(t.created_ms) || !feedLabels(t, id.tab, marker)
           || t.address === id.terminal || t.address === this.owned.lead?.terminal) return;
       const pane = this.inTab().find(p => !p.mod && p.terminal === t.address);
-      // OSC 7501 state=clear leaves reported true. A new split with no report yet must wait.
-      const cleared = t.reported === true && t.status === null && !t.report && !pane?.app;
-      if (pane && pane.pane !== id.pane && (cleared || (t.report?.app || pane.app) === "director"))
+      // The watcher pane never reports a program status; accept a quiet live pane running it,
+      // and keep accepting older OSC 7501 Director reports while existing tabs transition.
+      const quiet = t.status === null && !t.report && !pane?.app;
+      const live = t.state === "live" && Number.isSafeInteger(t.pid) && t.pid > 0;
+      if (pane && pane.pane !== id.pane && ((quiet && (t.reported === true || live)) || (t.report?.app || pane.app) === "director"))
         return { tab: id.tab, marker, monitor: argv[2], pane: pane.pane, terminal: t.address, created: t.created_ms };
     };
     // A split may be published late, even after a reload. Never issue it twice for this identity.
@@ -2849,7 +2908,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     this.launching = true;
     cx.spawn(async (cx) => {
       try {
-        if (!await this.loadSettings()) return;
+        if (!await this.loadSettings(cx)) return;
         const prepared = this.leadBase;
         const resume = this.afterExit?.folder === this.folder()
           ? await this.matchingSession(this.afterExit, this.roles().lead.engine)
@@ -3016,7 +3075,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     };
     cx.spawn(async (cx) => {
       try {
-        if (req.cancelled || await this.loadSettings() === false || !valid(cx)) return;
+        if (req.cancelled || await this.loadSettings(cx) === false || !valid(cx)) return;
         const roles = this.roles(), prepared = this.leadBase;
         const resume = engine === roles.lead.engine ? await this.leadSession(target.terminal, roles) : null;
         if (!valid(cx) || this.settingsError || this.loadingSettings || !prepared || prepared !== this.leadBase) return;
@@ -3249,10 +3308,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       key === "stop" ? "danger" : "primary"));
     if (this.awayError) root.child(div().px(16).py(8).text_color(t.danger).child(this.awayError));
     if (!this.awayFields) return this.awayError ? root : root.child(hint("Loading tickets…"));
-    const { lead, dev } = this.roles(), integration = INTEGRATIONS.find(i => i.value === lead.integration) || INTEGRATIONS[0];
+    const { lead, dev } = this.roles(), integration = INTEGRATIONS.find(i => i.value === lead.integration) || DEFAULT_INTEGRATION;
     const policy = card(t).gap(8)
-      .child(div().font_semibold().child(`Integration · ${integration.label}`))
-      .child(hint(integration.tip))
+      .child(div().font_semibold().child(`Integration · ${integrationName(integration, lead)}`))
+      .child(hint(integrationTip(integration, lead)))
       .child(hint(DECISIONS_HINT))
       .when(lead.watch === false, el => el.child(div().text_color(t.ansi3)
         .child("Wake on events is off. Only the return reminder will wake the lead automatically.")));
@@ -4004,8 +4063,8 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     return this.renderPart(t, cx).font_family(t.type.ui);
   }
   renderPart(t, cx) {
-    if (this.unavailable) return h_flex().size_full().px(12).items_center().bg(t.background)
-      .text_color(t.ansi3).text_size(12).child(this.unavailable);
+    if (this.waiting || this.unavailable) return h_flex().size_full().px(12).items_center().bg(t.background)
+      .text_color(this.waiting ? t.dim : t.ansi3).text_size(12).child(this.waiting || this.unavailable);
     if (this.part === "launcher") {
       return h_flex().size_full().px(12).items_center().bg(t.background).text_color(t.dim).text_size(12)
         .gap(8).child(directorMark(t, { compact: true }))
@@ -4116,21 +4175,39 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const icon = directorIcon(t, current?.icon ?? "shield", t[current?.color ?? "muted"]);
     if (!current) return this.actionButton(t, "director-integration", compact ? "" : "Integration",
       this.settingsError || "Loading settings…", null, "ghost", icon);
-    const label = `Integration · ${current.label} ▾`;
+    const label = `Integration · ${integrationName(current, roles.lead)} ▾`;
+    const tip = integrationTip(current, roles.lead);
     const trigger = toggle => popoverTrigger(t, this, "director-integration",
-      compact ? label + "\n" + current.tip : current.tip, toggle, icon, compact ? null : label);
+      compact ? label + "\n" + tip : tip, toggle, icon, compact ? null : label);
     const folder = this.folder();
     return this.barPopover(t, "director-integrations", trigger, (panel, close) => {
       panel.child(sectionLabel(t, "Integration").p(8));
-      for (const { value, label, tip } of INTEGRATIONS) {
-        const selected = current.value === value;
+      for (const level of INTEGRATIONS) {
+        const { value, label } = level, selected = current.value === value;
+        const tip = integrationTip(level, roles.lead);
         panel.child(this.actionButton(t, `director-integration-${value}`, selected ? `✓ ${label}` : label, tip, cx => {
           close(cx);
           if (!selected) this.saveBarEdit(cx, folder, roles, { integration: value });
         }, "ghost").justify_start().when(selected, el => el.bg(t.tile).text_color(t.action)));
       }
+      panel.child(this.branchChoices(t, "director", roles.lead,
+        (cx, edit) => this.saveBarEdit(cx, folder, roles, edit)).p(8).border_t_1().border_color(t.stroke));
       return panel;
     });
+  }
+
+  // The Branches and PR/MR checkboxes, in the bar's Integration menu and in Settings.
+  branchChoices(t, prefix, lead, change) {
+    const option = (key, id, label, tip, disabled = false) => div().id(`${prefix}-${id}-row`).tooltip(tip)
+      .when(disabled, el => el.opacity(0.6))
+      .child(this.devCheckbox(t, `${prefix}-${id}`, label, !disabled && lead[key] === true,
+        (value, cx) => change(cx, { [key]: value || undefined }), disabled));
+    return v_flex().gap(8)
+      .child(option("branches", "branches", "Branches",
+        "Reviewed work goes to a feature branch per ticket. The lead never commits to, merges into or pushes the base branch."))
+      .child(option("merge_requests", "merge-requests", "Open PR/MR", lead.branches
+        ? "When the branch is pushed, also open its pull or merge request. The lead never merges it on its own."
+        : "Turn on Branches first.", !lead.branches));
   }
 
   decisionsMenu(t, roles, compact) {
@@ -5167,9 +5244,11 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     }
     root.child(div().id("s-releases").flex_1().min_h(0).overflow_y_scrollbar().child(list));
     const notice = updates.space === this.spaceId && updates.notice;
-    root.child(h_flex().flex_none().px(16).py(10).gap(8).items_center()
+    root.child(h_flex().id("s-changelog-foot").flex_none().px(16).py(10).gap(8).items_center().flex_wrap()
       .border_t_1().border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_color(updates.failed ? t.ansi1 : t.ansi2)
+      .children(CHANGELOG_LINKS.map(({ id, label, url }) =>
+        smallButton(t, this, id, label, (_e, cx) => cx.open_url(url), "ghost").text_color(t.secondary).tooltip(url)))
+      .child(div().flex_1().min_w(notice ? 120 : 0).truncate().text_color(updates.failed ? t.ansi1 : t.ansi2)
         .when(Boolean(notice), (el) => el.tooltip(notice).child(notice)))
       .child(this.updateButton(t)));
     return root;
@@ -5295,7 +5374,10 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       const defaults = shownDefaults(accountDefaults(cx, engine, account), this.config, role, engine);
       const catalog = this.catalogs.get(catalogKey(engine, account)) || { loading: true, models: [], efforts: [] };
       const pinned = (this.config.models?.[engine] || []).filter(validText);
-      const picker = modelPicker(engine, R, catalog, defaults, pinned);
+      // Keep the saved version available if the user tries another model before saving.
+      const savedId = role === "dev" ? this.draftBase?.dev.agents[engine]?.model
+        : this.draftBase?.lead.engine === engine ? this.draftBase.lead.model : "";
+      const picker = modelPicker(engine, R, catalog, defaults, pinned, savedId);
       const { selected, levels, level, fallback, chooseEffort } = picker;
       const reset = selected?.variants && !selected.bare ? "Use the default Antigravity model and effort" : "Use the engine default";
       panel
@@ -5320,10 +5402,12 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
       .child(line("Engine", LEAD_ENGINES.map(e => choice(`s-lead-e-${e}`, this.engineName(e),
         lead.engine === e, () => this.chooseEngine(lead, e))))), "lead", lead, lead.engine)
       .child(sectionLabel(t, "Integration").pt(8).border_t_1().border_color(t.stroke))
-      .child(note("Command permissions and merge approval are independent."))
-      .child(h_flex().flex_wrap().gap(4).children(INTEGRATIONS.map(({ value, label, tip }) =>
-        choice(`s-lead-integration-${value}`, label, lead.integration === value, () => { lead.integration = value; }, tip, value === "push"))))
-      .child(note(INTEGRATIONS.find(i => i.value === lead.integration).tip))
+      .child(note("Command permissions and integration are independent."))
+      .child(h_flex().flex_wrap().gap(4).children(INTEGRATIONS.map(level =>
+        choice(`s-lead-integration-${level.value}`, level.label, lead.integration === level.value,
+          () => { lead.integration = level.value; }, integrationTip(level, lead), level.value === "push"))))
+      .child(note(integrationTip(INTEGRATIONS.find(i => i.value === lead.integration), lead)))
+      .child(this.branchChoices(t, "s-lead", lead, (_cx, edit) => Object.assign(lead, edit)))
       .child(note(DECISIONS_HINT).text_color(t.foreground))
       .child(sectionLabel(t, "Automation").pt(8).border_t_1().border_color(t.stroke))
       .child(toggle(t, "s-lead-watch", "Wake on events", lead.watch !== false,
@@ -5345,8 +5429,8 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           .child(Input.new(this.devLimitInput).h_full().w_full().text_size(12.5).text_color(t.foreground)))
         .child(note("Across all agents. Leave empty for no limit.")))
       .child(h_flex().items_center().gap(8).flex_wrap()
-        .child(this.devCheckbox(t, "s-dev-spread-load", "Spread load across providers", dev.spread_load === true,
-          value => { dev.spread_load = value || undefined; }))
+        .child(this.devCheckbox(t, "s-dev-spread-load", "Spread load across providers", dev.spread_load !== false,
+          value => { dev.spread_load = value ? undefined : false; }))
         .child(note("Each new dev goes to the allowed agent with the most plan left. Switches providers, never accounts.")))
       .child((stacked ? v_flex() : h_flex().items_start()).gap(12)
         .child(this.agentList(t, dev, stacked))
@@ -5371,15 +5455,15 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
     const layout = this.chrome || { busy: true };
     const layoutLabel = layout.confirm ? "Confirm switch" : layout.enabled ? "Refresh" : "Turn on";
     const source = `“${layout.source}”`;
-    const effect = "Adds the Director mark to Herdr tabs and pane headers.";
+    const effect = "Cosmetic only: shows the Director logo on its tab and pane headers instead of the agent icon.";
     const detail = layout.missing ? `Your original layout ${source} was deleted. Turn off to switch to Herdr’s main layout.`
       : layout.message || (layout.busy ? "Checking Herdr layout…"
-        : !layout.enabled ? `${effect} Herdr switches all spaces to a copy of your current layout ${source}. Turn off to restore it.`
+        : !layout.enabled ? `${effect} To do it, Herdr switches all spaces to a copy of your current layout ${source}. Turn off to restore it.`
         : !layout.selected ? `Another layout is active. Turn off to remove the unused copy of ${source} without switching layouts.`
         : layout.confirm ? `${effect} Herdr switches all spaces to a fresh copy of your original layout ${source}. Turn off to restore it.`
         : `${effect} ${layout.stale ? "The copy is out of date. " : ""}Refresh to copy changes from ${source}. Turn off to restore the original.`);
     const layoutRow = h_flex().flex_wrap().gap(8).items_center()
-      .child(div().child("Director layout"))
+      .child(div().child("Director icon in tabs"))
       .child(div().flex_1().min_w(210).child(note(detail))
         .when(layout.tabsOnly, el => el.child(note("Tabs only: your pane header is customised."))))
       .when(!layout.busy && !layout.missing && (layout.enabled ? layout.selected : !layout.message), el =>
@@ -5388,7 +5472,7 @@ print(json.dumps([words, directory, missing, os.environ.get("SHELL") or "bash", 
           else { layout.confirm = true; layout.message = null; cx.notify(); }
         })))
       .when(layout.enabled || layout.confirm, el => el.child(this.actionButton(t, "s-layout-off",
-        layout.confirm ? "Cancel" : layout.missing ? "Turn off to main" : "Turn off", "Director layout", cx => {
+        layout.confirm ? "Cancel" : layout.missing ? "Turn off to main" : "Turn off", "Director icon in tabs", cx => {
           if (layout.confirm) { layout.confirm = false; cx.notify(); }
           else layoutAction(this, cx, layout.missing ? "disable-main" : "disable");
         })));

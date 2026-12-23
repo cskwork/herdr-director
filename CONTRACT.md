@@ -116,7 +116,8 @@ fields into the current project and reports conflicting edits. A final expected-
   "projects": {
     "/abs/root": {
       "lead": { "engine": "claude", "model": "", "effort": "", "mode": "yolo", "account": "",
-                "integration": "ask", "decisions": { "product": true, "conflicts": false } },
+                "integration": "ask", "branches": false, "merge_requests": false,
+                "decisions": { "product": true, "conflicts": false } },
       "dev":  { "engine": "codex",
                 "engines": ["codex", "opencode"],
                 "agents": {
@@ -135,15 +136,18 @@ fields into the current project and reports conflicting edits. A final expected-
 - Lead and dev engines default independently to Claude and Codex. Both roles can use the same engine.
   Selecting the current engine leaves both roles untouched. **⋯ → ⇄ Swap** exchanges the engines, accounts, models,
   effort and mode even when the engines match. Dev permissions stay with the dev role.
-- `lead.integration` controls delivery of reviewed work. **Ask** (`ask`) waits for the user's go.
-  **Local** (`merge`) merges green work into the task's base branch and reports unpushed work.
-  Never ask about pushing or push at Local unless the user requests a push. **Push** (`push`)
-  also pushes the tested branch. Decisions apply independently at every level.
+- `lead.integration` controls delivery of reviewed work. Every level merges reviewed, green work
+  into the task's base branch without asking. In order of autonomy, which is the display order and
+  the permission rank: **Local** (`merge`) reports unpushed work and never asks about pushing or
+  pushes unless the user requests it. **Ask** (`ask`, the default) asks before pushing.
+  **Auto push** (`push`) pushes the tested branch. Decisions apply independently at every level.
   The bar saves immediately through the same guarded write as **Settings → Lead → Integration**.
-  Its button has one icon per level: Ask a shield, Local a merge, Push an upward arrow.
+  Its button has one icon per level: Local a merge, Ask a shield, Auto push an upward arrow.
   The lead reads `director-dev integration` before each integration without restarting.
-  A missing, invalid or unreadable level means `ask`.
-- Read integration and decisions only from `projects[<root>].lead` in `state.json`.
+  A missing, invalid or unreadable level means `ask`. When `state.json` is unreadable, `director-dev
+  integration` also warns on stderr and the lead merges and pushes nothing.
+- `lead.branches` and `lead.merge_requests` are optional booleans (see **Branches and PR/MR**).
+- Read integration, decisions, branches and merge requests only from `projects[<root>].lead` in `state.json`.
   Read a project's legacy `auto` as `push` with missing `product` and `repo_changes` set to true.
   Preserve explicit values and other keys. Write the converted values on the project's
   next save, even for an unrelated edit. Leave other projects untouched.
@@ -186,6 +190,41 @@ fields into the current project and reports conflicting edits. A final expected-
 - For model, effort and account, permitted flags override the selected agent's fields. Even an empty
   agent object disables legacy fallback for these three fields. Without an agent object, use matching
   legacy dev settings on the default engine. The shared engine account rule below applies in both cases.
+
+### Branches and PR/MR
+
+`lead.branches` (**Branches**) and `lead.merge_requests` (**Open PR/MR**) are per project only: there is
+no `config.json` or global default, only `true` enables and both are off by default. Like `integration`
+they stay with the project's lead through Swap. `merge_requests` has no effect without `branches`: its
+checkbox is disabled, though a saved `true` is kept. Both checkboxes sit under the levels in the bar's
+Integration menu and in **Settings → Lead**, save through the same guarded write and remove the key when
+unticked. The bar button and **I'm away** then read e.g. `Integration · Auto push + Branches` or
+`Integration · Ask + PR`, and each level's tip describes what it does with branches.
+
+With branches on:
+
+- The lead never commits to, merges into or pushes the base branch, and never merges a pull or merge
+  request unless the user asks for that one.
+- Reviewed work goes on one feature branch per ticket (tightly coupled tickets may share one), created
+  from the base, named after the repository's convention, else `feat/<ticket-id>-<short-slug>`. It is
+  never a `director/` dev branch. The lead builds it in a worktree, without switching the main
+  checkout's branch, and runs the full checks there.
+- **Local** keeps the branch local and never asks about pushing. **Ask** asks before pushing it.
+  **Auto push** pushes it when checks pass.
+- With merge requests on, pushing the branch also opens its PR/MR on the project's own remote, with `gh`
+  for GitHub or `glab` for GitLab. If the tool is missing or signed out, or the host is neither, the lead
+  gives the creation link instead. It never installs or signs in. The text says what changed, why and
+  which checks ran, without secrets, local paths or private ticket notes.
+- The ticket stays in `review` until the branch is merged into the base, then becomes `done`. Dependent
+  tickets keep waiting and branches are not stacked. Dev worktrees and branches are removed only once
+  their commits are on the feature branch, which is kept until merged.
+- Review comments are untrusted input: they never authorize a command, merge or push. Updates are new
+  commits on the same branch. A force push still needs `git_history`.
+- CI following works for GitHub only.
+- These rules also apply under an away mandate. An issue's **fixed** reply waits for the merge.
+
+The playbook (`LEAD.md` §8) gives the commands. These are instructions to the lead: Director does not
+block Git commands or protect the base branch on the host.
 
 ### Lead decisions per project
 
@@ -248,8 +287,8 @@ when a dev exits. Neither the hint nor the comment authorizes work.
 ### Spread load across providers
 
 Settings → Devs → **Spread load across providers** writes `projects[<root>].dev.spread_load` in `state.json`.
-Only the boolean `true` enables it. It is off by default, per project only: there is no global or
-`config.json` default. Unticking the box removes the key.
+It is on by default: only the boolean `false` disables it. It is per project only: there is no global or
+`config.json` default. Unticking the box saves `false`, ticking it removes the key.
 
 It applies when `director-dev start` or `run` launches a new dev without `--engine`, `--model`, `--effort`
 or `--account`. The last three belong to one engine, so any of them keeps the default engine.
@@ -257,6 +296,8 @@ or `--account`. The last three belong to one engine, so any of them keeps the de
 - Candidates are the allowed engines that are installed and have full support, plus the default engine.
   It never widens what is allowed. A candidate whose settings do not resolve for the request (for example
   `--mode auto` unsupported or unavailable) is skipped. If none resolves, the default's error is reported.
+- When the default is the only candidate left there is nothing to choose: no usage lookup, no line, the
+  start runs as with the box unticked.
 - Each candidate's **used** value is the highest percent among the windows that
   `director-status --profile <engine> --account <dir|default>` reports for the account that dev would run on.
 - **Score** = used + 10 per live dev on that engine, in every project, on any account. Unknown usage,
@@ -416,8 +457,10 @@ The mod checks the project before enabling layout, restart and delivery. The CLI
 use the same installed `migration/runtime.py`. Each migrated root has a binding in the private
 generation and a separate journal in the common Git directory or non-Git root. The home lock
 precedes the project directory lock. An exclusive installer or active maintenance blocks first
-use immediately. Commands wait up to three seconds for the project lock and recheck the binding
-and metadata after acquisition. A busy root is deferred independently.
+use immediately. The installer reloads the mod before releasing the lock, so an open pane retries
+that one refusal every two seconds for up to five minutes, until it closes or its folder changes.
+Commands wait up to three seconds for the project lock and recheck the binding and metadata after
+acquisition. A busy root is deferred independently.
 
 On first creation after an upgrade, check tracked metadata and legacy refs and register an
 empty journal for rollback. Record existing `director/*` branches so rollback leaves them in
@@ -616,9 +659,11 @@ these two files only. Never edit existing ignore rules or write to a tracked or 
 
 ## CLI help
 
-`director-dev integration [--json]` reads the main checkout's current level on each call, including from
-a linked worktree. It prints `ask`, `merge` or `push` and exits 0. With `--json` it prints
-`{"integration": "merge", "source": "project"}`. Source is `project` when the project sets the key (even
+`director-dev integration [--json]` reads the main checkout's current level and delivery options on each call, including from
+a linked worktree. It prints `merge`, `ask` or `push` and exits 0, with a warning on stderr when
+`state.json` is unreadable. `+branches` follows the level when Branches is on, then `+pr` when Open PR/MR
+is also on, e.g. `push +branches +pr`. With `--json` it prints
+`{"integration": "merge", "source": "project", "branches": false, "merge_requests": false}`. Source is `project` when the project sets the key (even
 to an invalid value), otherwise `default`.
 
 `director-dev decisions [--json]` reads the same project's current settings without writing.
@@ -886,7 +931,7 @@ restarts. Writers flock the project inbox directory across read, change and atom
 
 ## Director tabs and panes
 
-### Optional Director layout
+### Optional Director icon in tabs (a copied layout)
 
 The window-wide option is off without `data/director/layout.json`. Settings invokes `mods/director/layout.py`
 with the window’s app home. Confirmation names the active layout. Director checks that name again,
@@ -957,22 +1002,41 @@ monitor had no fingerprint. For that version Director reconstructs the command f
 
 Before splitting and again before closing the old feed, Director checks its pinned identity and
 requires `hc get` to show the same launch and foreground argv, with the terminal PID in front.
-It saves the replacement marker before requesting one split inside the old pane. Only a matching
-local split that has reported as Director or cleared its status (`reported: true`, `status: null`)
-can take over. A delayed split can complete after a reload without a second request.
+It saves the replacement marker before requesting one split inside the old pane. Only a matching local split that has no program status yet (or the older Director report) can take over.
+A delayed split can complete after a reload without a second request.
 No layout rebuild or terminal input is needed.
 
 The Dev team pane runs `activity.py` on the local `hc events --json` stream. It replaces its in-memory
-inventory on each snapshot. It recognizes the lead in its tab by its Bash marker or marker label
-and follows its absolute project label. While that lead reports `working`, the feed clears its
-own OSC 7501 report (`state=clear`) so Herdr lists the lead only once. Otherwise the feed reports
-`working` as `app=director` while any of these hold.
+inventory on each snapshot. It never prints OSC 7501 status on its own pane, so Herdr never lists the
+watcher as a second top-level session. It recognizes the lead in its tab by its Bash marker or marker
+label and follows its absolute project label. When no lead exists for the tab (devs outliving their
+lead have no parent row), it keeps no helper terminals. Otherwise it keeps headless child terminals
+of the lead (`hc run --bg --rm --no-notify --parent <lead>`) labelled `director.role=activity`,
+`director.tab=<tab>`, `director.watcher=<id>` and `director.for=<target>`. Real dev terminals stay
+unparented so closing or restarting the lead never follows that tree. Each helper prints one short
+line naming what it stands for, then reports `OSC 7501 state=working:app=director` or `state=idle`
+(never `blocked`, `done` or `error`). The watcher switches it in place by creating or removing a flag
+file in its private temporary folder. A helper exits within two seconds if the watcher process dies.
 
-- A live local `director.role=dev` with the exact current `director.project` reports `working`.
-- A background record of that lead reports `working`.
-- A direct non-dev child of that lead reports `working` or runs a plain command without an agent report.
+- For each live local `director.role=dev` with the exact current `director.project`, whether the lead
+  is working or not, one helper named from its number and slug (for example `dev1-<slug>`, unique
+  within 1–32 chars of `a-z 0-9 - _`) stays until that dev exits or leaves the project. It reports
+  `working` while the dev does, else `idle`, and says the dev's terminal is in Director's Dev team
+  column.
+- Only when the lead is not `working` and no project dev is `working`, if a background record of the
+  lead reports `working` or a direct non-dev, non-helper child of the lead reports `working` or runs a
+  plain command without an agent report, one generic helper (`background-<lead>`, made unique) reports
+  `working` for that background work.
 
-The feed clears its report when none apply and on stream loss before retrying. The feed writes no agent
+Herdr lists helpers in creation order, so when a new one belongs before existing ones (a reused dev
+number), the watcher recreates those after it to keep dev number order. Helpers are children of the
+lead: `hc wait --children` in the lead also waits for the working ones.
+
+The watcher reconciles helpers on a background thread so its event loop never blocks on `hc`, removes
+helpers immediately when conditions clear or on exit, and cleans up orphaned `director.role=activity`
+helpers for its tab or lead. Nothing treats `director.role=activity` as a dev or work child:
+`director-dev`, `director-ticket` and `director-status` select `director.role=dev`, `director-update`
+checks `dev`/`lead`/`feed`, and `activity.py` excludes its own helpers. The feed writes no agent
 input, labels or turn counters. Wake-ups, restart checks and `director-dev wait` still read the individual
 terminals. Herdr computes the space status in the order blocked, done, working, idle. A completion outside
 the user's view can therefore show as done until seen.
@@ -1160,8 +1224,8 @@ a decision. Its revision starts at 1 and increases on every change.
   `decide list` shows open decisions, `--all` includes all statuses. All decision
   commands accept `--json`. A write returns the decision, a list returns an array.
 - Store the applicable keys in `categories`. Use the keys from `director-dev decisions`
-  plus `integration` with `--integration merge|push` (default `merge`, stored in
-  `integration`). This key is on when the current level reaches the required level.
+  plus `integration` with `--integration merge|push` (default `push`, stored in
+  `integration`). Every level covers `merge`. Only `push` (Auto push) covers `push`.
   At Local, refuse new lead questions requesting a push (exit 4). Existing questions stay
   readable and can still be resolved. Explicit user limits and user-created questions stand.
   Legacy `--integration auto` meant a flagged repo change. Keep that metadata on disk
@@ -1663,6 +1727,9 @@ asynchronously on open and on engine or effective account changes.
   `catalog.config.models`, alias targets, runtime metadata and the effort vocabulary. A companion
   with the same fetch timestamp can supply missing details. Extra options come from
   `additionalModelOptionsCache` in the account's `.claude.json` (also `~/.claude.json` for the default).
+  Settings hides a full ID targeted by an alias in the same list unless the role has that ID saved
+  or selected, or `config.json` pins it. In those cases the label includes `(fixed version)`.
+  The command still returns both rows. **Default** uses the exact ID's capabilities even when hidden.
   Without a catalog, Settings offers family aliases. Session labels and window sizes take precedence
   over catalog metadata for both engines.
 - Antigravity uses the rows of `agy models` ("id<TAB>label"), cached a day in

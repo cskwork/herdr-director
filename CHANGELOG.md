@@ -2,6 +2,29 @@
 
 Every push to main bumps the patch version; entries come from commit subjects.
 
+## [0.1.75] - 2026-12-23
+
+- Settings hides duplicate Claude models and labels saved or pinned versions as fixed (cbc85f9)
+- Add links to GitHub, the issue form and the MIT license at the bottom of the Changelog (58aea18)
+
+## [0.1.74] - 2026-12-23
+
+- Say that the Director layout option only adds the Director icon (66d6d77)
+
+## [0.1.73] - 2026-12-23
+
+- Retry the project check while an install holds the lock (d693fd3)
+
+## [0.1.72] - 2026-12-23
+
+- Tell the lead not to wait on dev rows (ca5c868)
+- Fix watcher tests on Python 3.12 (383c723)
+- Keep one sidebar row per live dev, working or idle (95e0c55)
+- Add Branches and Open PR/MR delivery options (8644b45)
+- Order levels Local, Ask, Auto push: Ask now merges locally and asks before pushing (fc186c7)
+- Spread load across providers by default (098c742)
+- Show activity watcher work as lead helper rows (cd0fbf8)
+
 ## [0.1.71] - 2026-12-23
 
 - Keep a successful turn when its log cannot be saved (c227810)

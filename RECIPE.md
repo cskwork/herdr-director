@@ -63,7 +63,7 @@ across backdrop, panel, tile, hover and selected. For backgrounds the comparison
 
 Always pair status color with an icon and a text label. Say who or what is blocking work.
 Keep failures distinct from usage warnings and idle or disconnected sessions. Reserve the accent
-for direction and decisions. Keep permission settings separate from integration and merge approval.
+for direction and decisions. Keep permission settings separate from integration and push approval.
 The older dense views use aliases from the same palette. In order, `ansi1…6` map to danger,
 working, attention, doing, review and doing. `ansi9` maps to danger.
 
@@ -357,12 +357,15 @@ At 1040px wide or more, **Lead** and **Devs** sit side by side. In narrower dial
 The lead can use Claude Code or Codex (not Antigravity). Opening Settings refreshes `agents.json` from Herdr's local
 `knownAgents()`. Both roles offer **Auto-approve** and **Ask first**. Hover for the engine's own terms.
 
-In **Lead**, **Integration** sits below Account. **Ask** (default) waits for your go before merging a dev's
-work. **Local** merges reviewed work locally when checks pass, reports what remains unpushed
-and never prompts for a push. An explicit push request still applies. **Push** (waiting color)
+In **Lead**, **Integration** sits below Account. Its levels, in order of autonomy, all merge reviewed
+work locally when checks pass. **Local** reports what remains unpushed and never prompts for a push. An
+explicit push request still applies. **Ask** (default) asks before pushing. **Auto push** (waiting color)
 also pushes the branch after merging. Hover for each description. Show the selected description
 below the choices. The hint and **I'm away** point to **Decisions** for delegated actions.
-**Save** records `ask`, `merge` or `push` in `state.json` under `projects[<root>].lead.integration`.
+Below the levels, the **Branches** and **Open PR/MR** checkboxes deliver reviewed work on feature branches
+instead of merging it. **Open PR/MR** is disabled until **Branches** is ticked. The bar's Integration menu
+has the same two checkboxes, and its button adds **+ Branches** or **+ PR**.
+**Save** records `merge`, `ask` or `push` in `state.json` under `projects[<root>].lead.integration`.
 See [settings compatibility](CONTRACT.md#lead-decisions-per-project) for old values. The lead reads the choice before
 each integration without restarting. **⇄ Swap** keeps it with the lead.
 
@@ -431,7 +434,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
 - **Settings**: **Save** keeps the lead running; **Save and restart lead** restarts it once it has been idle for
   1.5 s, resuming its conversation (`claude --resume` / `codex resume`) when the engine and account folder are
   unchanged, else starting a new one. Devs take new settings at their next start.
-- **Director layout** in Settings starts off. Choose **Turn on**, check the active layout’s name and
+- **Director icon in tabs** in Settings starts off. Choose **Turn on**, check the active layout’s name and
   **Confirm switch** to use a copy across the window. It keeps your options and clicks and adds the D
   to Director and Board tabs, including overflow, and Director pane strips. **Tabs only** keeps a
   customised pane header. An incompatible tab renderer blocks the switch. This change is independent
@@ -443,7 +446,7 @@ status bar with `Find  Ctrl+F`, `Line  Ctrl+G`, `Wrap`, the language name, and *
   the sizes automatically once the window settles. Dragging pane borders leaves your adjustments in place.
 - **Board** opens the Kanban in its own Herdr tab in the same space. Click again to select that tab.
   It follows the same project as the side panel, waiting for you to save or cancel any open edit before switching.
-  Closing Board leaves the Director layout intact.
+  Closing Board leaves the Director icon layout intact.
 - **Side panel → Files**: click a worktree chip to show that worktree. Files remembers the selection per folder
   and checks it against the next successful Git worktree listing. Click a file to open it in the editor.
   **All** shows the tree immediately. As Git reports ignored files and folders, their names and folder

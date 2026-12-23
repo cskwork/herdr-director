@@ -21,7 +21,7 @@ is the source of truth for settings, commands and labels.
     director-dev context [--engine KEY] [--json] (read the shared lead context)
     director-dev state (--show | --file F) [--engine KEY] (read or replace the handoff)
     director-dev memory add FACT | rm FACT | show (shared project preferences)
-    director-dev integration [--json]        (lead integration level: ask, merge or push)
+    director-dev integration [--json]        (lead integration level: merge, ask or push; +branches, +pr)
     director-dev decisions [--json]          (what the lead decides alone in this project)
     director-dev ls    [--all]               (devs of the current repository; --all: every project)
     director-dev name  <name>                (prints the terminal name: dr-..., <= 32 chars)
@@ -47,19 +47,24 @@ Pass the full slug, even when it begins with dr-. For example, dr-x names the te
 start and run exit 2 for disallowed engines, accounts or unsupported options, including on --dry-run.
 New launches exit 75 when all dev slots are taken. Retry when a dev exits.
 start --dry-run defaults to the current directory when --cwd is omitted. It previews Dev #1 without querying hc
-(with Spread load on, hc is read to count the live devs).
+(when Spread load has a choice to make, hc is read to count the live devs).
 
-Spread load (dev.spread_load: true, per project only) picks the engine of a new dev when --engine, --model,
+Spread load (on unless dev.spread_load is false, per project only) picks the engine of a new dev when --engine, --model,
 --effort and --account are all absent: the allowed, installed full-support engines and the default, the lowest
 plan usage (director-status --profile, unknown = 50) + 10 per live dev on that engine. An engine at 95 % or more
 is skipped unless all are. A tie goes to the default. It never changes accounts.
+With the default engine as the only candidate there is nothing to choose: no usage lookup and no line.
 
 Settings (precedence: permitted flags > state.json projects[<root>] > config.json > defaults), in
 $HERDR_APP_HOME/data/director/ (default ~/.config/herdr-app/data/director/):
-    integration  project lead.integration only. Missing or invalid values mean ask.
+    integration  project lead.integration only. merge (Local) merges locally and never asks to push, ask
+            also merges locally and asks before pushing, push (Auto push) merges and pushes. Missing or
+            invalid values mean ask. Unreadable settings print ask with a warning: integrate nothing.
+            lead.branches delivers on feature branches, never the base: printed as +branches.
+            lead.merge_requests also opens the PR/MR: printed as +pr, only with branches. Only true enables.
     decisions    project lead.decisions only. Unset keys are off after legacy conversion.
     max_concurrent  state dev.max_concurrent (per project only), empty = unlimited.
-    spread_load     state dev.spread_load (per project only), only true enables it.
+    spread_load     state dev.spread_load (per project only), only false disables it.
     engine  state dev.engine > config roles.dev > codex. The default is always allowed. dev.engines lists
             other permitted keys. Without it, "Lead can also be dev" (dev.lead_as_dev,
             on by default) also permits the lead engine (state lead.engine > config roles.lead
@@ -243,9 +248,14 @@ def _project_lead(root: str) -> dict:
     return lead if isinstance(lead, dict) else {}
 
 
-def integration(root: str) -> tuple[str, str]:
+def integration(root: str) -> dict:
+    """The level and the delivery options of one settings read. PR/MR needs branches."""
+    if _load_json(STATE) is None:
+        log.warning("director-dev: unreadable %s. Merge and push nothing until it is repaired.", STATE)
     lead = _project_lead(root)
-    return _integration(lead), "project" if "integration" in lead else "default"
+    branches = lead.get("branches") is True
+    return {"integration": _integration(lead), "source": "project" if "integration" in lead else "default",
+            "branches": branches, "merge_requests": branches and lead.get("merge_requests") is True}
 
 
 def _integration(lead: dict) -> str:
@@ -2118,15 +2128,17 @@ class SpreadOption:
 
 
 def spread_options(root: str, cwd: str, mode: str) -> dict[str, SpreadOption]:
-    """With Spread load on, the engines a new dev can run on; {} when off.
+    """The engines a new dev can spread to; {} when off or when only the default could run it.
 
     Looked up before number_lock: auto mode checks and usage lookups can take seconds."""
     settings = DevSettings(root)
-    if settings.dev.get("spread_load") is not True:
+    if settings.dev.get("spread_load") is False:
         return {}
     # A stable order breaks the last tie: the default first, then the full engines.
     keys = [settings.default, *(k for k in FULL_ENGINES if k in settings.allowed and k != settings.default)]
-    options = {}
+    if keys == [settings.default]:
+        return {}
+    resolved = {}
     for key in keys:
         held: list[logging.LogRecord] = []
 
@@ -2143,8 +2155,10 @@ def spread_options(root: str, cwd: str, mode: str) -> dict[str, SpreadOption]:
         finally:
             log.removeFilter(hold)
         if key == settings.default or spec.installed:
-            options[key] = SpreadOption(spec, plan_used(spec), held)
-    return options
+            resolved[key] = spec, held
+    if list(resolved) == [settings.default]:
+        return {}
+    return {key: SpreadOption(spec, plan_used(spec), held) for key, (spec, held) in resolved.items()}
 
 
 def spread_pick(options: dict[str, SpreadOption], devs: list[dict]) -> tuple[str, str]:
@@ -2872,7 +2886,7 @@ def parser() -> argparse.ArgumentParser:
     actions.add_parser("show")
     for action in ("add", "rm"):
         actions.add_parser(action).add_argument("fact", help="one line, matched exactly after trimming")
-    sub.add_parser("integration", description="Print the lead's integration level (ask, merge or push).").add_argument(
+    sub.add_parser("integration", description="Print the lead's integration level (merge, ask or push), then +branches and +pr when on.").add_argument(
         "--json", action="store_true", help="include the source (project or default) as JSON")
     sub.add_parser("decisions", description="Print what the lead decides alone in this project.").add_argument(
         "--json", action="store_true", help="print effective decisions, all and source as JSON")
@@ -2954,8 +2968,9 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-retu
                 edit_context(root, a, entry)
             return 0
         if a.cmd == "integration":
-            level, source = integration(project_root(os.getcwd()))
-            print(json.dumps({"integration": level, "source": source}) if a.json else level)
+            found = integration(project_root(os.getcwd()))
+            words = [found["integration"], "+branches" * found["branches"], "+pr" * found["merge_requests"]]
+            print(json.dumps(found) if a.json else " ".join(filter(None, words)))
             return 0
         if a.cmd == "decisions":
             effective, source = decisions(project_root(os.getcwd()))

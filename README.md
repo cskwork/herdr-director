@@ -23,11 +23,11 @@ The invoice export is ready for review.*
   when you want evidence before committing to a change.
 - **Product decisions in context.** Should an empty invoice export still include column headers?
   Answer on the ticket’s [decision card](#to-decide) or delegate **Product choices** in [Decisions](#decisions).
-  Merge approval is separate.
+  Integration is a separate setting.
 - **Review in the same workspace.** Watch a dev’s terminal, inspect changed files and line counts in the
   Inspector, and open a file in the editor. The lead reviews diffs, reruns checks and can [follow GitHub CI](#follow-github-ci).
-- **Control over merges and pushes.** Choose **Ask** before each merge, **Local** for local merges or
-  **Push** to also push reviewed work. With [I’m away](#im-away), choose the tickets, deadline and maximum number of devs.
+- **Control over pushes.** Reviewed work is merged locally. Choose **Local** to never be asked about
+  pushing, **Ask** to approve each push or **Auto push**. With [I’m away](#im-away), choose the tickets, deadline and maximum number of devs.
 - **Continuity across engines.** Switch leads with a [shared handoff](#what-carries-over-when-you-switch-leads)
   and project memory. Director checks that the lead has read the current playbook and shows
   [plan usage](#usage-limits) per account.
@@ -104,11 +104,12 @@ The lead opens a ticket, creates a worktree and starts a dev. A **Dev 01** card 
 Click it to watch the dev work and **← Devs** to return to the list. When the dev finishes, its card shows
 **in review**. Click it to see the branch's changes in **Inspector → Files**.
 
-### 4. Approve the merge
+### 4. Read the result
 
-The lead reviews the work, reruns the checks and reports back. Ask for changes or approve the merge.
+The lead reviews the work, reruns the checks, merges it locally and reports back. Ask for changes, or say
+when to push. To check a change before it is merged, say so.
 
-> Merge the README change locally. Don't push.
+> Don't merge the README change until I've read it.
 
 ## A short tour
 
@@ -153,13 +154,18 @@ magnifying glass for **Inspector**.
 Director follows the project the lead works on. When the lead creates a ticket or starts a dev in another
 Git repository, the bar, devs, the side panel and Settings switch to that repository.
 
-**Sidebar activity.** While the lead reports **Working**, Herdr’s Agents list shows one row for it.
-If work continues after the lead’s turn, the Dev team pane appears as **Director** to keep the space
-working. It tracks the lead’s reported background tasks, commands the lead runs through `hc` and
-project devs, even with their terminals hidden. The Director row disappears when that work ends or
-the lead starts another turn. Detached jobs that neither the engine nor Herdr can see have no activity
-signal. Herdr gives blocked agents and unseen completions priority over working agents. Each sidebar
-chooses how to display that status.
+**Sidebar activity.** The Dev team pane never reports its own agent status, so Herdr lists only the
+lead at the top level. Director keeps one quiet headless helper row indented under the lead for each
+live dev of the project, in dev number order (named like `dev1-<slug>`, with a line pointing to
+Director’s Dev team column), whether the lead is working or not. A row switches in place between
+**Working** and **Idle** (it never reports **Blocked**, **Done** or **Error**) and disappears when the
+dev is gone. When the lead is not **Working** and no dev is working, one `background-<lead>` helper
+reports **Working** for lead background tasks or `hc` commands. Helpers never send input to the lead
+and exit if the watcher dies. Since they are children of the lead, `hc wait --children` there also
+waits for the working ones. Real dev terminals stay independent of the lead. If no lead terminal
+exists, no helper is shown. Detached jobs that neither the engine nor Herdr can see have no activity
+signal. Herdr ranks a parent by its most urgent helper;
+each sidebar chooses how to display that status.
 
 After an update, Director refreshes an older Dev team monitor or blank feed automatically when the
 tab is visible and setup and lead restarts have finished. The lead and devs keep running in place.
@@ -205,7 +211,7 @@ Follow each ticket from the backlog through review.
 | `todo` | Ready to start. |
 | `doing` | A dev or the lead is working on it. |
 | `blocked` | Waiting for you or an external dependency. Needs a comment that says why. |
-| `review` | Ready for review and any required approval. |
+| `review` | Ready for review, or waiting for something before it can be closed. |
 | `done` / `canceled` | Closed. Shown with **Show done**. |
 
 In **Board** or **List**, click **▶** on a backlog ticket to move it to `todo` and notify the lead without opening the editor.
@@ -285,9 +291,9 @@ Click **Start** and keep the Director tab open. You can hide it. The bar shows t
 and ticket count. Click it to review the mandate or **Stop** early. Director keeps the mandate
 in Herdr's private data for this project. New tickets stay outside it. Pauses and waits still apply.
 
-The lead follows your current **Integration** setting. **Ask** puts merge requests on the Board.
-**Local** merges reviewed work after checks pass and reports what remains unpushed.
-**Push** also pushes that work automatically. [Decisions](#decisions) apply only within the selected work.
+The lead follows your current **Integration** setting. Every level merges reviewed work locally after
+checks pass. **Local** reports what remains unpushed. **Ask** puts the push question on the Board.
+**Auto push** pushes that work. [Decisions](#decisions) apply only within the selected work.
 Investigations stay report-only while you're away.
 Required approvals wait under **To decide** while unrelated tickets continue.
 The lead follows these rules through its playbook. Away mode keeps the agents' usual tool permissions.
@@ -353,7 +359,7 @@ away mandates and integration permissions still apply.
   The original choice stays in the history. Code stays unchanged until the follow-up is done.
   A new ticket stays outside any active away mandate.
 
-Existing projects with `integration: "auto"` keep **Push** with **Product choices** and
+Existing projects with `integration: "auto"` keep **Auto push** with **Product choices** and
 **Files, CI, migrations and dependencies** enabled unless you explicitly disabled them.
 Saving settings preserves those choices. Changing integration leaves decisions alone.
 
@@ -393,7 +399,7 @@ to resume it with the same engine and account. A failed resume starts a new conv
 ### Settings
 
 Open **Settings** directly in the bar, from **⋯** or the ⚙ in the lead header. Agent settings and
-[Auto issue](#auto-issue) apply to the current project. **Accent color** and **Director layout** apply to all projects.
+[Auto issue](#auto-issue) apply to the current project. **Accent color** and **Director icon in tabs** apply to all projects.
 
 **Project tag** adds a **Work** or **Personal** label to the project bar. Choose **None** (the default)
 to hide it. Save stores the label locally for this project and its Git worktrees. It has no effect on
@@ -410,7 +416,8 @@ entry keeps the last valid color. Director remembers your choice across restarts
 displayed shades for light and dark themes. Choose **Default** to restore orange. Engine and status
 colors stay the same.
 
-**Director layout** adds the Director mark to Herdr tabs, the overflow list and pane headers.
+**Director icon in tabs** is cosmetic: it shows the Director logo on Herdr tabs, the overflow list and pane
+headers instead of the agent icon.
 Herdr switches all spaces to a copy of your current layout, including its options and clicks.
 Choose **Turn on**, check the name of your current layout, then **Confirm switch**. **Turn off**
 restores the original. If it was deleted, choose **Turn off to main**. If another layout is active,
@@ -434,25 +441,35 @@ copies. If you edited the copy, Director keeps it. Switch back in Herdr’s layo
   Codex), or focus it and use the arrow keys. Home selects **Default** and End selects the highest level.
   Switching models keeps a supported level and resets an incompatible one. A saved model stays selected
   if it disappears. Hover over the **Model · effort** tag in a lead or dev header to see each value’s source.
-- Claude Code and Codex use their local catalogs. Antigravity runs `agy models` again, which contacts Google.
+- Claude Code and Codex use their local catalogs. When a Claude alias like `opus` points to a specific
+  version, Settings lists the alias and hides the matching full ID. If you saved that ID for the role
+  or pinned it in `config.json`, it also appears as **(fixed version)**. Other versions stay available.
+- Antigravity runs `agy models` again, which contacts Google.
   Antigravity lists each model once. Choosing a level selects its matching variant. When the CLI offers
   only variants, **Default** on the slider restores both the engine’s model and its effort.
-  The note below **Model** tells you when Director is using fallback choices. To pin IDs after **Default**,
-  add them to `models` in `config.json`. Director keeps the rest of the catalog visible.
+- The note below **Model** tells you when Director is using fallback choices. To pin IDs after **Default**,
+  add them to `models` in `config.json`.
 - **Tech lead → Wake on events** is on by default for each project. Each wake can use your agent plan.
   Untick it and click **Save** to suspend automatic reminders without restarting the lead.
-- **Tech lead → Integration** controls what happens after review. **Ask** (default) waits for your approval before
-  each merge. **Local** merges reviewed work when checks pass and reports what remains unpushed.
-  The lead never asks to push at this level and pushes only on explicit request. **Push** merges and
-  pushes the branch. Any level works with any [Decisions](#decisions) preset.
+- **Branches** and **Open PR/MR**, under the Integration levels, are for projects whose base branch only
+  changes through pull requests (GitHub) or merge requests (GitLab). With **Branches**, the lead puts each
+  ticket's reviewed work on its own feature branch and never commits to, merges into or pushes the base
+  branch. **Local** keeps the branch on your machine, **Ask** asks before pushing it and **Auto push** pushes
+  it. **Open PR/MR** also opens the request with `gh` or `glab` when signed in, else gives you the link to
+  create it. The lead never merges it unless you ask. The ticket stays in **review** until the branch is
+  merged. These are instructions to the lead, not a protection: protect the branch on the host too.
+- **Tech lead → Integration** controls what happens after review. Every level merges reviewed work locally when
+  checks pass. **Local** reports what remains unpushed: the lead never asks to push at this level and pushes
+  only on explicit request. **Ask** (default) asks before pushing. **Auto push** pushes the branch. Any level works with any [Decisions](#decisions) preset.
   Click **Save** to apply the choice. The **Integration** menu in the bar changes the same setting immediately.
   The lead reads it before each integration without restarting.
 - Under **Dev team**, tick the agents the lead may start for this project and pick a default. Claude Code, Codex and
   Antigravity (`agy`) have **full support** (model, effort, permissions, account; Antigravity has one signed-in
   account and shows its weekly limit). Other agents Herdr knows have **basic support** (mode and an optional
   command). Gemini CLI is hidden: Antigravity replaces it (add `"engines": {"gemini": {}}` to `config.json` to keep it).
-- **Dev team → Spread load across providers** (off by default) starts each new dev on the allowed agent with the
-  most plan left, unless the lead names an engine. It switches providers, never accounts.
+- **Dev team → Spread load across providers** (on by default) starts each new dev on the allowed agent with the
+  most plan left, unless the lead names an engine. It switches providers, never accounts. With one allowed
+  agent it changes nothing. Untick it to always start on the default.
 - **Dev team → Max concurrent devs** sets one limit across all agents and worktrees of this project.
   Enter a positive whole number or leave it empty for no limit (default). Each live dev holds a slot
   until it exits, even while idle or paused. Lowering the limit keeps current devs running.
@@ -466,6 +483,8 @@ copies. If you edited the copy, Director keeps it. Switch back in Herdr’s layo
 - **Save** keeps the lead running. **Save and restart lead** restarts it once it is idle and resumes the conversation
   when the engine and account are unchanged. Devs pick up new settings at their next start.
 - **Changelog** lists the releases and has the same **Update** button as the bar.
+  At the bottom, **GitHub** opens the repository and **MIT license** opens the license in your browser.
+  **Report a problem** opens a blank GitHub issue form. You choose what to write and when to submit it.
 
 If a launcher drops Director's arguments, look for a warning in the **Tech lead** header or on the
 dev card, and in **Settings** beside **Save and restart lead**. A shell script or mise file task
@@ -548,7 +567,7 @@ The **Plan usage** card at the bottom of the Inspector lists every account in us
 - **Isolation.** Each dev works in `.director/worktrees/<slug>` on its own `director/<slug>` branch and commits
   only there. Your working files stay untouched until a merge.
 - **Review.** The lead reads every diff and reruns the checks itself. Merges target the branch you had checked
-  out when the task started.
+  out when the task started. With **Branches** on, nothing is merged into it.
 - **Repository changes.** The lead asks before deleting repo files or user data, editing migrations,
   CI or workflow files, manifests or lockfiles, or adding dependencies. Turn on **Files, CI, migrations
   and dependencies** to let it proceed and flag the changes. Sensitive permissions still apply.

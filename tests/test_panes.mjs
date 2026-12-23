@@ -69,14 +69,24 @@ function host() {
     async sleep(ms) { h.now += ms; },
   };
   const controls = h.controls = {};
+  const ids = new WeakMap(), childIds = h.childIds = {};
   const labels = h.labels = [], clicks = h.clicks = {}, tips = h.tips = {};
   function element(id) {
     if (typeof id === "string" && id.endsWith(".svg")) (h.icons ??= []).push(id);
     const el = new Proxy({}, { get: (_, method) => (...args) => {
       if (["role", "accessibility_label", "checked", "disabled", "on_change", "on_confirm", "on_key_down", "max_h", "max_w", "border_color", "bg",
-        "aria_selected", "text_color", "on_open_change", "on_size_change", "h", "min_w", "hover"].includes(method)) (controls[id] ??= {})[method] = args[0];
-      if (["border_1", "flex_none", "truncate", "h_auto", "whitespace_normal"].includes(method)) (controls[id] ??= {})[method] = true;
-      if (method === "id") id = args[0];
+        "aria_selected", "text_color", "on_open_change", "on_size_change", "h", "min_w", "hover", "track_focus"].includes(method)) (controls[id] ??= {})[method] = args[0];
+      if (["border_1", "flex_none", "flex_wrap", "truncate", "h_auto", "whitespace_normal"].includes(method)) (controls[id] ??= {})[method] = true;
+      if (method === "id") {
+        id = args[0];
+        ids.set(el, id);
+        childIds[id] = [];
+      }
+      if (ids.has(el) && (method === "child" || method === "children")) {
+        for (const child of method === "child" ? args : args[0]) {
+          if (ids.has(child)) childIds[id].push(ids.get(child));
+        }
+      }
       if (method === "when" && args[0]) args[1](el);
       if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
       if (method === "on_click") clicks[id] = args[0];
@@ -1593,7 +1603,7 @@ async function updateHost() {
     if (action === "check" && h.checkFailure) return { code: 1, stderr: h.checkFailure + "\n" };
     const ok = value => ({ code: 0, stdout: JSON.stringify(value) });
     if (action === "check") return ok(h.check);
-    if (action === "changelog") return ok({ releases: [
+    if (action === "changelog") return ok({ releases: h.releases ?? [
       { version: "0.1.5", date: "2026-12-21", entries: ["Newest change"], new: h.check.available, installed: !h.check.available },
       { version: "0.1.4", date: "2026-12-20", entries: ["Another change"], new: h.check.available },
       { version: "0.1.3", date: "2026-12-19", entries: ["Old change"], installed: h.check.available },
@@ -1799,7 +1809,8 @@ test("Changelog keeps the draft, marks releases newest first and shares busy and
   assert.deepEqual(labels.slice(labels.indexOf("v0.1.5")), [
     "v0.1.5", "2026-12-21", "new", "• Newest change",
     "v0.1.4", "2026-12-20", "new", "• Another change",
-    "v0.1.3", "2026-12-19", "installed", "• Old change", "Update to v0.1.5",
+    "v0.1.3", "2026-12-19", "installed", "• Old change",
+    "GitHub", "Report a problem", "MIT license", "Update to v0.1.5",
   ]);
   assert.deepEqual(h.updates, ["check", "changelog"]);
   h.failure = "director-update: Uncommitted changes to tracked files.";
@@ -1813,6 +1824,38 @@ test("Changelog keeps the draft, marks releases newest first and shares busy and
   h.click("s-settings");
   assert.ok(h.render(popup).includes("Save"));
   assert.equal(popup.draft.lead.engine, "codex");
+});
+
+test("Changelog footer links open only the public URLs while notes load or are empty", async () => {
+  const h = await updateHost();
+  const opened = [];
+  h.cx.open_url = url => opened.push(url);
+  h.releases = [];
+  const popup = await h.settings();
+  const links = ["s-github", "s-report", "s-license"];
+  const labels = ["GitHub", "Report a problem", "MIT license"];
+  const settings = h.render(popup);
+  assert.ok(labels.every(label => !settings.includes(label)));
+  h.click("s-changelog");
+  await Promise.resolve();
+  for (const message of ["Loading…", "No release notes available."]) {
+    assert.deepEqual(h.render(popup).slice(-5), [message, ...labels, "Check for updates"]);
+    assert.deepEqual(h.childIds["director-settings"], ["s-head", "s-releases", "s-changelog-foot"]);
+    assert.deepEqual(h.childIds["s-changelog-foot"], [...links, "director-check"]);
+    assert.equal(h.controls["s-changelog-foot"].flex_wrap, true);
+    await h.drain();
+  }
+  assert.deepEqual(opened, []);
+  const repo = "https://github.com/leo-kling/herdr-director";
+  const urls = [repo, repo + "/issues/new", repo + "/blob/main/LICENSE"];
+  for (const id of links) {
+    assert.ok(popup.directorFocus.has(id));
+    assert.equal(h.controls[id].track_focus, popup.directorFocus.get(id));
+    h.click(id);
+  }
+  assert.deepEqual(opened, urls);
+  for (const id of links) h.controls[id].on_key_down({ keystroke: "enter" }, h.cx);
+  assert.deepEqual(opened, [...urls, ...urls]);
 });
 
 test("Changelog can load the installed notes without an available update", async () => {
@@ -2586,7 +2629,8 @@ test("Settings saves Spread load for this project only, and keeps it on reopen",
   const other = { dev: { max_concurrent: 7 } };
   h.files[state] = JSON.stringify({ projects: { "/project": { dev: { spread_load: "yes" } }, "/other": other } });
   await h.main();
-  for (const [before, after] of [[false, true], [true, false], [false, false]]) {
+  for (const [before, after, saved] of [[true, true, "yes"], [true, false, false], [false, false, false],
+    [false, true, undefined], [true, true, undefined]]) {
     const popup = h.init({ ...space, part: "settings" });
     await h.drain();
     popup.renderSettings(ui);
@@ -2599,8 +2643,7 @@ test("Settings saves Spread load for this project only, and keeps it on reopen",
     assert.ok(!popup.error, popup.error);
     const projects = JSON.parse(h.files[state]).projects;
     assert.deepEqual(projects["/other"], other);
-    if (after) assert.equal(projects["/project"].dev.spread_load, true);
-    else assert.notEqual(projects["/project"].dev.spread_load, true);
+    assert.equal(projects["/project"].dev.spread_load, saved);
     assert.equal(h.shared["director.restart"], undefined);
     await popup.close(h.cx);
   }
@@ -2683,13 +2726,15 @@ test("the Integration menu saves only this project's level and refreshes open di
     view.renderBar(theme, h.cx);
     return h.labels;
   };
-  const levels = { ask: "Ask", merge: "Local", push: "Push" };
+  const levels = { merge: "Local", ask: "Ask", push: "Auto push" };
   for (const value of ["merge", "push", "ask"]) {
     const current = project.lead.integration ?? "ask";
     assert.ok(render().includes(`Integration · ${levels[current]} ▾`));
     h.controls["director-integrations"].on_open_change(true, h.cx);
     const labels = [...render()];
     settings.renderSettings(theme);
+    assert.deepEqual(labels.filter(s => Object.values(levels).includes(s.replace("✓ ", ""))).map(s => s.replace("✓ ", "")),
+      Object.values(levels), "menu order is the order of autonomy");
     for (const [key, label] of Object.entries(levels)) {
       assert.ok(labels.includes(key === current ? "✓ " + label : label));
       assert.equal(h.tips["director-integration-" + key], h.tips["s-lead-integration-" + key]);
@@ -2926,7 +2971,12 @@ test("enabling choices or raising integration rechecks open lead questions once 
   await tick();
   assert.equal(sends().length, 1);
   rows = [question];
+  // Ask (the default) to Local lowers autonomy. Local back to Ask raises it.
   await view.saveRoles({ lead: { integration: "merge" } });
+  await tick();
+  assert.equal(sends().length, 1);
+  term.turn++;
+  await view.saveRoles({ lead: { integration: "ask" } });
   await tick();
   assert.equal(sends().length, 2);
 });
@@ -2963,6 +3013,68 @@ test("an unsaved Settings choice retains conflict protection after a bar change"
   assert.deepEqual(JSON.parse(h.files[state]).projects["/project"], { lead: { integration: "merge" } });
 });
 
+test("Branches and PR/MR save from the bar and Settings, for this project only", async () => {
+  const h = host();
+  const lead = { engine: "claude", integration: "push", extra: 7, merge_requests: "yes" };
+  const other = { lead: { branches: true } };
+  h.files[state] = JSON.stringify({ projects: { "/project": { lead }, "/other": other } });
+  const { view } = await h.main();
+  view.restartLead = () => assert.fail("Branches restarted the lead");
+  const settings = h.init({ ...space, part: "settings" });
+  await h.drain();
+  const render = () => {
+    h.labels.length = 0;
+    view.renderBar(ui, h.cx);
+    return h.labels;
+  };
+  const saved = () => JSON.parse(h.files[state]).projects;
+  const open = () => { h.controls["director-integrations"].on_open_change(true, h.cx); render(); };
+  const check = async (id, value) => {
+    h.controls[id].on_change(value, h.cx);
+    h.now++;
+    await h.drain();
+    render();
+  };
+  assert.ok(render().includes("Integration · Auto push ▾"));
+  open();
+  assert.equal(h.controls["director-branches"].checked, false);
+  assert.equal(h.controls["director-merge-requests"].disabled, true);
+  h.controls["director-merge-requests"].on_change(true, h.cx);
+  await h.drain();
+  assert.equal(saved()["/project"].lead.merge_requests, "yes", "a disabled checkbox changes nothing");
+
+  await check("director-branches", true);
+  assert.equal(saved()["/project"].lead.branches, true);
+  assert.ok(h.labels.includes("Integration · Auto push + Branches ▾"));
+  assert.match(h.tips["director-integration"], /feature branch and pushes it/);
+  assert.match(h.tips["director-integration-merge"], /local feature branch/);
+  assert.equal(h.controls["director-merge-requests"].disabled, false);
+  await check("director-merge-requests", true);
+  assert.deepEqual(saved()["/project"].lead, { ...lead, branches: true, merge_requests: true });
+  assert.ok(h.labels.includes("Integration · Auto push + PR ▾"));
+  assert.match(h.tips["director-integration"], /opens the PR\/MR/);
+
+  // The open Settings dialog follows, then saves its own change.
+  h.tick(500, 2);
+  await h.drain();
+  settings.renderSettings(ui);
+  assert.equal(h.controls["s-lead-branches"].checked, true);
+  assert.equal(h.controls["s-lead-merge-requests"].checked, true);
+  h.controls["s-lead-branches"].on_change(false, h.cx);
+  settings.renderSettings(ui);
+  assert.equal(h.controls["s-lead-merge-requests"].checked, false);
+  assert.equal(h.controls["s-lead-merge-requests"].disabled, true);
+  h.now++;
+  h.clicks["s-save"]({}, h.cx);
+  await h.drain();
+  assert.ok(!settings.error, settings.error);
+  assert.equal(saved()["/project"].lead.branches, undefined);
+  assert.equal(saved()["/project"].lead.merge_requests, true, "kept, without effect until Branches is back");
+  assert.equal(saved()["/project"].lead.extra, 7);
+  assert.deepEqual(saved()["/other"], other);
+  assert.equal(h.shared["director.restart"], undefined);
+});
+
 test("a failed Integration write leaves the bar and revision unchanged and shows the error", async () => {
   const h = host();
   h.files["/app/mods/director/lead/LEAD.md"] = "playbook";
@@ -2989,7 +3101,7 @@ test("Settings shows Ask for missing or invalid lead integration", async () => {
     await h.drain();
     popup.renderSettings(ui);
     assert.equal(h.controls["s-lead-integration-ask"].aria_selected, true);
-    assert.ok(h.labels.includes("The lead merges a dev's work only on your go."));
+    assert.ok(h.labels.includes("The lead merges reviewed work locally when checks pass, then asks before pushing."));
   }
 });
 
@@ -3631,7 +3743,7 @@ test("I'm away selects ready tickets, respects Settings, validates local time an
   const dialog = h.init(h.overlay.props);
   await h.drain();
   dialog.render();
-  assert.ok(h.labels.includes("Integration · Push"));
+  assert.ok(h.labels.includes("Integration · Auto push"));
   assert.equal(dialog.awayFields.limit.value(), "3");
   assert.ok(h.controls["away-T-1"].checked && h.controls["away-T-2"].checked);
   h.controls["away-T-1"].on_change(false, h.cx);
@@ -3785,7 +3897,7 @@ test("I'm away shows Push for legacy settings and points to Decisions", async ()
   const dialog = h.init(h.overlay.props);
   await h.drain();
   dialog.render();
-  assert.ok(h.labels.includes("Integration · Push"));
+  assert.ok(h.labels.includes("Integration · Auto push"));
   assert.ok(h.labels.some(x => x.includes("sensitive actions") && x.includes("Decisions menu")));
   assert.ok(!h.labels.includes("Full auto"));
 });
@@ -4182,7 +4294,7 @@ test("Brief composer clears drafts and drops pending messages when the lead chan
   assert.deepEqual(h.keys, []);
 });
 
-test("Director layout asks before cloning, cancels cleanly and offers refresh or disable", async () => {
+test("Director icon in tabs asks before cloning, cancels cleanly and offers refresh or disable", async () => {
   const h = host(), actions = [];
   let missing = false;
   h.exec = async (_, args) => {
@@ -4199,7 +4311,7 @@ test("Director layout asks before cloning, cancels cleanly and offers refresh or
   await h.drain();
   const render = () => { h.labels.length = 0; popup.renderSettings(ui); return h.labels.join("\n"); };
   const click = id => h.clicks[id]({}, h.cx);
-  assert.match(render(), /Adds the Director mark to Herdr tabs and pane headers/);
+  assert.match(render(), /shows the Director logo on its tab and pane headers/);
   click("s-layout");
   assert.match(render(), /Confirm switch/);
   assert.match(render(), /copy of your current layout “studio”.*Turn off to restore it/);
@@ -4278,6 +4390,68 @@ test("lead and dev sliders follow each model's order and keep only supported cho
   click("s-lead-model-3");
   assert.equal(popup.draft.lead.effort, "");
   assert.ok(h.labels.includes("Not adjustable"));
+});
+
+test("Claude hides only alias targets and still uses a hidden default's own effort settings", () => {
+  const full = { id: "claude-opus-5-6", label: "Opus 5.6", efforts: ["low", "high"], default_effort: "high" };
+  const alias = { ...full, id: "opus", target: full.id, default_effort: "low" };
+  const older = { id: "claude-opus-5-5", label: "Opus 5.5" };
+  const catalog = { models: [full, alias, older], efforts: ["fallback"] };
+  const draft = { model: "", effort: "" };
+  const picker = () => terms.modelPicker("claude", draft, catalog, { modelId: full.id }, []);
+  assert.deepEqual([...picker().ids], ["opus", older.id]);
+  assert.equal(picker().current, "");
+  assert.deepEqual(picker().levels, ["low", "high"]);
+  assert.equal(picker().fallback, "high");
+  picker().chooseEffort("high");
+  assert.deepEqual(draft, { model: "", effort: "high" });
+  picker().chooseModel("opus");
+  assert.equal(picker().fallback, "low");
+  picker().chooseModel("");
+  assert.deepEqual(draft, { model: "", effort: "high" });
+  catalog.models = [full, older];
+  assert.deepEqual([...picker().ids], [full.id, older.id]);
+});
+
+test("Claude marks saved and pinned versions as fixed and keeps saved choices local to each role", async () => {
+  const h = host();
+  const saved = "claude-opus-5-6", pin = "claude-sonnet-5-6";
+  h.engines = [{ key: "claude", name: "Claude", installed: true, allowed: true, default: true }];
+  h.files[config] = JSON.stringify({ models: { claude: [pin] } });
+  h.files[state] = JSON.stringify({ projects: { "/project": {
+    lead: { engine: "claude", model: saved }, dev: { engine: "claude" },
+  } } });
+  const popup = h.init({ ...space, part: "settings" });
+  await h.drain();
+  h.exec = (_, args) => args[1] !== "models" ? { code: 1 } : { code: 0, stdout: JSON.stringify({
+    source: "claude", efforts: ["low", "high"], models: [
+      { id: "opus", target: saved, label: "Opus 5.6" },
+      { id: "sonnet", target: pin, label: "Sonnet 5.6" },
+      { id: saved, label: "Opus 5.6" }, { id: pin, label: "Sonnet 5.6" },
+    ],
+  }) };
+  const render = () => { h.labels.length = 0; popup.render(h.cx); };
+  const click = id => { h.clicks[id]({}, h.cx); render(); };
+  render();
+  await h.drain();
+  click("s-lead-model-trigger");
+  assert.ok(h.labels.includes("opus · Opus 5.6"));
+  assert.ok(h.labels.includes("Opus 5.6 (fixed version)"));
+  assert.ok(h.labels.includes("Sonnet 5.6 (fixed version)"));
+  assert.equal(h.tips["s-lead-model-1"], `Sonnet 5.6 (fixed version) · ${pin} · config.json`);
+  assert.equal(h.controls["s-lead-model-4"].aria_selected, true);
+  click("s-lead-model-2");
+  assert.equal(popup.draft.lead.model, "opus");
+  click("s-lead-model-trigger");
+  assert.ok(h.labels.includes("Opus 5.6 (fixed version)"));
+  click("s-lead-model-4");
+  click("s-dev-model-trigger");
+  assert.equal(h.controls["s-dev-model-4"], undefined);
+  click("s-dev-model-1");
+  await popup.saveRoles(popup.draft);
+  const project = JSON.parse(h.files[state]).projects["/project"];
+  assert.equal(project.lead.model, saved);
+  assert.equal(project.dev.agents.claude.model, pin);
 });
 
 test("Antigravity matches stems and labels, preserves plain IDs and never invents a model", () => {
@@ -4513,4 +4687,88 @@ test("Settings picker follows presets and hex, accepts keyboard adjustments and 
   assert.equal(popup.pickerOpen, false);
   assert.equal(h.files[state], undefined);
   await popup.close(h.cx);
+});
+
+// install.sh reloads the mod while it still holds the home lock, so the first project check can lose that race.
+const installing = "Director: project unavailable. Director installation or maintenance in progress. Retry later.";
+function gated(answer) {
+  const h = host();
+  h.files["/app/data/director/install.json"] = JSON.stringify({ schema: 3 });
+  h.gates = 0;
+  h.exec = (cmd, args) => args[1]?.endsWith("migration/runtime.py") ? answer(++h.gates, args.at(-1), h) : undefined;
+  return h;
+}
+const verified = { code: 0, stdout: JSON.stringify({ root: "/main", git: true }) };
+
+test("every pane waits out an installation, says so, then shows its normal view", async () => {
+  for (const part of ["main", "files", "board", "editor", "inbox", "settings", "away", "head"]) {
+    const waiting = [];
+    const h = gated((n) => n < 4 ? { code: 1, stderr: installing + "\n" } : verified);
+    let view;
+    h.cx.sleep = async (ms) => { h.now += ms; waiting.push(view.waiting); };
+    view = h.init({ ...space, part, slot: "feed" });
+    // Only the panes' first load matters here: the views' own dependencies are not all faked.
+    const stubbed = ["files", "editor", "inbox"].includes(part);
+    if (stubbed) view.initPart = () => { view.opened = true; };
+    await h.drain();
+    assert.equal(h.gates, 4, part);
+    assert.deepEqual(waiting, Array(3).fill("Director: waiting for installation or maintenance to finish…"), part);
+    assert.ok(!view.waiting && !view.unavailable && !view.projectBlocked, part);
+    if (stubbed) assert.ok(view.opened, part);
+    if (["main", "head", "settings", "away"].includes(part)) assert.equal(view.ready, true, part);
+  }
+});
+
+test("the wait is bounded and leaves the error, and other errors show at once", async () => {
+  for (const part of ["main", "files"]) {
+    let h = gated(() => ({ code: 1, stderr: installing }));
+    const start = h.now;
+    let view = h.init({ ...space, part });
+    await h.drain();
+    assert.equal(view.unavailable, installing);
+    assert.ok(!view.waiting && !view.ready && !view.sub);
+    assert.equal(h.now - start, 300000);
+    for (const stderr of ["Director: project unavailable. Director maintenance in progress. Resume it before opening projects.",
+      "Director: project unavailable. Project binding changed: /project"]) {
+      h = gated(() => ({ code: 1, stderr }));
+      view = h.init({ ...space, part });
+      await h.drain();
+      assert.equal(h.gates, 1);
+      assert.equal(view.unavailable, stderr);
+    }
+  }
+});
+
+test("a retry that fails to run replaces the waiting message with its error", async () => {
+  const h = gated((n) => { if (n > 1) throw new Error("timed out"); return { code: 1, stderr: installing }; });
+  const view = h.init({ ...space, part: "files" });
+  await h.drain();
+  assert.equal(view.unavailable, "timed out");
+  assert.ok(!view.waiting);
+});
+
+test("waiting stops when the pane closes, and follows a project change", async () => {
+  for (const part of ["main", "files"]) {
+    const h = gated(() => ({ code: 1, stderr: installing }));
+    let view;
+    h.cx.sleep = async () => view.close(h.cx);
+    view = h.init({ ...space, part });
+    await h.drain();
+    assert.equal(h.gates, 1, part);
+    assert.ok(!view.ready && !view.sub, part);
+  }
+  for (const part of ["files", "head"]) {
+    const folders = [];
+    const h = gated((n, folder) => (folders.push(folder), folder === "/project" ? { code: 1, stderr: installing } : verified));
+    let view;
+    // The space's lead moves to another project while the pane waits for the first one.
+    h.cx.sleep = async () => { view.panelFolder = () => "/other"; };
+    view = h.init({ ...space, part, slot: "feed" });
+    if (part === "files") view.initPart = () => { view.opened = true; };
+    await h.drain();
+    if (part === "head") { h.tick(500); await h.drain(); }
+    assert.deepEqual(folders, ["/project", "/other"], part);
+    assert.ok(!view.waiting && !view.unavailable && !view.projectBlocked, part);
+    assert.ok(part === "files" ? view.opened : view.projectFolder === "/other", part);
+  }
 });

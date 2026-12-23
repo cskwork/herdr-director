@@ -85,6 +85,9 @@ def test_state_more(info, expected):
 # ---------------------------------------------------------------- settings
 
 
+SPREAD_OPTIONS = cd.spread_options
+
+
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     """Isolated config.json / state.json, no env overrides, no director-statusline."""
@@ -95,6 +98,9 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.delenv("DIRECTOR_CLAUDE", raising=False)
     monkeypatch.delenv("DIRECTOR_AGY", raising=False)
     monkeypatch.setattr(cd, "statusline_command", lambda: "")
+    # Spread load is on by default and would look up the usage of whatever this machine has installed:
+    # only the `spread` tests run it.
+    monkeypatch.setattr(cd, "spread_options", lambda *args: {})
 
     def write(config=None, state=None, agents=None):
         if agents is not None:
@@ -176,7 +182,29 @@ def test_integration(settings, monkeypatch, capsys, lead, roles, level, source):
     assert cd.main(["integration"]) == 0
     assert capsys.readouterr().out == level + "\n"
     assert cd.main(["integration", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"integration": level, "source": source}
+    assert json.loads(capsys.readouterr().out) == {"integration": level, "source": source,
+                                                   "branches": False, "merge_requests": False}
+
+
+@pytest.mark.parametrize("lead, branches, merge_requests, text", [
+    ({"branches": True}, True, False, "ask +branches"),
+    ({"branches": True, "merge_requests": True, "integration": "push"}, True, True, "push +branches +pr"),
+    ({"merge_requests": True, "integration": "merge"}, False, False, "merge"),
+    ({"branches": False, "merge_requests": True}, False, False, "ask"),
+    ({"branches": "true", "merge_requests": True}, False, False, "ask"),
+    ({"branches": True, "merge_requests": 1}, True, False, "ask +branches"),
+])
+def test_integration_branches(settings, monkeypatch, capsys, lead, branches, merge_requests, text):
+    """Only the project's true enables each option, and PR/MR only with branches."""
+    monkeypatch.chdir(settings.tmp)
+    on = {"lead": {"branches": True, "merge_requests": True}}
+    settings.write(config={"roles": on}, state={"defaults": on,
+                                                "projects": {str(settings.tmp.resolve()): {"lead": lead}}})
+    assert cd.main(["integration"]) == 0
+    assert capsys.readouterr().out == text + "\n"
+    assert cd.main(["integration", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["branches"], result["merge_requests"]) == (branches, merge_requests)
 
 
 @pytest.fixture
@@ -192,10 +220,11 @@ def main_checkout(settings, monkeypatch):
     return str(repo.resolve())
 
 
-def test_integration_from_dev_worktree(settings, main_checkout, capsys):
+def test_integration_from_dev_worktree(settings, main_checkout, capsys, caplog):
     """Read the main checkout's latest setting, even under a linked dev worktree."""
     assert cd.main(["integration", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"integration": "ask", "source": "default"}
+    assert json.loads(capsys.readouterr().out) == {"integration": "ask", "source": "default",
+                                                   "branches": False, "merge_requests": False}
     settings.write(config={"roles": {"integration": "push"}})
     assert cd.main(["integration"]) == 0
     assert capsys.readouterr().out == "ask\n"
@@ -205,6 +234,7 @@ def test_integration_from_dev_worktree(settings, main_checkout, capsys):
     cd.STATE.write_text("{bad")
     assert cd.main(["integration"]) == 0
     assert capsys.readouterr().out == "ask\n"
+    assert "Merge and push nothing" in caplog.text
 
 
 ORDINARY = ("product", "conflicts", "missing_checks", "investigations", "closures", "dependencies", "scope", "repo_changes", "followups")
@@ -246,14 +276,14 @@ def test_decisions(settings, monkeypatch, capsys, lead, enabled, source):
 def test_global_lead_settings_grant_nothing(settings):
     settings.write(state={"defaults": {"lead": {"integration": "auto", "decisions": {"public": True}}},
                           "projects": {"/project": {"lead": {}}}})
-    assert cd.integration("/project") == ("ask", "default")
+    assert cd.integration("/project")["integration"] == "ask"
     assert cd.decisions("/project") == (dict.fromkeys(DECISIONS, False), "default")
 
 
 @pytest.mark.parametrize("projects", [None, {"/broken": []}, {"/broken": {"lead": "invalid"}}])
 def test_unreadable_project_grants_nothing(settings, projects):
     settings.write(state={"projects": projects})
-    assert cd.integration("/broken") == ("ask", "default")
+    assert cd.integration("/broken")["integration"] == "ask"
     assert not any(cd.decisions("/broken")[0].values())
 
 
@@ -2955,7 +2985,9 @@ def test_new_catalog_values_pass_through_dry_run(settings, monkeypatch, capsys, 
 
 @pytest.fixture
 def spread(started, settings, monkeypatch, caplog):
-    """A project with Spread load on; director-status answers from `usage` (engine -> percent or exception)."""
+    """A project with Spread load at its default; director-status answers from `usage` (engine -> percent
+    or exception)."""
+    monkeypatch.setattr(cd, "spread_options", SPREAD_OPTIONS)
     caplog.set_level("INFO")
     usage, asked, installed = {}, [], {"codex", "claude"}
     monkeypatch.setattr(cd.shutil, "which",
@@ -2964,7 +2996,7 @@ def spread(started, settings, monkeypatch, caplog):
     def setup(dev=None, states=(None, ("idle", 0)), config=None, **used):
         usage.update(used)
         settings.write(config=config or {},
-                       state={"projects": {settings.root: {"dev": {"spread_load": True, **(dev or {})}}}})
+                       state={"projects": {settings.root: {"dev": dev or {}}}})
         hc = started(list(states))
         run = cd.subprocess.run
 
@@ -3004,14 +3036,33 @@ def _picked(capsys):
     return next(e for e in ("codex", "claude", "agy", "opencode") if f"director.engine={e}" in out)
 
 
-@pytest.mark.parametrize("value", [None, False, "true", 1, {}])
-def test_spread_load_needs_true(spread, settings, capsys, caplog, value):
-    spread.setup(codex=90, claude=1)
-    settings.write(config={"roles": {"spread_load": True}, "dev": {"spread_load": True}},
-                   state={"dev": {"spread_load": True},
-                          "projects": {settings.root: {"dev": {"spread_load": value}}}})
+def test_spread_load_off(spread, capsys, caplog):
+    spread.setup(dev={"spread_load": False}, codex=90, claude=1)
     spread.engine()
     assert _picked(capsys) == "codex" and not spread.asked and "Spread load" not in caplog.text
+
+
+@pytest.mark.parametrize("project", [{}, {"spread_load": None}, {"spread_load": True}, {"spread_load": "false"},
+                                     {"spread_load": 0}])
+def test_spread_load_is_on_unless_false(spread, settings, capsys, project):
+    """Only the project's boolean false disables it: other values and other places do not."""
+    spread.setup(codex=90, claude=1)
+    settings.write(config={"roles": {"spread_load": False}, "dev": {"spread_load": False}},
+                   state={"dev": {"spread_load": False}, "projects": {settings.root: {"dev": project}}})
+    spread.engine()
+    assert _picked(capsys) == "claude"
+
+
+@pytest.mark.parametrize("dev,installed", [({"lead_as_dev": False}, {"codex", "claude"}),
+                                           ({"engines": []}, {"codex", "claude"}),
+                                           ({}, {"codex"})])
+def test_spread_load_single_candidate(spread, capsys, caplog, dev, installed):
+    """Nothing to choose: no usage lookup and no line."""
+    spread.installed.intersection_update(installed)
+    hc = spread.setup(dev=dev, codex=99, claude=1)
+    assert cd.main(["start", "next", "--cwd", spread.root]) == 0
+    assert "director.engine=codex" in hc.sent("run")[0]
+    assert not spread.asked and "Spread load" not in caplog.text
 
 
 @pytest.mark.parametrize("used,devs,expected", [
@@ -3068,7 +3119,7 @@ def test_spread_load_candidates(spread, settings, capsys, caplog):
     spread.setup(codex=90, claude=1, agy=2, dev={"engines": ["agy", "opencode"]},
                  config={"engines": {"opencode": {"command": "opencode"}}})
     spread.engine()  # claude is not allowed, agy is not installed, opencode has basic support
-    assert _picked(capsys) == "codex" and [e for e, _ in spread.asked] == ["codex"]
+    assert _picked(capsys) == "codex" and not spread.asked
     spread.installed.add("agy")
     spread.engine()
     assert _picked(capsys) == "agy"
